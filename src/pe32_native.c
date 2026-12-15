@@ -897,18 +897,77 @@ static const u8 focal_code[62] = {
     0xfc, 0xff};
 #define FOCAL_CODE_VA 0x10039516u
 
-static u32 hook_screen_width, hook_screen_height;
+/* Wide screens: the DLL lays out its 2D cockpit for a 4:3 tier at the top
+ * left of its screen. Hand it a centred 4:3 part of the screen instead
+ * (screens_hook), then widen the 3D view's pixmap and rect back to the whole
+ * screen (focal_hook). The focal length stays that of the 4:3 width, which
+ * keeps the vertical FOV (Hor+). */
+static s32 wide_margin, narrow_width;
+static u32 (*install_screens)(u8 *descriptors);
+static void (__attribute__((fastcall)) *reset_pixmap)(u8 *pixmap);
+static u8 wide_descriptors[5 * 0x11c];
 
-/* Called from the patched DLL with the view manager (rect at +0x10 as
- * top, left, bottom, right shorts); returns the focal length in AX. */
-static u32 __attribute__((cdecl, used)) focal_hook(const u8 *view)
+static u32 __attribute__((cdecl, used)) screens_hook(u8 *descriptors)
 {
-    const short *rect = (const short *)(view + 0x10);
+    u32 i;
+    for (i = 0; i < sizeof wide_descriptors; ++i) {
+        wide_descriptors[i] = descriptors[i];
+    }
+    if (wide_margin > 0 && read32(wide_descriptors + 8)) {
+        short *rect = (short *)(wide_descriptors + 0x10);   /* top, left, bottom, right */
+        write32(wide_descriptors + 8, read32(wide_descriptors + 8) + (u32)wide_margin);
+        rect[3] = (short)(rect[3] - 2 * wide_margin);
+    }
+    return install_screens(wide_descriptors);
+}
+
+static void (*draw_sprite)(u32 image, u32 clip, u32 base, u32 pitch, u32 pos);
+
+/* The cockpit panel is drawn into the 3D view's pixmap, now widened. */
+static void __attribute__((cdecl, used)) panel_hook(u32 image, u32 clip, u32 base,
+                                                    u32 pitch, u32 pos)
+{
+    draw_sprite(image, clip, base + (u32)wide_margin, pitch, pos);
+}
+
+static void swap_span_lists(u8 *pixmap)
+{
+    u32 t = read32(pixmap + 0x18);
+    write32(pixmap + 0x18, read32(pixmap + 0x1c));
+    write32(pixmap + 0x1c, t);
+}
+
+/* Called from the patched DLL with the view manager; returns the focal
+ * length in AX. The manager's rect at +0x10 (top, left, bottom, right,
+ * relative to the centre) is also the rect of its first window, whose
+ * pixmap (a dirty-span object, see docs/renderer-vr.md) is at +0x18. */
+static u32 __attribute__((cdecl, used)) focal_hook(u8 *view)
+{
+    short *rect = (short *)(view + 0x10);
     s32 width = (s32)rect[3] - (s32)rect[1];
-    s32 focal = width * 0x12d8;
+    s32 focal;
+    u8 *pixmap = (u8 *)(unsigned long)read32(view + 0x18);
+    if (wide_margin > 0 && width == narrow_width + 2 * wide_margin) {
+        width = narrow_width;   /* already widened */
+    }
+    focal = width * 0x12d8;
     focal = (focal + (focal < 0 ? 0xfff : 0)) >> 12;
-    if (hook_screen_width * 3 > hook_screen_height * 4) {
-        focal = focal * (s32)hook_screen_height * 4 / ((s32)hook_screen_width * 3);
+    if (wide_margin > 0 && width == narrow_width && pixmap
+            && *(short *)(pixmap + 0x52) == width
+            && (s32)rect[3] - (s32)rect[1] == width) {
+        /* base (+8, +0x44) and width (+0xc, right +0x50, +0x52) */
+        write32(pixmap + 8, read32(pixmap + 8) - (u32)wide_margin);
+        write32(pixmap + 0x44, read32(pixmap + 0x44) - (u32)wide_margin);
+        *(short *)(pixmap + 0xc) = (short)(*(short *)(pixmap + 0xc) + 2 * wide_margin);
+        *(short *)(pixmap + 0x50) = (short)(*(short *)(pixmap + 0x50) + 2 * wide_margin);
+        *(short *)(pixmap + 0x52) = (short)(*(short *)(pixmap + 0x52) + 2 * wide_margin);
+        rect[1] = (short)(rect[1] - wide_margin);
+        rect[3] = (short)(rect[3] + wide_margin);
+        /* Rebuild both (swapped) span lists for the new width. */
+        reset_pixmap(pixmap);
+        swap_span_lists(pixmap);
+        reset_pixmap(pixmap);
+        swap_span_lists(pixmap);
     }
     return (u32)focal & ~3u;
 }
@@ -927,8 +986,24 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
             return -1;
         }
     }
-    hook_screen_width = width;
-    hook_screen_height = height;
+    if (width * 3 > height * 4) {
+        u8 *thunk = dll->image + (0x10007715u - preferred);
+        u8 *panel_call = dll->image + (0x1000c477u - preferred);
+        if (thunk[0] != 0xe8 || read32(thunk + 1) != 0x1003cdb0u - 0x1000771au
+                || panel_call[0] != 0xe8
+                || read32(panel_call + 1) != 0x100750e0u - 0x1000c47cu) {
+            return -1;
+        }
+        install_screens = (u32 (*)(u8 *))(dll->image + (0x1003cdb0u - preferred));
+        reset_pixmap = (void (__attribute__((fastcall)) *)(u8 *))
+            (dll->image + (0x1001c620u - preferred));
+        write32(thunk + 1, (u32)screens_hook - (u32)(thunk + 5));
+        draw_sprite = (void (*)(u32, u32, u32, u32, u32))
+            (dll->image + (0x100750e0u - preferred));
+        write32(panel_call + 1, (u32)panel_hook - (u32)(panel_call + 5));
+        wide_margin = (s32)(width - height * 4 / 3) / 2 & ~3;
+        narrow_width = (s32)width - 2 * wide_margin;
+    }
     /* Keep mov ax,[esp+0x12] and mov [esi+0x178],ax from the original. */
     for (i = 0; i < 5; ++i) {
         code[i] = focal_code[8 + i];

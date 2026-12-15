@@ -6,8 +6,9 @@
 
 /* The screen sizes A10Sim.dll can lay out (FUN_1003ccb0, the siminfo+0xf6
  * callback): the four Macintosh monitor sizes it has cockpit art for. Any
- * other screen uses the art of the tier below it, drawn at the top left,
- * while the 3D view fills the whole screen. Header-only so that both the
+ * other screen uses the art of the tier below it (centred horizontally by
+ * the runner on screens wider than 4:3), while the 3D view fills the whole
+ * screen. Header-only so that both the
  * SDL host and the freestanding runner can use it. */
 struct a10_screen_tier {
     unsigned width, height;

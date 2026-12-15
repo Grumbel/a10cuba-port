@@ -181,16 +181,38 @@ Implemented in the native runner and the SDL host:
   (`pe32_ddraw_add_display_mode`). Otherwise the EXE refuses the mode.
 * Non-tier sizes work because `FUN_1003cdb0` clamps only a local copy of the
   rect to pick the tier. The screen context keeps the real width and height
-  (`+0x10`, `+0x12`), so the 3D view spans the whole screen. The tier's 2D
-  cockpit art is drawn at the top left.
+  (`+0x10`, `+0x12`).
 * **Hor+ FOV.** The 62 bytes at `0x10039516` in `FUN_100393e0` compute
   `focal = width*0x12d8>>12 & ~3` from the view-manager rect. The runner
   replaces them with a call to `focal_hook` (`install_focal_hook`). It keeps
   the two original stores and checks the bytes first. On screens wider than
-  4:3 the hook scales the focal length by `(4/3) / aspect`. The vertical FOV
-  then stays that of 4:3, and the extra width shows more of the world. The
-  2048-entry span-length jump table at `0x100aaf00` (`FUN_1008d528`) limits
-  the width to under 2048.
+  4:3 the focal length is that of the 4:3 width. The vertical FOV then stays
+  that of 4:3, and the extra width shows more of the world. The 2048-entry
+  span-length jump table at `0x100aaf00` (`FUN_1008d528`) limits the width
+  to under 2048.
+* **Centred 2D cockpit on wide screens.** The DLL lays out its cockpit art
+  for the tier at the left edge of its screen, so the runner gives it a
+  centred 4:3 screen and widens only the 3D view again. Three patches, each
+  checked against the original bytes first:
+  * The call at `0x10007715` to `FUN_1003cdb0` goes to `screens_hook`. It
+    copies the five screen descriptors and moves descriptor 0's base
+    `margin` pixels right and its width down to the 4:3 one (`margin` is
+    half the extra width, a multiple of 4).
+  * `focal_hook` widens window 0 of the view manager back to the whole
+    screen. The manager's rect at `+0x10` is the same memory as window 0's
+    rect (windows start at `+6`, stride `0x4a`, rect at `+0xa`), so it is
+    widened only once. Window 0's pixmap at `+0x18` is a dirty-span object
+    (`DAT_100b1a4c[i]`, `FUN_1001c1b0`/`FUN_1001c440`): base `+8`/`+0x44`,
+    width `+0xc`/`+0x52`, right `+0x50`, pitch `+0x48`. Its base moves
+    `margin` left and its width grows by `2*margin`. Both span lists (`+0x18`
+    and `+0x1c`, swapped every frame) are rebuilt with `FUN_1001c620`. The
+    hook only widens a window that still has the 4:3 width. Widening the
+    rect twice gives reversed spans, which crash the span filler
+    `FUN_1008d528`.
+  * The cockpit panel is drawn into the 3D pixmap, at `0x1000c477` through
+    `FUN_100750e0`. That call goes to `panel_hook`, which adds `margin` to
+    the base. Without it the panel sits at x = 0, and the instruments drawn
+    into the centred context overlap it with stripes.
 * `a10-sdl-host --screen WxH|auto` uses `auto` by default. Auto calls
   `a10_screen_for_window` (`src/screen_tiers.h`). A window wider than 4:3 gets
   the tallest tier that fits, widened to the window's aspect (a multiple of 8).
@@ -201,32 +223,16 @@ Implemented in the native runner and the SDL host:
 
 ### Open issues on wide screens
 
-* **The 2D cockpit art is drawn at x = 0, not centred.** The DLL has no
-  origin for it: shifting the context rect's left edge does not move it.
-  Centring does work by handing `FUN_1003cdb0` (through its thunk at
-  `0x10007715`) a descriptor whose base moves `margin` pixels right and
-  whose width is the 4:3 one. But then the 3D view is 4:3 as well, i.e.
-  pillarboxed. Widening only the 3D view beyond that context crashes.
-  * Every context has a dirty-span object (`DAT_100b1a4c[i]`, made by
-    `FUN_1001c080`, filled by `FUN_1001c440`). It holds base `+8`/`+0x44`,
-    width `+0xc`/`+0x52`, right `+0x50` and pitch `+0x48`.
-  * Its span lists are merged each frame by `FUN_1001c510` and
-    `FUN_1008d528`, a hand-written span filler. That filler jumps through a
-    length table and crashes on reversed spans.
-  * Widening the object and rebuilding its lists (`FUN_1001c620`) is not
-    enough: something still clips the 3D spans to the 4:3 width. The 3D
-    view's window position is computed from context 0 in `FUN_100393e0`
-    (`0x10039402`).
-* **Instrument sprites show stripes** (G-meter, clock, AoA) on wide screens
-  only. They are probably background save/restore buffers that assume the
-  tier width as pitch.
-* The black canopy frame is the 3D cockpit shell. At 4:3 most of it is hidden
-  behind the 2D art; on wide screens it shows to the right of the panel.
+* Only the first-person cockpit view of mission 1 has been checked. Other
+  view modes (external, padlock, map) and other windows of the view manager
+  are not widened and may still be 4:3 or misplaced.
+* The 3D cockpit shell (canopy frame) shows beside the 2D panel. That is
+  the same model as at 4:3, now seen at a wider angle.
 
 ## Roadmap to VR
 
-1. **Resolution** (done: any size, with the 2D art of the tier below).
-   Centring or scaling the 2D art is still open, see above.
+1. **Resolution** (done: any size, with the 2D art of the tier below,
+   centred on wide screens). Scaling the 2D art is still open.
 2. **FOV** (done for Hor+ through `focal_hook`). An explicit FOV setting
    would only change the factor in the hook. Wider FOVs still need the
    frustum cull and the 16-bit range limits checked.
