@@ -1177,6 +1177,26 @@ static void stub_report(const char *dll, const char *name)
     print_error("\n");
 }
 
+static const char runner_usage[] =
+    "Usage: a10-pe32-native IMAGE [DLL] [OPTIONS]\n"
+    "Freestanding i386 runner for A10Cuba.exe (IMAGE) and A10Sim.dll (DLL).\n"
+    "To play, use a10cuba (nix run .#a10cuba) or a10-sdl-host, which start\n"
+    "this runner; on its own it only inspects or runs the game headless.\n"
+    "\n"
+    "Without options it maps the modules and reports their layout.\n"
+    "  --link            also bind imports and report missing Win32 APIs\n"
+    "  --run-entry       link and run the EXE\n"
+    "  --mission N       start mission N (1-16) without the mission screen\n"
+    "  --screen WxH      display size, at least 640x480. The game renders at\n"
+    "                    the cockpit-art height that fits (480, 624, 768, 870)\n"
+    "                    and, on wide displays, at that aspect (Hor+, at most\n"
+    "                    2040 wide). Without it the game picks its mode\n"
+    "  --auto-accept     accept the original dialogs automatically\n"
+    "  --dump-frame PPM  write each presented frame to PPM\n"
+    "  --frame-fd N, --input-fd N, --audio-fd N\n"
+    "                    pipes to a host (a10-sdl-host)\n"
+    "  -h, --help        show this help\n";
+
 int pe32_main(int argc, char **argv)
 {
     struct pe32_module modules[2] = { {0}, {0} };
@@ -1192,8 +1212,14 @@ int pe32_main(int argc, char **argv)
                              seek_game_fd, size_game_fd);
     pe32_io_set_stat_backend(stat_game_fd);
     pe32_io_set_directory_backend(open_game_directory, next_game_directory);
+    for (i = 1; i < argc; ++i) {
+        if (strings_equal(argv[i], "--help") || strings_equal(argv[i], "-h")) {
+            print(runner_usage);
+            return 0;
+        }
+    }
     if (argc < 2 || argc > 24) {
-        print_error("Usage: a10-pe32-native IMAGE [DLL] [--link] [--run-entry] [--auto-accept] [--dump-frame PPM] [--frame-fd N] [--input-fd N] [--audio-fd N] [--mission N] [--screen WxH]\n");
+        print_error(runner_usage);
         return 2;
     }
     for (i = 1; i < argc; ++i) {
@@ -1219,15 +1245,18 @@ int pe32_main(int argc, char **argv)
             pe32_wnd_set_restart(restart_mission);
         } else if (strings_equal(argv[i], "--screen") && i + 1 < argc) {
             if (!a10_screen_parse(argv[++i], &screen_width, &screen_height) ||
-                screen_width < 640 || screen_height < 480 ||
-                screen_width > A10_SCREEN_MAX_WIDTH) {
-                print_error("PE32: --screen must be WxH, at least 640x480 and at most 2040 wide\n");
+                screen_width < 640 || screen_height < 480) {
+                print_error("PE32: --screen must be WxH, at least 640x480\n");
                 return 2;
             }
+            /* Only tier heights keep the cockpit art in place: fit the
+             * size like a window of that size. */
+            a10_screen_for_window(screen_width, screen_height,
+                                  &screen_width, &screen_height);
         } else if (strings_equal(argv[i], "--link")) {
             link = 1;
         } else if (argv[i][0] == '-' || module_count == 2) {
-            print_error("PE32: unknown option or too many modules\n");
+            print_error("PE32: unknown option or too many modules (see --help)\n");
             return 2;
         } else {
             if (load_file(argv[i], &modules[module_count]) != 0) {

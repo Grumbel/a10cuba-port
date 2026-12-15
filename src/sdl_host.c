@@ -186,22 +186,52 @@ static void pad_close(struct pad_state *st, SDL_JoystickID id)
     send_input(st->input_fd, INPUT_JOY_PRESENT, 0, 0);
 }
 
-static int usage(const char *program)
+static int usage(const char *program, int status)
 {
-    fprintf(stderr,
-            "Usage: %s [--runner PATH] [--game-dir DIR] [--no-qemu]\n"
-            "          [--max-frames N] [--snapshot OUT.bmp] [--scale N]\n"
-            "          [--mission N] [--ui-dir DIR] [--screen WxH|auto]\n"
-            "Runs the original A-10 Cuba! binaries from DIR (default\n"
-            "./data/disc/A-10Cuba) in the i386 runner and shows them in SDL.\n"
-            "--mission N starts mission N (1 = first in the mission list).\n"
-            "--screen picks the game resolution, at least 640x480 and at most\n"
-            "2040 wide. The cockpit art comes in 640x480, 832x624, 1024x768 and\n"
-            "1152x870; wider screens widen the 3D view (Hor+). auto (the default)\n"
-            "follows the window's size and aspect; after a resize the next\n"
-            "mission starts at the new size.\n",
-            program);
-    return 2;
+    fprintf(status ? stderr : stdout,
+            "Usage: %s [OPTIONS]\n"
+            "Plays the original A-10 Cuba! (A10Cuba.exe, A10Sim.dll) in the i386\n"
+            "runner and shows it in an SDL window. The a10cuba launcher\n"
+            "(nix run .#a10cuba) prepares the game files and starts this host;\n"
+            "it passes these options on.\n"
+            "\n"
+            "Display:\n"
+            "  --fullscreen       fill the desktop; with --screen auto the game\n"
+            "                     takes the desktop's aspect (16:9 etc.)\n"
+            "  --screen auto|WxH  window/display size the game is fitted to\n"
+            "                     (default auto: the window, 640x480 * --scale).\n"
+            "                     The game renders at the tallest cockpit-art\n"
+            "                     height that fits (480, 624, 768 or 870) and is\n"
+            "                     scaled up. Wider than 4:3 it keeps that height,\n"
+            "                     widens the 3D view to the aspect (Hor+, at most\n"
+            "                     2040 wide) and centres the cockpit:\n"
+            "                     1920x1080 renders at 1544x870.\n"
+            "                     With auto, resizing the window takes effect\n"
+            "                     when the next mission starts.\n"
+            "  --scale N          window size 640x480 * N (default 2)\n"
+            "\n"
+            "Game:\n"
+            "  --game-dir DIR     directory with A10Cuba.exe and A10Sim.dll\n"
+            "                     (default $A10_CUBA_DATA_DIR or ./data/disc/A-10Cuba)\n"
+            "  --mission N        start mission N right away (1-16: 4 training\n"
+            "                     missions, then 12); default: the mission screen\n"
+            "  --ui-dir DIR       bitmaps for the native mission and weapons screens\n"
+            "                     (default $A10_CUBA_UI_DIR); without them the\n"
+            "                     original dialogs are used\n"
+            "\n"
+            "Development:\n"
+            "  --runner PATH      i386 runner (default $A10_PE32_NATIVE_BIN or\n"
+            "                     ./build/a10-pe32-native)\n"
+            "  --no-qemu          run the runner directly, not under qemu-i386\n"
+            "  --max-frames N     quit after N frames\n"
+            "  --snapshot FILE    save the last frame as BMP\n"
+            "  -h, --help         show this help\n"
+            "\n"
+            "Examples:\n"
+            "  %s --fullscreen\n"
+            "  %s --screen 1920x1080 --mission 1\n",
+            program, program, program);
+    return status;
 }
 
 int main(int argc, char **argv)
@@ -216,6 +246,9 @@ int main(int argc, char **argv)
     char screen_arg[24];
     int win_w, win_h;
     int mission = 0, use_qemu = 1, max_frames = 0, scale = 2, frames = 0, status = 1;
+    int fullscreen = 0;
+    unsigned want_w, want_h;
+    SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE;
     int frame_pipe[2], input_pipe[2], audio_pipe[2];
     SDL_AudioStream *audio = NULL;
     pid_t child;
@@ -241,23 +274,44 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--ui-demo") && i + 1 < argc) ui_demo = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ui-dir") && i + 1 < argc) ui_dir = argv[++i];
         else if (!strcmp(argv[i], "--screen") && i + 1 < argc) screen = argv[++i];
-        else return usage(argv[0]);
+        else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
+        else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) return usage(argv[0], 0);
+        else return usage(argv[0], 2);
     }
     if (scale < 1) scale = 1;
-    if (mission < 0) return usage(argv[0]);
-    if (!strcmp(screen, "auto")) {
-        /* The window opens at 640x480 times --scale. */
-        a10_screen_for_window(640u * (unsigned)scale, 480u * (unsigned)scale,
-                              &screen_w, &screen_h);
-    } else if (!a10_screen_parse(screen, &screen_w, &screen_h) ||
-               screen_w < 640 || screen_h < 480 || screen_w > A10_SCREEN_MAX_WIDTH) {
-        fprintf(stderr, "sdl_host: --screen must be auto or WxH, at least "
-                        "640x480 and at most 2040 wide\n");
+    if (mission < 0) return usage(argv[0], 2);
+    want_w = 640u * (unsigned)scale;
+    want_h = 480u * (unsigned)scale;
+    if (strcmp(screen, "auto") &&
+        (!a10_screen_parse(screen, &want_w, &want_h) || want_w < 640 || want_h < 480)) {
+        fprintf(stderr, "sdl_host: --screen must be auto or WxH, at least 640x480\n");
         return 2;
     }
+    win_w = (int)want_w;
+    win_h = (int)want_h;
+    if (fullscreen) {
+        /* Size the window, and with auto the game, for the desktop before
+         * the runner starts. */
+        const SDL_DisplayMode *mode;
+        window_flags |= SDL_WINDOW_FULLSCREEN;
+        if (SDL_Init(SDL_INIT_VIDEO) &&
+            (mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()))) {
+            float density = mode->pixel_density > 0 ? mode->pixel_density : 1.0f;
+            win_w = mode->w;
+            win_h = mode->h;
+            if (!strcmp(screen, "auto")) {
+                want_w = (unsigned)((float)mode->w * density);
+                want_h = (unsigned)((float)mode->h * density);
+            }
+        } else {
+            fprintf(stderr, "sdl_host: no desktop size (%s), using %ux%u\n",
+                    SDL_GetError(), want_w, want_h);
+        }
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    }
+    /* The game renders at the size that fits; the window scales it up. */
+    a10_screen_for_window(want_w, want_h, &screen_w, &screen_h);
     snprintf(screen_arg, sizeof screen_arg, "%ux%u", screen_w, screen_h);
-    win_w = 640 * scale > (int)screen_w ? 640 * scale : (int)screen_w;
-    win_h = 480 * scale > (int)screen_h ? 480 * scale : (int)screen_h;
     if (ui_demo && ui_dir) {
         /* Test aid: run one native screen without the game (--ui-demo
          * SCREEN, with --mission as its argument). */
@@ -436,8 +490,7 @@ int main(int argc, char **argv)
             /* The runner asks for a native screen; answer with the result. */
             int value = -2, got;
             if (!window) {
-                window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h,
-                                          SDL_WINDOW_RESIZABLE);
+                window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h, window_flags);
                 renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
                 if (!renderer) {
                     fprintf(stderr, "SDL window/renderer: %s\n", SDL_GetError());
@@ -496,8 +549,7 @@ int main(int argc, char **argv)
             if (texture) SDL_DestroyTexture(texture);
             texture = NULL;
             if (!window) {
-                window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h,
-                                          SDL_WINDOW_RESIZABLE);
+                window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h, window_flags);
                 renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
                 if (!renderer) {
                     fprintf(stderr, "SDL window/renderer: %s\n", SDL_GetError());

@@ -8,7 +8,8 @@ if [ "${1:-}" = "--help" ]; then
         'Usage: scripts/a10cuba-sdl.sh [a10-sdl-host options]' \
         'Builds the i386 runner and SDL host, then plays the original game from' \
         'A10_CUBA_DATA_DIR (default ./data/disc/A-10Cuba) in an SDL window.' \
-        'Options: --scale N, --max-frames N, --snapshot OUT.bmp, --no-qemu.'
+        'Options: --fullscreen, --screen auto|WxH, --scale N, --mission N;' \
+        'see ./build/a10-sdl-host --help.'
     exit 0
 fi
 

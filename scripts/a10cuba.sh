@@ -7,14 +7,38 @@ set -euo pipefail
 usage() {
   printf '%s\n' \
     'Usage: a10cuba [--disc DIRECTORY | --iso IMAGE | --game-dir DIRECTORY]' \
-    '               [--mission N] [--scale N] [--no-qemu] [-- host options]' \
-    '--mission N starts list entry N (1-16: 4 training missions, then 12) and' \
-    'skips the mission screen; without it the native mission screen is shown.' \
-    'First run needs --iso or --disc (or run from the port directory) to copy' \
-    'the game files into the XDG data directory (a10cuba-native/game). --game-dir uses an' \
-    'existing directory containing A10Cuba.exe and A10Sim.dll instead.' \
+    '               [OPTIONS] [-- host options]' \
+    'Plays the original A-10 Cuba! natively (no Wine) in an SDL window.' \
+    '' \
+    'Game files:' \
+    '  --iso IMAGE        copy the game from a disc image (first run only)' \
+    '  --disc DIRECTORY   copy the game from an extracted disc (first run only)' \
+    '  --game-dir DIR     use DIR (with A10Cuba.exe and A10Sim.dll) directly' \
+    '  The files are kept in the XDG data directory (~/.local/share by' \
+    '  default) under a10cuba-native/game.' \
+    '  Without a source, ./data/disc is used when run from the port directory.' \
+    '' \
+    'Display:' \
+    '  --fullscreen       fill the desktop at its aspect (16:9 etc.)' \
+    '  --screen auto|WxH  window size the game is fitted to (default auto)' \
+    '  --scale N          window size 640x480 * N (default 2)' \
+    '  The game renders at the tallest cockpit-art size that fits (up to' \
+    '  1152x870) and is scaled up; wider than 4:3 the 3D view widens to the' \
+    '  aspect with the cockpit centred (1920x1080 -> 1544x870). With auto,' \
+    '  resizing the window applies when the next mission starts.' \
+    '' \
+    'Missions:' \
+    '  --mission N        start list entry N (1-16: 4 training missions, then' \
+    '                     12) and skip the mission screen' \
+    '' \
+    'Other options are passed to a10-sdl-host (see a10cuba -- --help).' \
     'Controls: keyboard and mouse as in the original; gamepad layers are' \
-    'documented in docs/gamepad.md (LB/RB act as shift keys).'
+    'documented in docs/gamepad.md (LB/RB act as shift keys).' \
+    '' \
+    'Examples:' \
+    '  nix run .#a10cuba -- --iso A10-Cuba.iso   # first run' \
+    '  nix run .#a10cuba -- --fullscreen' \
+    '  nix run .#a10cuba -- --screen 1920x1080 --mission 1'
 }
 
 source_kind=auto
@@ -33,7 +57,12 @@ while (($#)); do
       esac
       shift 2
       ;;
-    --) shift; host_args+=("$@"); break ;;
+    --)
+      shift
+      if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+        exec "${A10_SDL_HOST:-./build/a10-sdl-host}" --help
+      fi
+      host_args+=("$@"); break ;;
     *) host_args+=("$1"); shift ;;
   esac
 done

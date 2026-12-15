@@ -124,6 +124,24 @@ Executing original 32-bit code requires Linux i386 ELF support; `qemu-i386`
 can run its tests if the local kernel does not support that mode. The import
 scanner is host-Python and needs neither 32-bit support nor Wine.
 
+## Play with the native runner (experimental)
+
+`nix run .#a10cuba` plays the original binaries without Wine, in the i386
+runner with an SDL3 window. The first run needs your disc:
+
+```sh
+nix run .#a10cuba -- --iso /path/to/game.iso   # or --disc DIR, first run only
+nix run .#a10cuba -- --fullscreen              # desktop size and aspect
+nix run .#a10cuba -- --screen 1920x1080        # a window of that size
+nix run .#a10cuba -- --help                    # all options
+```
+
+The game renders at the largest cockpit-art size that fits (640×480,
+832×624, 1024×768 or 1152×870) and is scaled up. On screens wider than 4:3
+it keeps that height and widens the 3D view to the screen's aspect, with the
+cockpit centred (1920×1080 renders at 1544×870). In a window, resizing takes
+effect when the next mission starts. See [docs/renderer-vr.md](docs/renderer-vr.md).
+
 ## Run the original game in Wine
 
 On x86-64 Linux, run from this repository directory:

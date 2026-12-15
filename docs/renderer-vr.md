@@ -172,16 +172,17 @@ world. The instruments would have to be added as textured quads, using the
 
 Implemented in the native runner and the SDL host:
 
-* `a10-pe32-native --screen WxH` accepts any size from 640×480 up to 2040
-  wide. For 640×480 it seeds `Video Mode = 1`. Otherwise it patches the
+* `a10-pe32-native --screen WxH` accepts any size from 640×480 and fits it
+  with `a10_screen_for_window` (below), so the game always renders at a
+  tier height; the cockpit art would be misplaced at any other height. For 640×480 it seeds `Video Mode = 1`. Otherwise it patches the
   EXE's second screen mode (`0x40d60e`, `0x40d615`) and its availability check
   (`0x408bea`, `0x408bf9`) to the requested size and seeds `Video Mode = 0`.
   The original bytes are checked first. The software DirectDraw lists the
   four tiers plus the requested size in `EnumDisplayModes`
   (`pe32_ddraw_add_display_mode`). Otherwise the EXE refuses the mode.
-* Non-tier sizes work because `FUN_1003cdb0` clamps only a local copy of the
-  rect to pick the tier. The screen context keeps the real width and height
-  (`+0x10`, `+0x12`).
+* Non-tier widths work because `FUN_1003cdb0` clamps only a local copy of
+  the rect to pick the tier. The screen context keeps the real width and
+  height (`+0x10`, `+0x12`).
 * **Hor+ FOV.** The 62 bytes at `0x10039516` in `FUN_100393e0` compute
   `focal = width*0x12d8>>12 & ~3` from the view-manager rect. The runner
   replaces them with a call to `focal_hook` (`install_focal_hook`). It keeps
@@ -213,8 +214,10 @@ Implemented in the native runner and the SDL host:
     `FUN_100750e0`. That call goes to `panel_hook`, which adds `margin` to
     the base. Without it the panel sits at x = 0, and the instruments drawn
     into the centred context overlap it with stripes.
-* `a10-sdl-host --screen WxH|auto` uses `auto` by default. Auto calls
-  `a10_screen_for_window` (`src/screen_tiers.h`). A window wider than 4:3 gets
+* `a10-sdl-host --screen WxH|auto` uses `auto` by default; `--fullscreen`
+  takes the desktop size instead of the window's. Both an explicit size and
+  auto go through `a10_screen_for_window` (`src/screen_tiers.h`), and the
+  window scales the result up. A window wider than 4:3 gets
   the tallest tier that fits, widened to the window's aspect (a multiple of 8).
   Any other window gets the largest tier that fits. When the window is
   resized, the host sends input record 8 `{w, h}`, and the runner applies the
