@@ -930,6 +930,34 @@ static void __attribute__((cdecl, used)) panel_hook(u32 image, u32 clip, u32 bas
     draw_sprite(image, clip, base + (u32)wide_margin, pitch, pos);
 }
 
+static u8 *wide_pixmap;
+static void (__attribute__((stdcall)) *process_event)(u32 a, u32 relock, u32 base, u32 pitch);
+
+/* SIM_ProcessEvent hands the DLL the locked surface every frame (relock);
+ * keep the first screen on the centred 4:3 part, as screens_hook does, or
+ * instruments laid out again (e.g. when the cockpit scrolls) land in the
+ * margin. */
+static void __attribute__((stdcall, used)) event_hook(u32 a, u32 relock, u32 base,
+                                                      u32 pitch)
+{
+    if (relock && wide_margin > 0) {
+        base += (u32)wide_margin;
+    }
+    process_event(a, relock, base, pitch);
+}
+
+/* ...which also sets the 3D view's pixmap base (thiscall, one argument);
+ * the widened pixmap starts at the left edge of the surface. */
+static void __attribute__((fastcall, used)) pixmap_base_hook(u8 *pixmap, u32 unused,
+                                                             u32 base)
+{
+    (void)unused;
+    if (pixmap == wide_pixmap) {
+        base -= (u32)wide_margin;
+    }
+    write32(pixmap + 8, base);
+}
+
 static void swap_span_lists(u8 *pixmap)
 {
     u32 t = read32(pixmap + 0x18);
@@ -959,10 +987,12 @@ static u32 __attribute__((cdecl, used)) focal_hook(u8 *view)
         write32(pixmap + 8, read32(pixmap + 8) - (u32)wide_margin);
         write32(pixmap + 0x44, read32(pixmap + 0x44) - (u32)wide_margin);
         *(short *)(pixmap + 0xc) = (short)(*(short *)(pixmap + 0xc) + 2 * wide_margin);
-        *(short *)(pixmap + 0x50) = (short)(*(short *)(pixmap + 0x50) + 2 * wide_margin);
+        *(short *)(pixmap + 0x4c) = (short)(*(short *)(pixmap + 0x4c) - wide_margin);
+        *(short *)(pixmap + 0x50) = (short)(*(short *)(pixmap + 0x50) + wide_margin);
         *(short *)(pixmap + 0x52) = (short)(*(short *)(pixmap + 0x52) + 2 * wide_margin);
         rect[1] = (short)(rect[1] - wide_margin);
         rect[3] = (short)(rect[3] + wide_margin);
+        wide_pixmap = pixmap;
         /* Rebuild both (swapped) span lists for the new width. */
         reset_pixmap(pixmap);
         swap_span_lists(pixmap);
@@ -989,7 +1019,12 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
     if (width * 3 > height * 4) {
         u8 *thunk = dll->image + (0x10007715u - preferred);
         u8 *panel_call = dll->image + (0x1000c477u - preferred);
-        if (thunk[0] != 0xe8 || read32(thunk + 1) != 0x1003cdb0u - 0x1000771au
+        u8 *event_call = dll->image + (0x100136b4u - preferred);
+        u8 *base_call = dll->image + (0x1001353au - preferred);
+        if (event_call[0] != 0xe8 || read32(event_call + 1) != 0x10013510u - 0x100136b9u
+                || base_call[0] != 0xe8
+                || read32(base_call + 1) != 0x1001c490u - 0x1001353fu
+                || thunk[0] != 0xe8 || read32(thunk + 1) != 0x1003cdb0u - 0x1000771au
                 || panel_call[0] != 0xe8
                 || read32(panel_call + 1) != 0x100750e0u - 0x1000c47cu) {
             return -1;
@@ -1001,6 +1036,10 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
         draw_sprite = (void (*)(u32, u32, u32, u32, u32))
             (dll->image + (0x100750e0u - preferred));
         write32(panel_call + 1, (u32)panel_hook - (u32)(panel_call + 5));
+        process_event = (void (__attribute__((stdcall)) *)(u32, u32, u32, u32))
+            (dll->image + (0x10013510u - preferred));
+        write32(event_call + 1, (u32)event_hook - (u32)(event_call + 5));
+        write32(base_call + 1, (u32)pixmap_base_hook - (u32)(base_call + 5));
         wide_margin = (s32)(width - height * 4 / 3) / 2 & ~3;
         narrow_width = (s32)width - 2 * wide_margin;
     }

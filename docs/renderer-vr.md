@@ -193,8 +193,8 @@ Implemented in the native runner and the SDL host:
   to under 2048.
 * **Centred 2D cockpit on wide screens.** The DLL lays out its cockpit art
   for the tier at the left edge of its screen, so the runner gives it a
-  centred 4:3 screen and widens only the 3D view again. Three patches, each
-  checked against the original bytes first:
+  centred 4:3 screen and widens only the 3D view again. Five patched calls,
+  each checked against the original bytes first:
   * The call at `0x10007715` to `FUN_1003cdb0` goes to `screens_hook`. It
     copies the five screen descriptors and moves descriptor 0's base
     `margin` pixels right and its width down to the 4:3 one (`margin` is
@@ -214,6 +214,19 @@ Implemented in the native runner and the SDL host:
     `FUN_100750e0`. That call goes to `panel_hook`, which adds `margin` to
     the base. Without it the panel sits at x = 0, and the instruments drawn
     into the centred context overlap it with stripes.
+  * The EXE calls `SIM_ProcessEvent` (`0x100136a0`) every frame with the
+    locked surface (`base`, `pitch`). `FUN_10013510` writes that base into
+    context 0 (`+2`) and, through `FUN_1001c490`, into the 3D pixmap
+    (`+8`). The call at `0x100136b4` goes to `event_hook`, which adds
+    `margin` to the base, as `screens_hook` does. Without this, the next
+    layout of the instruments uses the unshifted base and draws them
+    `margin` pixels left. The layout runs at mission start and whenever the
+    cockpit scrolls (Down for the lower panel), through `FUN_100191f0`,
+    `FUN_1004e980`, `FUN_10076ad0`, `FUN_10045fd0` and `FUN_10066df0`. The
+    call at `0x1001353a` to `FUN_1001c490` goes to `pixmap_base_hook`, which
+    keeps the widened pixmap at the surface's left edge. If the pixmap gets
+    the shifted base before the frame renders, the canopy struts and
+    overlays smear.
 * `a10-sdl-host --screen WxH|auto` uses `auto` by default; `--fullscreen`
   takes the desktop size instead of the window's. Both an explicit size and
   auto go through `a10_screen_for_window` (`src/screen_tiers.h`), and the
