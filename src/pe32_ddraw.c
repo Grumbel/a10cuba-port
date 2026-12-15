@@ -297,14 +297,23 @@ static pe32_u32 PE32_WINAPI dd_create_surface(pe32_u32 self, const void *desc,
     return DD_OK;
 }
 
+/* One more display mode, for screen sizes the host asks for. */
+static pe32_u32 extra_mode_width, extra_mode_height;
+
+void pe32_ddraw_add_display_mode(pe32_u32 width, pe32_u32 height)
+{
+    extra_mode_width = width;
+    extra_mode_height = height;
+}
+
 static pe32_u32 PE32_WINAPI dd_enum_display_modes(pe32_u32 self, pe32_u32 flags,
                                                   const void *filter,
                                                   void *context,
                                                   pe32_u32 callback)
 {
-    static const pe32_u32 modes[][2] = {
+    pe32_u32 modes[][2] = {
         {320, 200}, {320, 240}, {640, 400}, {640, 480}, {800, 600},
-        {832, 624}, {1024, 768}, {1152, 870}};
+        {832, 624}, {1024, 768}, {1152, 870}, {0, 0}};
     unsigned char desc[DDSD_SIZE];
     struct surface fake;
     unsigned i;
@@ -312,7 +321,9 @@ static pe32_u32 PE32_WINAPI dd_enum_display_modes(pe32_u32 self, pe32_u32 flags,
     if (!callback) {
         return DDERR_INVALIDPARAMS;
     }
-    for (i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+    modes[8][0] = extra_mode_width;
+    modes[8][1] = extra_mode_height;
+    for (i = 0; i < sizeof modes / sizeof modes[0] && modes[i][0]; i++) {
         clear(&fake, sizeof fake);
         fake.width = modes[i][0];
         fake.height = modes[i][1];

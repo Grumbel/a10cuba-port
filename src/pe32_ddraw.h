@@ -18,6 +18,8 @@ struct pe32_ddraw_frame {
 
 typedef void (*pe32_ddraw_present_fn)(const struct pe32_ddraw_frame *frame);
 void pe32_ddraw_set_present(pe32_ddraw_present_fn present);
+/* Offer WIDTH x HEIGHT in EnumDisplayModes besides the built-in modes. */
+void pe32_ddraw_add_display_mode(pe32_u32 width, pe32_u32 height);
 
 pe32_u32 PE32_WINAPI pe32_ddraw_create(const void *guid, pe32_u32 *out,
                                        pe32_u32 outer);

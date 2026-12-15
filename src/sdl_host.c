@@ -195,9 +195,11 @@ static int usage(const char *program)
             "Runs the original A-10 Cuba! binaries from DIR (default\n"
             "./data/disc/A-10Cuba) in the i386 runner and shows them in SDL.\n"
             "--mission N starts mission N (1 = first in the mission list).\n"
-            "--screen picks the game resolution: 640x480, 832x624, 1024x768 or\n"
-            "1152x870. auto (the default) uses the largest one that fits the\n"
-            "window; after a resize the next mission starts at the new size.\n",
+            "--screen picks the game resolution, at least 640x480 and at most\n"
+            "2040 wide. The cockpit art comes in 640x480, 832x624, 1024x768 and\n"
+            "1152x870; wider screens widen the 3D view (Hor+). auto (the default)\n"
+            "follows the window's size and aspect; after a resize the next\n"
+            "mission starts at the new size.\n",
             program);
     return 2;
 }
@@ -245,13 +247,12 @@ int main(int argc, char **argv)
     if (mission < 0) return usage(argv[0]);
     if (!strcmp(screen, "auto")) {
         /* The window opens at 640x480 times --scale. */
-        int tier = a10_screen_tier_fit(640u * (unsigned)scale, 480u * (unsigned)scale);
-        screen_w = a10_screen_tiers[tier].width;
-        screen_h = a10_screen_tiers[tier].height;
+        a10_screen_for_window(640u * (unsigned)scale, 480u * (unsigned)scale,
+                              &screen_w, &screen_h);
     } else if (!a10_screen_parse(screen, &screen_w, &screen_h) ||
-               a10_screen_tier_exact(screen_w, screen_h) < 0) {
-        fprintf(stderr, "sdl_host: --screen must be auto, 640x480, 832x624, "
-                        "1024x768 or 1152x870\n");
+               screen_w < 640 || screen_h < 480 || screen_w > A10_SCREEN_MAX_WIDTH) {
+        fprintf(stderr, "sdl_host: --screen must be auto or WxH, at least "
+                        "640x480 and at most 2040 wide\n");
         return 2;
     }
     snprintf(screen_arg, sizeof screen_arg, "%ux%u", screen_w, screen_h);

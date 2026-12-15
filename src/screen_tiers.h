@@ -6,7 +6,8 @@
 
 /* The screen sizes A10Sim.dll can lay out (FUN_1003ccb0, the siminfo+0xf6
  * callback): the four Macintosh monitor sizes it has cockpit art for. Any
- * other screen is clamped to the tier below it. Header-only so that both the
+ * other screen uses the art of the tier below it, drawn at the top left,
+ * while the 3D view fills the whole screen. Header-only so that both the
  * SDL host and the freestanding runner can use it. */
 struct a10_screen_tier {
     unsigned width, height;
@@ -41,6 +42,40 @@ static inline int a10_screen_tier_fit(unsigned width, unsigned height)
         }
     }
     return best;
+}
+
+/* Widest screen the DLL's span filler can handle (its jump table covers
+ * span lengths below 2048). */
+#define A10_SCREEN_MAX_WIDTH 2040u
+
+/* Game screen for a window of WIDTH x HEIGHT. A window wider than 4:3 gets
+ * the tallest tier that fits, widened to the window's aspect (Hor+), so the
+ * 3D view fills it; any other window gets the largest tier that fits. */
+static inline void a10_screen_for_window(unsigned width, unsigned height,
+                                         unsigned *screen_width,
+                                         unsigned *screen_height)
+{
+    int tier = a10_screen_tier_fit(width, height);
+    unsigned w = a10_screen_tiers[tier].width;
+    unsigned h = a10_screen_tiers[tier].height;
+    if (height > 0 && width * 3 > height * 4) {
+        int i;
+        for (i = 0; i < A10_SCREEN_TIER_COUNT; i++) {
+            if (a10_screen_tiers[i].height <= height) {
+                tier = i;
+            }
+        }
+        h = a10_screen_tiers[tier].height;
+        w = (h * width / height) & ~7u;
+        if (w > A10_SCREEN_MAX_WIDTH) {
+            w = A10_SCREEN_MAX_WIDTH;
+        }
+        if (w < a10_screen_tiers[tier].width) {
+            w = a10_screen_tiers[tier].width;
+        }
+    }
+    *screen_width = w;
+    *screen_height = h;
 }
 
 /* Parse "WIDTHxHEIGHT"; returns 1 on success. */

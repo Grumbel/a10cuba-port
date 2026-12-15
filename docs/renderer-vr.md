@@ -172,28 +172,64 @@ world. The instruments would have to be added as textured quads, using the
 
 Implemented in the native runner and the SDL host:
 
-* `a10-pe32-native --screen WxH` accepts 640x480, 832x624, 1024x768 or
-  1152x870. For 640×480 it seeds `Video Mode = 1`. Otherwise it patches the
+* `a10-pe32-native --screen WxH` accepts any size from 640×480 up to 2040
+  wide. For 640×480 it seeds `Video Mode = 1`. Otherwise it patches the
   EXE's second screen mode (`0x40d60e`, `0x40d615`) and its availability check
   (`0x408bea`, `0x408bf9`) to the requested size and seeds `Video Mode = 0`.
-  The original bytes are checked first. The software DirectDraw lists all four
-  sizes in `EnumDisplayModes`. All four tiers render correctly, each with its
-  own cockpit art.
-* `a10-sdl-host --screen WxH|auto` uses `auto` by default. Auto picks the
-  largest tier that fits the window, which starts at 640×480 × `--scale`.
-  When the window is resized, the host sends input record 8 `{w, h}`, and the
-  runner remembers the best-fitting tier. The game cannot switch modes in
-  flight, so the new size takes effect when the runner restarts for the next
-  mission (`restart_mission`). `src/screen_tiers.h` holds the tier table both
-  sides share.
+  The original bytes are checked first. The software DirectDraw lists the
+  four tiers plus the requested size in `EnumDisplayModes`
+  (`pe32_ddraw_add_display_mode`). Otherwise the EXE refuses the mode.
+* Non-tier sizes work because `FUN_1003cdb0` clamps only a local copy of the
+  rect to pick the tier. The screen context keeps the real width and height
+  (`+0x10`, `+0x12`), so the 3D view spans the whole screen. The tier's 2D
+  cockpit art is drawn at the top left.
+* **Hor+ FOV.** The 62 bytes at `0x10039516` in `FUN_100393e0` compute
+  `focal = width*0x12d8>>12 & ~3` from the view-manager rect. The runner
+  replaces them with a call to `focal_hook` (`install_focal_hook`). It keeps
+  the two original stores and checks the bytes first. On screens wider than
+  4:3 the hook scales the focal length by `(4/3) / aspect`. The vertical FOV
+  then stays that of 4:3, and the extra width shows more of the world. The
+  2048-entry span-length jump table at `0x100aaf00` (`FUN_1008d528`) limits
+  the width to under 2048.
+* `a10-sdl-host --screen WxH|auto` uses `auto` by default. Auto calls
+  `a10_screen_for_window` (`src/screen_tiers.h`). A window wider than 4:3 gets
+  the tallest tier that fits, widened to the window's aspect (a multiple of 8).
+  Any other window gets the largest tier that fits. When the window is
+  resized, the host sends input record 8 `{w, h}`, and the runner applies the
+  same rule. The game cannot switch modes in flight, so the new size takes
+  effect when the runner restarts for the next mission (`restart_mission`).
+
+### Open issues on wide screens
+
+* **The 2D cockpit art is drawn at x = 0, not centred.** The DLL has no
+  origin for it: shifting the context rect's left edge does not move it.
+  Centring does work by handing `FUN_1003cdb0` (through its thunk at
+  `0x10007715`) a descriptor whose base moves `margin` pixels right and
+  whose width is the 4:3 one. But then the 3D view is 4:3 as well, i.e.
+  pillarboxed. Widening only the 3D view beyond that context crashes.
+  * Every context has a dirty-span object (`DAT_100b1a4c[i]`, made by
+    `FUN_1001c080`, filled by `FUN_1001c440`). It holds base `+8`/`+0x44`,
+    width `+0xc`/`+0x52`, right `+0x50` and pitch `+0x48`.
+  * Its span lists are merged each frame by `FUN_1001c510` and
+    `FUN_1008d528`, a hand-written span filler. That filler jumps through a
+    length table and crashes on reversed spans.
+  * Widening the object and rebuilding its lists (`FUN_1001c620`) is not
+    enough: something still clips the 3D spans to the 4:3 width. The 3D
+    view's window position is computed from context 0 in `FUN_100393e0`
+    (`0x10039402`).
+* **Instrument sprites show stripes** (G-meter, clock, AoA) on wide screens
+  only. They are probably background save/restore buffers that assume the
+  tier width as pitch.
+* The black canopy frame is the 3D cockpit shell. At 4:3 most of it is hidden
+  behind the 2D art; on wide screens it shows to the right of the panel.
 
 ## Roadmap to VR
 
-1. **Resolution** (done for the four tiers). Arbitrary sizes need the tier
-   clamp in `FUN_1003ccb0` lifted for a 3D-only screen, plus scaled or new 2D
-   art for the cockpit screens.
-2. **FOV**: hook the focal computation in `FUN_100393e0` (see above). Then
-   check the frustum cull and the 16-bit range limits.
+1. **Resolution** (done: any size, with the 2D art of the tier below).
+   Centring or scaling the 2D art is still open, see above.
+2. **FOV** (done for Hor+ through `focal_hook`). An explicit FOV setting
+   would only change the factor in the hook. Wider FOVs still need the
+   frustum cull and the 16-bit range limits checked.
 3. **Viewport independent of the 2D cockpit**: use the "no cockpit" or
    padlock view modes, where the 3D view covers the whole screen, and render
    into a surface of any size once the clamp is bypassed.

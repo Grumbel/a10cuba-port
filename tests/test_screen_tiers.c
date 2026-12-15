@@ -21,6 +21,18 @@ int main(void)
     CHECK(a10_screen_tier_fit(1280, 800) == 2);
     CHECK(a10_screen_tier_fit(1280, 960) == 3);
     CHECK(a10_screen_tier_fit(3840, 2160) == 3);
+    a10_screen_for_window(1280, 960, &w, &h);
+    CHECK(w == 1152 && h == 870);                  /* 4:3: plain tier */
+    a10_screen_for_window(1280, 720, &w, &h);
+    CHECK(w == 1104 && h == 624);                  /* 16:9 at the 624 tier */
+    a10_screen_for_window(1920, 1080, &w, &h);
+    CHECK(w == 1544 && h == 870);
+    a10_screen_for_window(1366, 768, &w, &h);
+    CHECK(w == 1360 && h == 768);
+    a10_screen_for_window(5120, 870, &w, &h);
+    CHECK(w == A10_SCREEN_MAX_WIDTH && h == 870);  /* span table limit */
+    a10_screen_for_window(700, 900, &w, &h);
+    CHECK(w == 640 && h == 480);                   /* portrait: tier fit */
     CHECK(a10_screen_parse("1024x768", &w, &h) && w == 1024 && h == 768);
     CHECK(!a10_screen_parse("1024", &w, &h));
     CHECK(!a10_screen_parse("x768", &w, &h));

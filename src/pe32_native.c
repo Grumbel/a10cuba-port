@@ -836,9 +836,9 @@ static int format_screen(char *out, u32 width, u32 height)
 
 static void request_screen(u32 width, u32 height)
 {
-    int tier = a10_screen_tier_fit(width, height);
-    format_screen(requested_screen, a10_screen_tiers[tier].width,
-                  a10_screen_tiers[tier].height);
+    u32 screen_width, screen_height;
+    a10_screen_for_window(width, height, &screen_width, &screen_height);
+    format_screen(requested_screen, screen_width, screen_height);
 }
 
 /* A10Cuba.exe knows two screen modes, 640x480 and 1024x768 (the "Screen Size"
@@ -877,7 +877,75 @@ static int apply_screen(struct pe32_module *exe, u32 width, u32 height)
         write32(exe->image + screen_width_patches[i].va - preferred, width);
         write32(exe->image + screen_height_patches[i].va - preferred, height);
     }
+    pe32_ddraw_add_display_mode(width, height);
     pe32_sys_set_video_mode(0);
+    return 0;
+}
+
+/* Hor+ widescreen: A10Sim.dll derives the 3D focal length from the view
+ * width alone (FUN_100393e0: focal = width * 0x12d8 >> 12), so a screen wider
+ * than 4:3 zooms in instead of showing more. Replace that computation with a
+ * call to focal_hook(), which scales the focal to keep the vertical field of
+ * view of a 4:3 screen of the same height. */
+
+static const u8 focal_code[62] = {
+    0x0f, 0xbf, 0x4e, 0x16, 0x0f, 0xbf, 0x56, 0x12, 0x66, 0x8b, 0x44, 0x24,
+    0x12, 0x2b, 0xca, 0x66, 0x89, 0x86, 0x78, 0x01, 0x00, 0x00, 0x8d, 0x14,
+    0x89, 0x8b, 0xc1, 0x8d, 0x0c, 0x92, 0x8d, 0x04, 0xc8, 0x8d, 0x14, 0x40,
+    0x8d, 0x04, 0xd5, 0x00, 0x00, 0x00, 0x00, 0x99, 0x66, 0x33, 0xdb, 0x81,
+    0xe2, 0xff, 0x0f, 0x00, 0x00, 0x03, 0xc2, 0xc1, 0xf8, 0x0c, 0x66, 0x25,
+    0xfc, 0xff};
+#define FOCAL_CODE_VA 0x10039516u
+
+static u32 hook_screen_width, hook_screen_height;
+
+/* Called from the patched DLL with the view manager (rect at +0x10 as
+ * top, left, bottom, right shorts); returns the focal length in AX. */
+static u32 __attribute__((cdecl, used)) focal_hook(const u8 *view)
+{
+    const short *rect = (const short *)(view + 0x10);
+    s32 width = (s32)rect[3] - (s32)rect[1];
+    s32 focal = width * 0x12d8;
+    focal = (focal + (focal < 0 ? 0xfff : 0)) >> 12;
+    if (hook_screen_width * 3 > hook_screen_height * 4) {
+        focal = focal * (s32)hook_screen_height * 4 / ((s32)hook_screen_width * 3);
+    }
+    return (u32)focal & ~3u;
+}
+
+static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
+{
+    const u32 preferred = 0x10000000u;
+    u32 rva = FOCAL_CODE_VA - preferred, i;
+    u8 *code = dll->image + rva;
+    u32 next;
+    if (rva + sizeof focal_code > dll->size) {
+        return -1;
+    }
+    for (i = 0; i < sizeof focal_code; ++i) {
+        if (code[i] != focal_code[i]) {
+            return -1;
+        }
+    }
+    hook_screen_width = width;
+    hook_screen_height = height;
+    /* Keep mov ax,[esp+0x12] and mov [esi+0x178],ax from the original. */
+    for (i = 0; i < 5; ++i) {
+        code[i] = focal_code[8 + i];
+    }
+    for (; i < 12; ++i) {
+        code[i] = focal_code[10 + i];
+    }
+    code[i++] = 0x56;                       /* push esi */
+    code[i++] = 0xe8;                       /* call focal_hook */
+    next = (u32)(code + i + 4);
+    write32(code + i, (u32)focal_hook - next);
+    i += 4;
+    code[i++] = 0x83; code[i++] = 0xc4; code[i++] = 0x04;   /* add esp,4 */
+    code[i++] = 0x66; code[i++] = 0x33; code[i++] = 0xdb;   /* xor bx,bx */
+    while (i < sizeof focal_code) {
+        code[i++] = 0x90;
+    }
     return 0;
 }
 
@@ -1076,8 +1144,9 @@ int pe32_main(int argc, char **argv)
             pe32_wnd_set_restart(restart_mission);
         } else if (strings_equal(argv[i], "--screen") && i + 1 < argc) {
             if (!a10_screen_parse(argv[++i], &screen_width, &screen_height) ||
-                a10_screen_tier_exact(screen_width, screen_height) < 0) {
-                print_error("PE32: --screen must be 640x480, 832x624, 1024x768 or 1152x870\n");
+                screen_width < 640 || screen_height < 480 ||
+                screen_width > A10_SCREEN_MAX_WIDTH) {
+                print_error("PE32: --screen must be WxH, at least 640x480 and at most 2040 wide\n");
                 return 2;
             }
         } else if (strings_equal(argv[i], "--link")) {
@@ -1098,6 +1167,10 @@ int pe32_main(int argc, char **argv)
     }
     if (screen_width && apply_screen(&modules[0], screen_width, screen_height) < 0) {
         return 1;
+    }
+    if (screen_width && module_count == 2 &&
+        install_focal_hook(&modules[1], screen_width, screen_height) < 0) {
+        print_error("PE32: unexpected A10Sim.dll, keeping its field of view\n");
     }
     if (link) {
         pe32_stubs_set_logger(stub_report);
