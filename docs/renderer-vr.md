@@ -193,7 +193,7 @@ Implemented in the native runner and the SDL host:
   to under 2048.
 * **Centred 2D cockpit on wide screens.** The DLL lays out its cockpit art
   for the tier at the left edge of its screen, so the runner gives it a
-  centred 4:3 screen and widens only the 3D view again. Five patched calls,
+  centred 4:3 screen and widens only the 3D view again. Six patched calls,
   each checked against the original bytes first:
   * The call at `0x10007715` to `FUN_1003cdb0` goes to `screens_hook`. It
     copies the five screen descriptors and moves descriptor 0's base
@@ -213,7 +213,12 @@ Implemented in the native runner and the SDL host:
   * The cockpit panel is drawn into the 3D pixmap, at `0x1000c477` through
     `FUN_100750e0`. That call goes to `panel_hook`, which adds `margin` to
     the base. Without it the panel sits at x = 0, and the instruments drawn
-    into the centred context overlap it with stripes.
+    into the centred context overlap it with stripes. The semi-transparent
+    glass behind the HUD is drawn the same way: `FUN_1000c240` passes its
+    rect (context coordinates at `+0x42`..`+0x48`) to `FUN_1000c2d0`, which
+    ORs a tint into the target's base. That call at `0x1000c2c0` goes to
+    `tint_hook`. Both hooks add `margin` only when the current target
+    (`DAT_100b1a5c`) is the widened pixmap.
   * The EXE calls `SIM_ProcessEvent` (`0x100136a0`) every frame with the
     locked surface (`base`, `pitch`). `FUN_10013510` writes that base into
     context 0 (`+2`) and, through `FUN_1001c490`, into the 3D pixmap

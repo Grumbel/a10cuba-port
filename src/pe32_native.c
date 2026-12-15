@@ -921,16 +921,33 @@ static u32 __attribute__((cdecl, used)) screens_hook(u8 *descriptors)
     return install_screens(wide_descriptors);
 }
 
+static u8 *wide_pixmap;
+static u32 *draw_target;   /* DAT_100b1a5c, the pixmap being drawn into */
 static void (*draw_sprite)(u32 image, u32 clip, u32 base, u32 pitch, u32 pos);
+static void (*tint_rect)(u32 start, u32 pitch, u32 width, u32 height);
+
+/* Offset for 2D art drawn in 4:3 context coordinates into the current
+ * target: the widened 3D pixmap starts margin pixels further left. */
+static u32 target_margin(void)
+{
+    return wide_pixmap && *draw_target == (u32)(unsigned long)wide_pixmap
+        ? (u32)wide_margin : 0;
+}
 
 /* The cockpit panel is drawn into the 3D view's pixmap, now widened. */
 static void __attribute__((cdecl, used)) panel_hook(u32 image, u32 clip, u32 base,
                                                     u32 pitch, u32 pos)
 {
-    draw_sprite(image, clip, base + (u32)wide_margin, pitch, pos);
+    draw_sprite(image, clip, base + target_margin(), pitch, pos);
 }
 
-static u8 *wide_pixmap;
+/* So is the semi-transparent glass behind the HUD (FUN_1000c240). */
+static void __attribute__((cdecl, used)) tint_hook(u32 start, u32 pitch, u32 width,
+                                                   u32 height)
+{
+    tint_rect(start + target_margin(), pitch, width, height);
+}
+
 static void (__attribute__((stdcall)) *process_event)(u32 a, u32 relock, u32 base, u32 pitch);
 
 /* SIM_ProcessEvent hands the DLL the locked surface every frame (relock);
@@ -1021,8 +1038,11 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
         u8 *panel_call = dll->image + (0x1000c477u - preferred);
         u8 *event_call = dll->image + (0x100136b4u - preferred);
         u8 *base_call = dll->image + (0x1001353au - preferred);
+        u8 *tint_call = dll->image + (0x1000c2c0u - preferred);
         if (event_call[0] != 0xe8 || read32(event_call + 1) != 0x10013510u - 0x100136b9u
                 || base_call[0] != 0xe8
+                || tint_call[0] != 0xe8
+                || read32(tint_call + 1) != 0x1000c2d0u - 0x1000c2c5u
                 || read32(base_call + 1) != 0x1001c490u - 0x1001353fu
                 || thunk[0] != 0xe8 || read32(thunk + 1) != 0x1003cdb0u - 0x1000771au
                 || panel_call[0] != 0xe8
@@ -1040,6 +1060,9 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
             (dll->image + (0x10013510u - preferred));
         write32(event_call + 1, (u32)event_hook - (u32)(event_call + 5));
         write32(base_call + 1, (u32)pixmap_base_hook - (u32)(base_call + 5));
+        tint_rect = (void (*)(u32, u32, u32, u32))(dll->image + (0x1000c2d0u - preferred));
+        write32(tint_call + 1, (u32)tint_hook - (u32)(tint_call + 5));
+        draw_target = (u32 *)(dll->image + (0x100b1a5cu - preferred));
         wide_margin = (s32)(width - height * 4 / 3) / 2 & ~3;
         narrow_width = (s32)width - 2 * wide_margin;
     }
