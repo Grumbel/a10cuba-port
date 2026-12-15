@@ -250,6 +250,80 @@ Implemented in the native runner and the SDL host:
 * The 3D cockpit shell (canopy frame) shows beside the 2D panel. That is
   the same model as at 4:3, now seen at a wider angle.
 
+## The 3D pipeline
+
+The renderer is a flat-shaded polygon renderer in the Mac style of the time.
+The drawing itself is simple. What makes it hard to change is how closely it
+is tied to the simulation objects and to the 2D cockpit.
+
+* **Frame draw.** `FUN_10031270` has no direct callers; it is reached
+  through a vtable. It draws the 3D cockpit shell (`this+0xb2`, through
+  `FUN_1001f900`), then the sky and ground, then the object list
+  (`FUN_100306e0`, `FUN_100309e0`, `FUN_10030d20`, `FUN_10030f60`). It saves
+  and restores the camera globals at `DAT_100b1920`..`DAT_100b193c` around
+  the cockpit shell. Field `+0x282` holds a haze level that starts at `0x100`
+  and is raised with altitude (`sVar20 >= 0x3f08`).
+* **Objects.** `FUN_1001f900` checks an object's depth (`+0x34`) against
+  its range (`+0x5a`..`+0x5e`), records it in the list at `DAT_100becdc`, and
+  draws it through its own function pointer at `+0x62`. Because each object
+  type draws itself, a static call graph covers only part of the renderer.
+  From `FUN_10031270` it reaches about 60 functions and 3,200 decompiled
+  lines; the per-object draw functions come on top of that.
+* **Polygons are 2D by the time they are clipped.** `FUN_1001c8c0(list,
+  colour, n, points)` takes screen-space points (shorts), clips them
+  against the four view edges (`FUN_1003f1a0`, `FUN_1003f2a0`,
+  `FUN_1003f3a0`, `FUN_1003f5a0`, 1200-byte vertex buffers), and
+  `FUN_1001c9b0` scan-converts the result into the pixmap's span lists. Each
+  polygon takes a 12-byte record from the pixmap (`+0x3c` count, `+0x3e`
+  pointer; `FUN_1001c170` allocates more).
+* **Fill.** `FUN_1001c510` fills the span lists into the 8-bit surface with
+  the hand-written `FUN_1008d528` (and `FUN_1008d774` for a middle band).
+  `FUN_1008d528` uses a 2048-entry jump table. The two span lists at `+0x18`
+  and `+0x1c` are swapped every frame.
+* **No depth buffer.** What is visible depends only on draw order. Haze and
+  shading go through palette remap tables (the 256-byte table in each screen
+  context).
+* **Several targets.** `FUN_1001d640` submits the same polygon to two or
+  three pixmaps (`DAT_100b1a38`, `DAT_100b1a60 == 3`). The plumbing for
+  several views exists, but every target gets the same projection.
+* No textured spans have been seen so far. That has not been confirmed.
+
+## Options for stereo
+
+1. **Render twice in software** (roadmap step 4 below). This is the cheapest
+   way to get a picture into a headset. Speed is not the issue: 8-bit span
+   fills at about 1024×768 per eye are cheap on current CPUs. The work and
+   the limits:
+   * The draw has to be separated from the simulation step.
+   * Every camera global (`DAT_100b1908`, `DAT_100b18b0`, `DAT_100b1920`..)
+     has to be swapped for each eye.
+   * The span table keeps the width under 2048, and the 16-bit storage
+     limits how wide the FOV can go.
+   * Frames come only at the game's own frame rate, so head-tracking latency
+     will be noticeable.
+   * The result is a low-resolution 8-bit image on a quad.
+2. **Capture the geometry and draw it in OpenGL**, the way Glide wrappers
+   did. Hook the code where vertices are still in camera space, before the
+   divide by z in `FUN_1003e820`. `FUN_1001c8c0` is too late: its points are
+   already 2D. Send triangles with their palette index and haze level to
+   GL, and draw each eye with its own matrix. That gives a depth buffer, any
+   resolution, true stereo from a single simulation step, and head tracking
+   applied at render time. Open risks:
+   * It is not yet known whether every per-object draw function goes through
+     a shared projection path.
+   * Coplanar decals, such as runways on terrain, rely on draw order and will
+     z-fight unless they get a depth bias from submission order.
+3. **A full OpenGL rewrite.** This needs the `.db` geometry, LOD and colour
+   formats fully decoded and every object's transform read from simulation
+   state each frame. Sky, haze, effects and the 2D cockpit and HUD would all
+   have to be redone. It is in effect a new renderer plus a bridge into the
+   simulation, so it is not worth starting before option 2 has been tried.
+
+Proposed order: build the software stereo prototype first, since separating
+the draw from the simulation step is needed for option 2 as well. Then find
+the camera-space vertex path and check that all object draws go through it.
+If they do, move to option 2. Every option needs the 2D panel art on quads.
+
 ## Roadmap to VR
 
 1. **Resolution** (done: any size, with the 2D art of the tier below,
