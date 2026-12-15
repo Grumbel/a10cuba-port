@@ -30,6 +30,7 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 - [Flight, cockpit, and combat glossary](GLOSSARY.md)
 - [Reverse-engineering and decompilation glossary](docs/GLOSSARY.md)
 - [Native x86 execution and SDL3 replacement plan](docs/native-runtime-plan.md)
+- [Renderer, resolution, FOV and VR notes](docs/renderer-vr.md)
 
 ## Development environment
 
