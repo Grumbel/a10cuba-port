@@ -36,6 +36,12 @@ pe32_u32 PE32_WINAPI pe32_win32_drag_query_file_a(pe32_u32 drop, pe32_u32 index,
                                                   char *buffer, pe32_u32 size);
 void PE32_WINAPI pe32_win32_drag_finish(pe32_u32 drop);
 
+/* Seed HKCU\Software\Parsoft\A-10 Cuba\Preferences\Graphics\Video Mode:
+ * 0 selects the game's high-resolution screen mode, 1 the 640x480 one (the
+ * game's default when the value is absent). Negative leaves it unset. Call
+ * before the game reads its preferences. */
+void pe32_sys_set_video_mode(int mode);
+
 enum pe32_link_status pe32_sys_resolve(const char *dll, const char *name,
                                        pe32_u32 *address);
 

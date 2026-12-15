@@ -11,6 +11,7 @@
 #include "gamepad_map.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
+#include "screen_tiers.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -24,6 +25,7 @@
 enum {
     INPUT_KEY = 1, INPUT_MOVE = 2, INPUT_BUTTON = 3,
     INPUT_JOY_AXIS = 4, INPUT_JOY_BUTTON = 5, INPUT_JOY_PRESENT = 6, INPUT_UI_RESULT = 7,
+    INPUT_SCREEN = 8,
     MAX_FRAME = 4096
 };
 
@@ -189,10 +191,13 @@ static int usage(const char *program)
     fprintf(stderr,
             "Usage: %s [--runner PATH] [--game-dir DIR] [--no-qemu]\n"
             "          [--max-frames N] [--snapshot OUT.bmp] [--scale N]\n"
-            "          [--mission N] [--ui-dir DIR]\n"
+            "          [--mission N] [--ui-dir DIR] [--screen WxH|auto]\n"
             "Runs the original A-10 Cuba! binaries from DIR (default\n"
             "./data/disc/A-10Cuba) in the i386 runner and shows them in SDL.\n"
-            "--mission N starts mission N (1 = first in the mission list).\n",
+            "--mission N starts mission N (1 = first in the mission list).\n"
+            "--screen picks the game resolution: 640x480, 832x624, 1024x768 or\n"
+            "1152x870. auto (the default) uses the largest one that fits the\n"
+            "window; after a resize the next mission starts at the new size.\n",
             program);
     return 2;
 }
@@ -204,6 +209,10 @@ int main(int argc, char **argv)
     const char *snapshot = NULL;
     const char *ui_dir = getenv("A10_CUBA_UI_DIR");
     int ui_demo = 0;
+    const char *screen = "auto";
+    unsigned screen_w = 0, screen_h = 0;
+    char screen_arg[24];
+    int win_w, win_h;
     int mission = 0, use_qemu = 1, max_frames = 0, scale = 2, frames = 0, status = 1;
     int frame_pipe[2], input_pipe[2], audio_pipe[2];
     SDL_AudioStream *audio = NULL;
@@ -229,10 +238,25 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--ui-snapshot") && i + 1 < argc) ui_snapshot_path = argv[++i];
         else if (!strcmp(argv[i], "--ui-demo") && i + 1 < argc) ui_demo = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ui-dir") && i + 1 < argc) ui_dir = argv[++i];
+        else if (!strcmp(argv[i], "--screen") && i + 1 < argc) screen = argv[++i];
         else return usage(argv[0]);
     }
     if (scale < 1) scale = 1;
     if (mission < 0) return usage(argv[0]);
+    if (!strcmp(screen, "auto")) {
+        /* The window opens at 640x480 times --scale. */
+        int tier = a10_screen_tier_fit(640u * (unsigned)scale, 480u * (unsigned)scale);
+        screen_w = a10_screen_tiers[tier].width;
+        screen_h = a10_screen_tiers[tier].height;
+    } else if (!a10_screen_parse(screen, &screen_w, &screen_h) ||
+               a10_screen_tier_exact(screen_w, screen_h) < 0) {
+        fprintf(stderr, "sdl_host: --screen must be auto, 640x480, 832x624, "
+                        "1024x768 or 1152x870\n");
+        return 2;
+    }
+    snprintf(screen_arg, sizeof screen_arg, "%ux%u", screen_w, screen_h);
+    win_w = 640 * scale > (int)screen_w ? 640 * scale : (int)screen_w;
+    win_h = 480 * scale > (int)screen_h ? 480 * scale : (int)screen_h;
     if (ui_demo && ui_dir) {
         /* Test aid: run one native screen without the game (--ui-demo
          * SCREEN, with --mission as its argument). */
@@ -306,7 +330,7 @@ int main(int argc, char **argv)
         snprintf(mission_arg, sizeof mission_arg, "%d", mission);
         {
             /* qemu-i386 RUNNER ... or RUNNER ...; --mission only when asked. */
-            const char *argv_out[20];
+            const char *argv_out[24];
             int n = 0;
             if (use_qemu) argv_out[n++] = "qemu-i386";
             argv_out[n++] = runner;
@@ -316,6 +340,7 @@ int main(int argc, char **argv)
             argv_out[n++] = "--input-fd"; argv_out[n++] = fd_in;
             argv_out[n++] = "--audio-fd"; argv_out[n++] = fd_audio;
             if (mission > 0) { argv_out[n++] = "--mission"; argv_out[n++] = mission_arg; }
+            argv_out[n++] = "--screen"; argv_out[n++] = screen_arg;
             argv_out[n] = NULL;
             execvp(argv_out[0], (char *const *)argv_out);
         }
@@ -354,7 +379,13 @@ int main(int argc, char **argv)
                 status = 0;
                 goto done;
             }
-            if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
+            if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED &&
+                !strcmp(screen, "auto")) {
+                /* The game cannot change its screen in flight; the runner
+                 * uses the new size when it restarts for the next mission. */
+                send_input(input_pipe[1], INPUT_SCREEN, (uint32_t)event.window.data1,
+                           (uint32_t)event.window.data2);
+            } else if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
                 pad_open(&pad, event.gdevice.which);
             } else if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
                 pad_close(&pad, event.gdevice.which);
@@ -404,7 +435,7 @@ int main(int argc, char **argv)
             /* The runner asks for a native screen; answer with the result. */
             int value = -2, got;
             if (!window) {
-                window = SDL_CreateWindow("A-10 Cuba!", 640 * scale, 480 * scale,
+                window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h,
                                           SDL_WINDOW_RESIZABLE);
                 renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
                 if (!renderer) {
@@ -464,7 +495,7 @@ int main(int argc, char **argv)
             if (texture) SDL_DestroyTexture(texture);
             texture = NULL;
             if (!window) {
-                window = SDL_CreateWindow("A-10 Cuba!", width * scale, height * scale,
+                window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h,
                                           SDL_WINDOW_RESIZABLE);
                 renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
                 if (!renderer) {

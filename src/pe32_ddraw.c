@@ -303,7 +303,8 @@ static pe32_u32 PE32_WINAPI dd_enum_display_modes(pe32_u32 self, pe32_u32 flags,
                                                   pe32_u32 callback)
 {
     static const pe32_u32 modes[][2] = {
-        {320, 200}, {320, 240}, {640, 400}, {640, 480}, {800, 600}, {1024, 768}};
+        {320, 200}, {320, 240}, {640, 400}, {640, 480}, {800, 600},
+        {832, 624}, {1024, 768}, {1152, 870}};
     unsigned char desc[DDSD_SIZE];
     struct surface fake;
     unsigned i;

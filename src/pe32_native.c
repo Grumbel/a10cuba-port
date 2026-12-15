@@ -23,6 +23,8 @@
 #include "pe32_user.h"
 #include "pe32_wnd.h"
 #include "pe32_ddraw.h"
+#include "pe32_sys.h"
+#include "screen_tiers.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -802,6 +804,83 @@ static u32 audio_last_ms, audio_carry;
 static s32 ui_result;
 static int ui_ready;
 
+/* Screen size the next mission restart should use, as "WxH" (empty: keep the
+ * current --screen). The host sends its window size whenever it changes. */
+static char requested_screen[24];
+
+static int format_screen(char *out, u32 width, u32 height)
+{
+    char tmp[12];
+    int n = 0, len;
+    u32 parts[2];
+    int p;
+    parts[0] = width;
+    parts[1] = height;
+    for (p = 0; p < 2; ++p) {
+        u32 v = parts[p];
+        len = 0;
+        do {
+            tmp[len++] = (char)('0' + v % 10);
+            v /= 10;
+        } while (v && len < 10);
+        while (len) {
+            out[n++] = tmp[--len];
+        }
+        if (p == 0) {
+            out[n++] = 'x';
+        }
+    }
+    out[n] = 0;
+    return n;
+}
+
+static void request_screen(u32 width, u32 height)
+{
+    int tier = a10_screen_tier_fit(width, height);
+    format_screen(requested_screen, a10_screen_tiers[tier].width,
+                  a10_screen_tiers[tier].height);
+}
+
+/* A10Cuba.exe knows two screen modes, 640x480 and 1024x768 (the "Screen Size"
+ * choice of its Graphics dialog, stored as Video Mode). Retarget the second
+ * one to any size A10Sim.dll can lay out by patching the immediates of the
+ * mode constructor (FUN_0040d5a0) and of the EnumDisplayModes callback that
+ * checks the mode is available (0x408bb0). */
+struct screen_patch {
+    u32 va, expect;
+};
+
+static const struct screen_patch screen_width_patches[] = {
+    {0x40d60eu, 1024}, {0x408beau, 1024}};
+static const struct screen_patch screen_height_patches[] = {
+    {0x40d615u, 768}, {0x408bf9u, 768}};
+
+static int apply_screen(struct pe32_module *exe, u32 width, u32 height)
+{
+    unsigned i;
+    const u32 preferred = 0x400000u;
+    if (width == 640 && height == 480) {
+        pe32_sys_set_video_mode(1);
+        return 0;
+    }
+    for (i = 0; i < 2; ++i) {
+        u32 w = screen_width_patches[i].va - preferred;
+        u32 h = screen_height_patches[i].va - preferred;
+        if (w + 4 > exe->size || h + 4 > exe->size ||
+            read32(exe->image + w) != screen_width_patches[i].expect ||
+            read32(exe->image + h) != screen_height_patches[i].expect) {
+            print_error("PE32: unexpected A10Cuba.exe, cannot change screen size\n");
+            return -1;
+        }
+    }
+    for (i = 0; i < 2; ++i) {
+        write32(exe->image + screen_width_patches[i].va - preferred, width);
+        write32(exe->image + screen_height_patches[i].va - preferred, height);
+    }
+    pe32_sys_set_video_mode(0);
+    return 0;
+}
+
 static void host_input_poll(void)
 {
     u32 rec[4 * 16];
@@ -813,6 +892,10 @@ static void host_input_poll(void)
         for (i = 0; i + 16 <= n; i += 16) {
             if (rec[i / 4] == 7 && (rec[i / 4 + 1] & 0x100)) {
                 pe32_wnd_set_station((s32)(rec[i / 4 + 1] & 0xff), (s32)rec[i / 4 + 2]);
+                continue;
+            }
+            if (rec[i / 4] == 8) {          /* host window size changed */
+                request_screen(rec[i / 4 + 1], rec[i / 4 + 2]);
                 continue;
             }
             if (rec[i / 4] == 7) {          /* native screen result */
@@ -862,7 +945,7 @@ static char **saved_argv;
  * keeping the frame, input and audio descriptors, and skip to the mission. */
 static void restart_mission(int index)
 {
-    static char *args[20];
+    static char *args[28];
     static char number[12];
     int n = 0, i, len = 0;
     u32 v = (u32)index + 1;
@@ -875,8 +958,10 @@ static void restart_mission(int index)
         number[i] = tmp[len - 1 - i];
     }
     number[len] = 0;
-    for (i = 0; i < saved_argc && n < 16; ++i) {
-        if (strings_equal(saved_argv[i], "--mission") && i + 1 < saved_argc) {
+    for (i = 0; i < saved_argc && n < 20; ++i) {
+        if ((strings_equal(saved_argv[i], "--mission") ||
+             (requested_screen[0] && strings_equal(saved_argv[i], "--screen"))) &&
+            i + 1 < saved_argc) {
             ++i;
             continue;
         }
@@ -884,6 +969,10 @@ static void restart_mission(int index)
     }
     args[n++] = (char *)"--mission";
     args[n++] = number;
+    if (requested_screen[0]) {
+        args[n++] = (char *)"--screen";
+        args[n++] = requested_screen;
+    }
     args[n] = 0;
     (void)syscall3(11, (u32)"/proc/self/exe", (u32)args, 0);
 }
@@ -949,6 +1038,7 @@ int pe32_main(int argc, char **argv)
 {
     struct pe32_module modules[2] = { {0}, {0} };
     int module_count = 0, link = 0, execute = 0, i;
+    unsigned screen_width = 0, screen_height = 0;
     saved_argc = argc;
     saved_argv = argv;
     pe32_heap_set_backend(map_heap_pages, unmap_heap_pages);
@@ -959,8 +1049,8 @@ int pe32_main(int argc, char **argv)
                              seek_game_fd, size_game_fd);
     pe32_io_set_stat_backend(stat_game_fd);
     pe32_io_set_directory_backend(open_game_directory, next_game_directory);
-    if (argc < 2 || argc > 16) {
-        print_error("Usage: a10-pe32-native IMAGE [DLL] [--link] [--run-entry] [--auto-accept] [--dump-frame PPM] [--frame-fd N] [--input-fd N] [--audio-fd N] [--mission N]\n");
+    if (argc < 2 || argc > 24) {
+        print_error("Usage: a10-pe32-native IMAGE [DLL] [--link] [--run-entry] [--auto-accept] [--dump-frame PPM] [--frame-fd N] [--input-fd N] [--audio-fd N] [--mission N] [--screen WxH]\n");
         return 2;
     }
     for (i = 1; i < argc; ++i) {
@@ -984,6 +1074,12 @@ int pe32_main(int argc, char **argv)
             pe32_user_set_input_poll(host_input_poll);
             pe32_wnd_set_ui(host_ui);
             pe32_wnd_set_restart(restart_mission);
+        } else if (strings_equal(argv[i], "--screen") && i + 1 < argc) {
+            if (!a10_screen_parse(argv[++i], &screen_width, &screen_height) ||
+                a10_screen_tier_exact(screen_width, screen_height) < 0) {
+                print_error("PE32: --screen must be 640x480, 832x624, 1024x768 or 1152x870\n");
+                return 2;
+            }
         } else if (strings_equal(argv[i], "--link")) {
             link = 1;
         } else if (argv[i][0] == '-' || module_count == 2) {
@@ -999,6 +1095,9 @@ int pe32_main(int argc, char **argv)
     if (!module_count) {
         print_error("PE32: missing IMAGE\n");
         return 2;
+    }
+    if (screen_width && apply_screen(&modules[0], screen_width, screen_height) < 0) {
+        return 1;
     }
     if (link) {
         pe32_stubs_set_logger(stub_report);

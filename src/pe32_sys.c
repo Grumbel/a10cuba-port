@@ -146,6 +146,13 @@ static int set_value(int key, const char *name, pe32_u32 type,
     return 1;
 }
 
+static int video_mode = -1;
+
+void pe32_sys_set_video_mode(int mode)
+{
+    video_mode = mode;
+}
+
 /* Seed HKCU\AppEvents\Schemes\Apps\A10Cuba\<event>\.Current (REG_SZ) so the
  * game finds its sound files without a Windows registry. */
 static void seed(void)
@@ -168,6 +175,19 @@ static void seed(void)
         if (k >= 0) {
             set_value(k, "", 1, (const pe32_u8 *)sound_events[i][1],
                       (pe32_u32)str_len(sound_events[i][1]) + 1);
+        }
+    }
+    if (video_mode >= 0) {
+        int k;
+        pe32_u8 vm[4] = {0, 0, 0, 0};
+        vm[0] = (pe32_u8)video_mode;
+        add_key("HKCU\\Software");
+        add_key("HKCU\\Software\\Parsoft");
+        add_key("HKCU\\Software\\Parsoft\\A-10 Cuba");
+        add_key("HKCU\\Software\\Parsoft\\A-10 Cuba\\Preferences");
+        k = add_key("HKCU\\Software\\Parsoft\\A-10 Cuba\\Preferences\\Graphics");
+        if (k >= 0) {
+            set_value(k, "Video Mode", 4, vm, 4);
         }
     }
     /* The game flies with the mouse by default; Device=3 selects the
