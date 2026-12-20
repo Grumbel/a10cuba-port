@@ -162,14 +162,16 @@ and canopy stay at screen depth.
 
 ### Experimental OpenXR flight
 
-Start your OpenXR runtime, put on the headset, face forward and run
+Start your OpenXR runtime and run
 
 ```sh
 nix run .#a10cuba -- --vr --mission 1
 ```
 
-Press **Ctrl+R** in flight to recenter position and heading. The headset
-controls the view. Fly with the usual keyboard, mouse or gamepad. Omit
+The cockpit uses the runtime's local origin and heading. You can look
+in any direction at startup. Press **Ctrl+R** in flight to recenter
+position and heading manually. The headset controls the view.
+Fly with the usual keyboard, mouse or gamepad. Omit
 `--mission 1` to use the mission menu. The desktop keeps the normal
 1152×870 cockpit, scaled to the window. OpenXR supplies eye spacing and
 projections, so use `--vr` separately from `--stereo` and `--eye-offset`.

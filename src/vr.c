@@ -39,10 +39,10 @@ static struct {
     XrEnvironmentBlendMode blend;
     struct eye_target targets[2];
     XrView views[2];
-    struct vr_seat seat;
+    struct vr_seat seat; /* Identity in OpenXR LOCAL space until Ctrl+R. */
     struct vr_mailbox *box;
     struct vr_eye rendered[2], current[2];
-    int running, center, sim, ready, panel_top, panel_focal;
+    int running, recenter_requested, sim, ready, panel_top, panel_focal;
     GLuint fbo, world[2], panel, overlay, menu, preview;
     SDL_Surface *pair;
 } vr;
@@ -288,10 +288,7 @@ int vr_open(struct vr_mailbox *mailbox, const char *simulation)
     SDL_GL_ResetAttributes();
     if (simulation) {
         if (!simulate(simulation)) return 0;
-    } else {
-        if (!start_runtime()) return 0;
-        vr.center = 1;
-    }
+    } else if (!start_runtime()) return 0;
     glGenFramebuffers(1, &vr.fbo);
     glGenTextures(2, vr.world);
     glGenTextures(1, &vr.panel);
@@ -306,7 +303,7 @@ int vr_open(struct vr_mailbox *mailbox, const char *simulation)
 
 void vr_recenter(void)
 {
-    vr.center = 1;
+    vr.recenter_requested = 1;
 }
 
 static void upload(GLuint texture, int w, int h, const void *pixels)
@@ -408,9 +405,9 @@ static int draw_world(int index)
 static int update_views(void)
 {
     struct vr_mailbox *box = vr.box;
-    if (vr.center) {
+    if (vr.recenter_requested) {
         vr_center(&vr.seat, vr.views);
-        vr.center = 0;
+        vr.recenter_requested = 0;
     }
     for (int i = 0; i < 2; ++i) {
         vr_camera(&vr.seat, &vr.views[i], &vr.current[i]);
@@ -543,8 +540,6 @@ static int poll_session(void)
         CHECK_XR(result);
         if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
             return SDL_SetError("OpenXR instance lost");
-        if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING)
-            vr.center = 1;
 #ifdef XR_EXT_view_configuration_views_change
         if (event.type == XR_TYPE_EVENT_DATA_VIEW_CONFIGURATION_VIEWS_CHANGED_EXT) {
             const XrEventDataViewConfigurationViewsChangedEXT *change = (const void *)&event;
@@ -560,7 +555,6 @@ static int poll_session(void)
                 .primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
             CHECK_XR(xrBeginSession(vr.session, &begin));
             vr.running = 1;
-            vr.center = 1;
         } else if (state == XR_SESSION_STATE_STOPPING) {
             CHECK_XR(xrEndSession(vr.session));
             vr.running = 0;

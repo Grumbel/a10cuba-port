@@ -375,7 +375,9 @@ SteamVR can load them by name. The host preloads these libraries when it
 starts OpenXR. CMake detects the dependencies outside Nix and supports
 `-DA10_OPENXR=OFF` for a desktop-only build.
 
-Face forward when starting the session. **Ctrl+R** in flight sets the
+The cockpit uses the OpenXR LOCAL origin and heading. The game leaves
+the seat offset unchanged when a session starts or resumes and when
+the runtime changes its reference space. Only **Ctrl+R** in flight sets the
 seat origin to the midpoint of the eyes and resets heading while keeping
 pitch and roll relative to gravity. The mission list, loadout and map
 appear on a plane in front of the seat. Use the existing keyboard, mouse
@@ -407,9 +409,9 @@ image to the requested output while preserving the field of view.
 * `src/vr.c` locates two views in OpenXR LOCAL space for the predicted
   display time. `src/vr_math.h` converts each quaternion from OpenXR's
   negative Z forward to the game's positive Z forward and expresses it in
-  the recentered seat basis. We estimate ten camera units per foot from
-  training mission altitudes. Translation travels in Q8 until the runner
-  rotates it into world space and rounds to whole camera units.
+  the seat basis, including any manual offset. We estimate ten camera units
+  per foot from training mission altitudes. Translation travels in Q8 until
+  the runner rotates it into world space and rounds to whole camera units.
 * A Linux memfd shared through descriptor 6 holds a single request and
   response (`src/vr_protocol.h`). The host can replace an unclaimed pose.
   Once the runner claims it, the two eye transforms, pictures and palette

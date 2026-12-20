@@ -78,6 +78,9 @@ int main(void)
     }
     vr_camera(&seat, &views[0], &eyes[0]);
     CHECK(!memcmp(eyes[0].axes, right, sizeof right));
+    /* Keep the runtime's translation and heading until a manual recenter. */
+    vr_transform(&eyes[0], identity, axes, delta);
+    CHECK(delta[0] == 33 && delta[1] == 49 && delta[2] == 1);
     vr_center(&seat, views);
     vr_camera(&seat, &views[0], &eyes[0]);
     CHECK(!memcmp(eyes[0].axes, identity, sizeof identity));
