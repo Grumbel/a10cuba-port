@@ -516,8 +516,23 @@ effects need more flight testing.
 3. **A full OpenGL rewrite.** This needs the `.db` geometry, LOD and colour
    formats fully decoded and every object's transform read from simulation
    state each frame. Sky, haze, effects and the 2D cockpit and HUD would all
-   have to be redone. It is in effect a new renderer plus a bridge into the
-   simulation, so it is not worth starting before option 2 has been tried.
+   have to be redone. This is the long-term goal.
 
-Before moving to option 2, trace the camera-space vertex path and
-check which object draws share it.
+## TODO for the OpenGL renderer
+
+- [ ] Investigate VR cockpit wobble. `vr_transform` rounds each eye's
+  translation independently to whole camera units (30.48 mm at the
+  current scale). The instrument panel retains fractional positions.
+  Trace the canopy vertices before projection and try drawing the shell
+  in OpenGL with the latest floating-point eye poses. Check that slow
+  head movements keep the canopy aligned with the panel and preserve
+  eye separation.
+- [ ] Fully reverse engineer and document the game's data formats.
+  Build on the [mission format notes](mission-format.md), starting with
+  model geometry, coordinate scales, levels of detail and palette data.
+- [ ] Rebuild the entire renderer in OpenGL, from terrain and aircraft
+  to sky, effects, cockpit instruments and HUD. Read object transforms
+  from the simulation and compare reference views with the original.
+- [ ] Enhance atmospheric perspective with distance-dependent haze and
+  colour. Interpolate object transforms between simulation updates for
+  smoother motion while sampling head tracking at display time.
