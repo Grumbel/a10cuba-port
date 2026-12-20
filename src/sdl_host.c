@@ -236,9 +236,10 @@ static int usage(const char *program, int status)
             "                     With auto, resizing the window takes effect\n"
             "                     when the next mission starts.\n"
             "  --scale N          window size 640x480 * N (default 2)\n"
-            "  --vr               OpenXR headset, Ctrl+R to recenter. The desktop\n"
-            "                     shows the regular 640x480 cockpit scaled to fit.\n"
-            "  --vr-sim Y,P,R     preview yaw,pitch,roll in degrees without a headset\n"
+            "  --vr               follow OpenXR resolution, Ctrl+R to recenter. The desktop\n"
+            "                     shows the 1152x870 cockpit scaled to fit.\n"
+            "  --vr-sim Y,P,R[,WxH]  preview yaw,pitch,roll in degrees without a headset\n"
+            "                     optional size per eye, default 864x864, maximum 4096x4096\n"
             "  --stereo           side-by-side views (default 1280x480, scale 1)\n"
             "                     --screen sets the whole window, both eyes together\n"
             "  --eye-offset N     enable stereo with -128 to 128 camera units per eye\n"
@@ -604,9 +605,9 @@ int main(int argc, char **argv)
                     fprintf(stderr, "SDL window/renderer: %s\n", SDL_GetError());
                     break;
                 }
-                SDL_SetRenderLogicalPresentation(renderer, 640, 480,
-                                                 SDL_LOGICAL_PRESENTATION_LETTERBOX);
             }
+            SDL_SetRenderLogicalPresentation(renderer, 640, 480,
+                                             SDL_LOGICAL_PRESENTATION_LETTERBOX);
             got = -1;
             if (header[1] == UI_SCREEN_MISSIONS && ui_dir) {
                 got = ui_mission_screen(renderer, ui_dir, (int)header[2], &value);
@@ -639,6 +640,9 @@ int main(int argc, char **argv)
                 status = 0;
                 break;
             }
+            if (width && height)
+                SDL_SetRenderLogicalPresentation(renderer, width, height,
+                                                 SDL_LOGICAL_PRESENTATION_LETTERBOX);
             if (got < 0) value = -2;
             pad_refresh(&pad);
             send_input(input_pipe[1], INPUT_UI_RESULT, header[1], (uint32_t)value);
@@ -689,7 +693,9 @@ int main(int argc, char **argv)
                 fprintf(stderr, "VR preview: %s\n", SDL_GetError());
                 break;
             }
-            SDL_FRect area = {0, (height - width/2.f)/2, width, width/2.f};
+            float scale = SDL_min((float)width / preview->w, (float)height / preview->h);
+            float w = preview->w * scale, h = preview->h * scale;
+            SDL_FRect area = {(width-w)/2, (height-h)/2, w, h};
             SDL_RenderTexture(renderer, pair, NULL, &area);
             SDL_DestroyTexture(pair);
         } else {

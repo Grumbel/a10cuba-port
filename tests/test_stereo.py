@@ -22,12 +22,12 @@ HOST = ROOT / "build/a10-sdl-host"
                      and (GAME / "A10Cuba.exe").is_file() and (GAME / "A10Sim.dll").is_file(),
                      "requires the SDL host, i386 runner, qemu-i386 and extracted game")
 class StereoTests(unittest.TestCase):
-    def eyes(self, *args, size=(640, 480), driver="dummy"):
+    def eyes(self, *args, size=(640, 480), driver="dummy", frames=55):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "pair.bmp"
             result = subprocess.run(
                 [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1",
-                 "--max-frames", "55", "--snapshot", path, *args],
+                 "--max-frames", str(frames), "--snapshot", path, *args],
                 env=dict(os.environ, SDL_VIDEO_DRIVER=driver, SDL_AUDIO_DRIVER="dummy",
                          SDL_RENDER_DRIVER="software"),
                 capture_output=True, timeout=30)
@@ -67,6 +67,19 @@ class StereoTests(unittest.TestCase):
         self.assertGreater(blue_pixels(left), 100)
         turned, _ = preview("55,-10,0")
         self.assertEqual(blue_pixels(turned), 0)
+
+    def test_vr_high_resolution(self):
+        pair = self.eyes("--vr-sim", "0,0,0,2160x2360", size=(2160, 2360),
+                         driver="offscreen", frames=18)
+        # The sloping canopy against the sky advances by 1-2 pixels per
+        # row. An enlarged low-resolution image repeats or blurs this edge.
+        for rows in pair:
+            edges = []
+            for row in rows[480:600]:
+                edge = next(x for x in range(1, 400) if row[4*x] < 140)
+                self.assertGreater(row[4*edge-4] - row[4*edge], 150)
+                edges.append(edge)
+            self.assertGreater(len(set(edges)), 110)
 
     def test_zero_offset(self):
         # The scenery manager used to add objects between passes here.

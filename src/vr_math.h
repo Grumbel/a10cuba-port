@@ -52,11 +52,28 @@ static inline void vr_camera(const struct vr_seat *seat, const XrView *view,
         float metres = fminf(3, fmaxf(-3, vectors[3][i]));
         eye->offset[i] = (short)lroundf(metres * (2560 / 0.3048f));
     }
-    /* Leave a margin for rotation between software frames. */
-    XrFovf f = view->fov;
-    float extent = fmaxf(fmaxf(-tanf(f.angleLeft), tanf(f.angleRight)),
-                         fmaxf(tanf(f.angleUp), -tanf(f.angleDown)));
-    eye->focal = (int)(VR_SIZE / (2.2f * fmaxf(0.5f, extent))) & ~3;
-    if (eye->focal < 4) eye->focal = 4;
+}
+
+/* Match the requested pixel density along both axes. The DLL has a single
+ * focal length in multiples of four and supports an off-centre view rect.
+ * Leave a 5% border on each side for late rotation. Reduce density evenly
+ * if either extent would exceed the span buffer, preserving the whole FOV. */
+static inline int vr_projection(XrFovf fov, int w, int h, struct vr_eye *eye)
+{
+    float l = tanf(fov.angleLeft), r = tanf(fov.angleRight);
+    float d = tanf(fov.angleDown), u = tanf(fov.angleUp);
+    float x = r - l, y = u - d;
+    if (w <= 0 || h <= 0 || !(l <= 0 && r >= 0 && d <= 0 && u >= 0) ||
+        !(x > 0 && y > 0) || !isfinite(x) || !isfinite(y)) return 0;
+    float density = fmaxf(w / x, h / y);
+    float limit = VR_MAX_SIZE / (1.1f * fmaxf(x, y));
+    int focal = 4 * (int)fminf(8191, fminf(ceilf(density / 4), floorf(limit / 4)));
+    if (focal < 4) return 0;
+    eye->focal = focal;
+    eye->width = 8 * (int)ceilf(1.1f * x * focal / 8);
+    eye->height = 8 * (int)ceilf(1.1f * y * focal / 8);
+    eye->center_x = (int)lroundf((eye->width - (l + r) * focal) / 2);
+    eye->center_y = (int)lroundf((eye->height + (d + u) * focal) / 2);
+    return vr_valid_eye(eye);
 }
 #endif

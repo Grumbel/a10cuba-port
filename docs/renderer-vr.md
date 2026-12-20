@@ -379,9 +379,28 @@ Face forward when starting the session. **Ctrl+R** in flight sets the
 seat origin to the midpoint of the eyes and resets heading while keeping
 pitch and roll relative to gravity. The mission list, loadout and map
 appear on a plane in front of the seat. Use the existing keyboard, mouse
-or gamepad controls. The desktop window retains the normal 640×480
-cockpit so mouse positions continue to work. Window size and fullscreen
+or gamepad controls. The desktop uses the highest-resolution cockpit
+art (1152×870) and the original 640×480 menus. Window size and fullscreen
 settings affect only this display. There are no XR controller bindings.
+
+### Headset resolution
+
+Use the per-application resolution setting in SteamVR. The host prints
+`OpenXR eye targets` with the recommended size of each eye on startup
+and after a change. It listens for the
+[OpenXR view configuration event](https://registry.khronos.org/OpenXR/specs/1.1/man/html/XrEventDataViewConfigurationViewsChangedEXT.html)
+when the runtime offers `XR_EXT_view_configuration_views_change`.
+Otherwise it checks for new recommendations every two seconds. If the
+runtime keeps the same recommendation throughout a session, relaunch
+the game to pick up the setting.
+
+The host replaces both swapchains between frames. If either allocation
+fails it keeps the old pair. Each game frame carries its own projection
+so the previous frame stays usable while the first new pair renders.
+The `VR eye` lines show the internal world and output sizes. The world
+includes a 5% border on each side for late rotation. Its dimensions are
+limited to 4096 pixels per axis. Beyond that limit the host scales the
+image to the requested output while preserving the field of view.
 
 ### Rendering
 
@@ -396,14 +415,24 @@ settings affect only this display. There are no XR controller bindings.
   Once the runner claims it, the two eye transforms, pictures and palette
   stay together until the host uploads them. The host polls the desktop
   pipe between headset frames so tracking continues during slower draws.
-* `vr_draw` in `src/pe32_native.c` makes two 864×864 passes with a private
+* `vr_draw` in `src/pe32_native.c` makes two passes with a private
   pixmap and a copy of the single-window view. It temporarily registers
   this pixmap in slot zero so `FUN_1001d490` can refresh palette pointers
-  if scenery reallocates the colour tables. Each eye uses a symmetric
-  frustum wide enough for all four OpenXR tangent bounds plus 10% margin.
+  if scenery reallocates the colour tables. Each eye uses its own
+  off-centre view rectangle. The larger of the two pixel densities in
+  tangent space determines the focal length, rounded up to a multiple of
+  four. The rectangle is rounded out to multiples of eight pixels.
   The hook at `0x10039d54` composes the Q14 eye rotation with the game
   camera and applies the eye translation. The hook at `0x10031351` repeats
   this in the shell's local coordinate system and selects `a10cpito4`.
+* The private pixmap allocates edge lists for the maximum height once.
+  The right-edge sentinel at `0x100a7d58` normally expires on row 1024.
+  In VR we extend its lifetime at `+0x16` to 4096. Setting pixmap `+0xae`
+  lets `FUN_1001c510` stop after `FUN_10051dc0` writes the visible spans
+  to the mailbox. OpenGL fills these spans in the world texture, bypassing
+  the x86 filler's 2048-pixel limit. A row contains a count followed by
+  packed exclusive right edges and palette colours. The desktop still
+  uses the original filler.
 * The original desktop draw runs last and updates instruments once.
   `vr_capture_panel` reads the completed spans at pixmap `+0x1c`. The
   remapped mask colour from `0x100c3778` identifies panel artwork, and
@@ -417,26 +446,30 @@ settings affect only this display. There are no XR controller bindings.
 
 ### Verification and limits
 
-Preview a fixed pose without a runtime using `--vr-sim yaw,pitch,roll` in
+Preview a fixed pose without a runtime using `--vr-sim yaw,pitch,roll[,WxH]` in
 degrees. Positive angles turn right, look up and tilt clockwise respectively.
-The simulation uses 64 mm eye spacing and a 90° field of view. Both VR modes
-can save a 1728×864 preview pair with `--max-frames` and `--snapshot`.
+The simulation uses 64 mm eye spacing, a 90° horizontal field of view
+and square pixels. The optional size defaults to 864×864 per eye and
+accepts up to 4096×4096. Both VR modes can save a side-by-side pair
+with `--max-frames` and `--snapshot`.
 
 ```sh
 SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
-  nix run .#a10cuba -- --mission 1 --vr-sim 35,-10,0 \
+  nix run .#a10cuba -- --mission 1 --vr-sim 35,-10,0,2160x2360 \
   --max-frames 55 --snapshot /tmp/a10-vr.bmp
 ```
 
 CTest checks recentering, pose conversion, frustum coverage and mailbox
 ownership. The Python stereo tests use the local game and offscreen OpenGL
-to check disparity of the canopy and instruments and a turn to the right.
+to check disparity of the canopy and instruments, a turn to the right
+and the sharpness of the canopy edge at 2160×2360 per eye.
 Monado's simulated HMD and null compositor exercised both EGL and GLX
 with a shared GPU. Software GL under Xvfb could not import the runtime's
 swapchain images here.
 
-Physical headset comfort, panel distance, aircraft scale and SteamVR
-interoperability still need hardware testing. This path targets the main
+The initial headset path worked on hardware. Live SteamVR resolution
+changes, comfort, panel distance and aircraft scale still need hardware
+testing. This path targets the main
 single-window cockpit. The panel is flat, and the world and canopy have
 the game's integer position precision. Translation updates with each
 software pair. A fast turn can expose the edge of the last image before

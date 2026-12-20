@@ -9,23 +9,38 @@
  * the runner claims it and publishes both views together as READY. */
 enum { VR_IDLE, VR_REQUEST, VR_BUSY, VR_READY };
 enum { VR_CLEAR, VR_PANEL, VR_GLASS, VR_OVERLAY };
-enum { VR_SIZE = 864, VR_WIDTH = 640, VR_HEIGHT = 480 };
+/* The private VR pixmap uses quarter-pixel coordinates in signed shorts.
+ * Reserve space for the DLL's 1000-entry active edge list per scanline,
+ * including the count and terminal span. Only written pages are backed. */
+enum { VR_MAX_SIZE = 4096, VR_SPAN_WORDS = 1024 * VR_MAX_SIZE };
+enum { VR_WIDTH = 1152, VR_HEIGHT = 870 };
 
 struct vr_eye {
     short axes[9];       /* eye axes in seat space, Q14, right/up/forward */
     short offset[3];     /* seat-space translation, Q8 camera units */
+    int width, height, center_x, center_y;
     int focal;           /* pixels, positive multiple of four */
 };
 
 struct vr_mailbox {
     unsigned state;
     struct vr_eye eyes[2];
-    unsigned char world[2][VR_SIZE * VR_SIZE];
+    /* Each row starts with a count, then {right edge:16, colour:16}. */
+    unsigned spans[2][VR_SPAN_WORDS];
     unsigned char palette[1024];
     unsigned char panel[VR_WIDTH * VR_HEIGHT];
     unsigned char mask[VR_WIDTH * VR_HEIGHT];
     int panel_top, panel_focal;
 };
+
+static inline int vr_valid_eye(const struct vr_eye *eye)
+{
+    return eye->width > 0 && eye->width <= VR_MAX_SIZE && !(eye->width & 7) &&
+           eye->height > 0 && eye->height <= VR_MAX_SIZE && !(eye->height & 7) &&
+           eye->center_x >= 0 && eye->center_x <= eye->width &&
+           eye->center_y >= 0 && eye->center_y <= eye->height &&
+           eye->focal >= 4 && eye->focal <= 32764 && !(eye->focal & 3);
+}
 
 static inline int vr_claim(struct vr_mailbox *box)
 {

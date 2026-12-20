@@ -22,8 +22,9 @@ usage() {
     '  --fullscreen       fill the desktop at its aspect (16:9 etc.)' \
     '  --screen auto|WxH  window size the game is fitted to (default auto)' \
     '  --scale N          window size 640x480 * N (default 2)' \
-    '  --vr               OpenXR headset and 640x480 desktop cockpit (Ctrl+R to recenter)' \
-    '  --vr-sim Y,P,R     simulate yaw, pitch and roll in degrees without a headset' \
+    '  --vr               follow the OpenXR eye resolution (Ctrl+R to recenter)' \
+    '  --vr-sim Y,P,R[,WxH]  preview yaw, pitch and roll in degrees without a headset' \
+    '                     optional size per eye, default 864x864, maximum 4096x4096' \
     '  --stereo           experimental side-by-side view (default 1280x480)' \
     '  --eye-offset N     stereo with -128 to 128 camera units per eye (default 16)' \
     '  Negative offsets swap the eyes for cross-eye viewing.' \

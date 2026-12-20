@@ -1183,27 +1183,45 @@ static void __attribute__((fastcall)) vr_shell(u8 *model)
     ((sim_method)(stereo.image + 0x1f900))(model);
 }
 
-/* A separate pixmap keeps the instrument backing store and
- * the desktop's dirty spans intact. Use the DLL's own edge allocator. */
+/* Keep the DLL's edge storage at maximum capacity. Only the active
+ * viewport and projection need to change when the headset resizes. */
+static void vr_viewport(u8 *view, u8 *pixmap, const struct vr_eye *eye)
+{
+    short *rect = (short *)(view + 0x10);
+    short *f = (short *)(view + 0x3c);
+    rect[0] = eye->center_y;
+    rect[1] = -eye->center_x;
+    rect[2] = eye->center_y - eye->height;
+    rect[3] = eye->width - eye->center_x;
+    ((sim_method)(stereo.image + 0x297f0))(view + 6);
+    f[0] = f[2] = eye->focal;
+    f[1] = f[3] = -f[0];
+    *(short *)(pixmap + 0x48) = eye->width;
+    *(short *)(pixmap + 0x4a) = -eye->center_y;
+    *(short *)(pixmap + 0x4c) = -eye->center_x;
+    *(short *)(pixmap + 0x4e) = eye->height - eye->center_y;
+    *(short *)(pixmap + 0x50) = eye->width - eye->center_x;
+}
+
 static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
 {
-    static u8 pixmap[0xb0], surface[VR_SIZE * VR_SIZE];
+    static u8 pixmap[0xb0], surface[VR_MAX_SIZE * VR_MAX_SIZE];
     u8 eye_view[0x188];
     if (!vr_claim(vr)) {
         stereo.draw(view, 0, camera);
         return;
     }
-
+    if (!vr_valid_eye(&vr->eyes[0]) || !vr_valid_eye(&vr->eyes[1])) {
+        print_error("PE32: invalid VR eye dimensions\n");
+        exit_process(1);
+    }
     if (!read16(pixmap + 2)) {
         copy_bytes(pixmap, desktop, sizeof pixmap);
         *(short *)(pixmap + 2) = 0;
         write32(pixmap + 8, (u32)surface);
         write32(pixmap + 0x44, (u32)surface);
-        *(short *)(pixmap + 0x48) = VR_SIZE;
-        *(short *)(pixmap + 0xc) = *(short *)(pixmap + 0xe) = VR_SIZE;
-        *(short *)(pixmap + 0x52) = *(short *)(pixmap + 0x54) = VR_SIZE;
-        *(short *)(pixmap + 0x4a) = *(short *)(pixmap + 0x4c) = -VR_SIZE / 2;
-        *(short *)(pixmap + 0x4e) = *(short *)(pixmap + 0x50) = VR_SIZE / 2;
+        *(short *)(pixmap + 0xc) = *(short *)(pixmap + 0xe) = VR_MAX_SIZE;
+        *(short *)(pixmap + 0x52) = *(short *)(pixmap + 0x54) = VR_MAX_SIZE;
         ((sim_method)(stereo.image + 0x1c380))(pixmap);
     }
     copy_bytes(pixmap + 0x58, desktop + 0x58, 0x56);
@@ -1211,10 +1229,6 @@ static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
     write32(eye_view + 0x18, (u32)pixmap);
     write32(eye_view + 0x4c, 0);
     write32(eye_view + 0x17e, 0);
-    short *rect = (short *)(eye_view + 0x10);
-    rect[0] = rect[3] = VR_SIZE / 2;
-    rect[1] = rect[2] = -VR_SIZE / 2;
-    ((sim_method)(stereo.image + 0x297f0))(eye_view + 6);
 
     /* FUN_1001d490 refreshes palette pointers in registered pixmaps
      * when new scenery grows the colour tables during a draw. */
@@ -1222,13 +1236,19 @@ static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
     write32(registry, (u32)pixmap);
     stereo.cached_position = camera + 0x66;
     for (int eye = 0; eye < 2; ++eye) {
-        short *f = (short *)(eye_view + 0x3c);
-        f[0] = f[2] = vr->eyes[eye].focal;
-        f[1] = f[3] = -f[0];
+        vr_viewport(eye_view, pixmap, &vr->eyes[eye]);
         stereo.second_pass = eye;
+        /* FUN_1001c510 can stop after scan conversion (+0xae). Direct its
+         * output to the mailbox, skipping the 2048-entry x86 span filler.
+         * Restore both list pointers after its swap so a viewport reset
+         * for the next eye cannot overwrite the first eye's spans. */
+        u32 current = read32(pixmap + 0x18), previous = read32(pixmap + 0x1c);
+        write32(pixmap + 0x18, (u32)vr->spans[eye]);
         stereo.draw(eye_view, 0, camera);
+        *(short *)(pixmap + 0xae) = 1;
         stereo.fill(pixmap);
-        copy_bytes(vr->world[eye], surface, sizeof surface);
+        write32(pixmap + 0x18, current);
+        write32(pixmap + 0x1c, previous);
         copy_bytes(stereo.cached_position, stereo.centre, sizeof stereo.centre);
     }
     write32(registry, (u32)desktop);
@@ -1324,7 +1344,9 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
 {
     u8 *image = dll->image;
     if (dll->size < 0xbe5fc ||
-        (vr && (dll->size < 0xc377a || image[0x31351] != 0xe8 ||
+        (vr && (dll->size < 0xc377a || read16(image + 0xa7d6e) != 1024 ||
+                read32(image + 0x1c52b) != 0xaebe8366u ||
+                image[0x31351] != 0xe8 ||
                 read32(image + 0x31352) != 0x1f900u - 0x31356u)) ||
         image[0x4a503] != 0xe8 || read32(image + 0x4a504) != 0x39b90u - 0x4a508u ||
         image[0x39d54] != 0xe8 || read32(image + 0x39d55) != 0x31e70u - 0x39d59u ||
@@ -1341,6 +1363,9 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
         return -1;
     }
     if (vr) {
+        /* The right-edge sentinel in FUN_10051dc0 expires at scanline
+         * 1024. Keep it active through every row of the tallest VR view. */
+        *(short *)(image + 0xa7d6e) = VR_MAX_SIZE;
         write32(image + 0x31352, (u32)vr_shell - (u32)(image + 0x31356));
     }
     stereo.image = image;
@@ -1645,7 +1670,7 @@ int pe32_main(int argc, char **argv)
     }
     if (vr && (stereo_enabled || frame_fd < 0 ||
                screen_width != VR_WIDTH || screen_height != VR_HEIGHT)) {
-        print_error("PE32: VR requires a 640x480 desktop frame pipe and no --stereo\n");
+        print_error("PE32: VR requires a 1152x870 desktop frame pipe and no --stereo\n");
         return 2;
     }
     if (stereo_enabled || vr) {

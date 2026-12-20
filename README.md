@@ -171,13 +171,20 @@ nix run .#a10cuba -- --vr --mission 1
 Press **Ctrl+R** in flight to recenter position and heading. The headset
 controls the view. Fly with the usual keyboard, mouse or gamepad. Omit
 `--mission 1` to use the mission menu. The desktop keeps the normal
-640×480 cockpit, scaled to the window. OpenXR supplies eye spacing and
+1152×870 cockpit, scaled to the window. OpenXR supplies eye spacing and
 projections, so use `--vr` separately from `--stereo` and `--eye-offset`.
 
-For a headset-free preview looking 35° right and 10° down, run
+Adjust the per-application resolution in SteamVR. The game follows the
+recommended size for each eye and prints `OpenXR eye targets` when it
+changes. If the runtime only updates its recommendation on launch,
+restart the game. The world and canopy render at up to 4096×4096 per
+eye including a border for head movement.
+
+For a headset-free preview looking 35° right and 10° down at 2160×2160
+per eye, run
 
 ```sh
-nix run .#a10cuba -- --vr-sim 35,-10,0 --mission 1
+nix run .#a10cuba -- --vr-sim 35,-10,0,2160x2160 --mission 1
 ```
 
 See [OpenXR setup and limitations](docs/renderer-vr.md#openxr-flight)

@@ -12,7 +12,7 @@
 int main(void)
 {
     static struct vr_mailbox box;
-    CHECK(sizeof(struct vr_eye) == 28);
+    CHECK(sizeof(struct vr_eye) == 44);
     CHECK(!vr_claim(&box));
     box.state = VR_REQUEST;
     CHECK(vr_claim(&box) && !vr_claim(&box));
@@ -31,9 +31,38 @@ int main(void)
         vr_camera(&seat, &views[i], &eyes[i]);
         CHECK(!memcmp(eyes[i].axes, identity, sizeof identity));
         CHECK(eyes[i].offset[0] == (i ? 269 : -269));
-        CHECK(eyes[i].focal % 4 == 0 && eyes[i].focal > 200);
-        CHECK(eyes[i].focal * tanf(1.05f) < VR_SIZE/2);
+        CHECK(vr_projection(views[i].fov, 2160, 2456, &eyes[i]));
+        const struct vr_eye *e = &eyes[i];
+        CHECK(e->width >= 2160 && e->height >= 2456);
+        CHECK(e->center_x < e->width / 2 && e->center_y < e->height / 2);
+        CHECK(e->focal * tanf(.8f) < e->center_x);
+        CHECK(e->focal * tanf(.9f) < e->width - e->center_x);
+        CHECK(e->focal * tanf(.75f) < e->center_y);
+        CHECK(e->focal * tanf(1.05f) < e->height - e->center_y);
     }
+
+    /* A resize changes density without changing the pose or clipping FOV. */
+    XrFovf square = {-.78539816f, .78539816f, .78539816f, -.78539816f};
+    struct vr_eye *eye = &eyes[0];
+    CHECK(vr_projection(square, 2160, 2160, eye));
+    CHECK(eye->width == 2376 && eye->height == 2376 && eye->focal == 1080);
+    CHECK(eye->center_x == 1188 && eye->center_y == 1188);
+    CHECK(vr_projection(square, 8192, 8192, eye));
+    CHECK(eye->width == VR_MAX_SIZE && eye->height == VR_MAX_SIZE);
+    CHECK(eye->focal > 1080 && eye->focal * 2 < eye->width);
+    CHECK(vr_projection(square, 864, 864, eye));
+    CHECK(eye->focal == 432 && eye->width == 952);
+    CHECK(!memcmp(eye->axes, identity, sizeof identity) && eye->offset[0] == -269);
+    CHECK(!vr_projection(square, 0, 864, eye));
+    CHECK(!vr_projection((XrFovf){0}, 864, 864, eye));
+    square.angleLeft = NAN;
+    CHECK(!vr_projection(square, 864, 864, eye));
+    struct vr_eye bad = *eye;
+    bad.height = VR_MAX_SIZE + 8;
+    CHECK(!vr_valid_eye(&bad));
+    bad = *eye;
+    bad.center_x = bad.width + 1;
+    CHECK(!vr_valid_eye(&bad));
 
     short axes[9];
     int delta[3];
