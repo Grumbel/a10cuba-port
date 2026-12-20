@@ -79,6 +79,18 @@ static inline void a10_screen_for_window(unsigned width, unsigned height,
     *screen_height = h;
 }
 
+/* Centre the cockpit in a fitted game screen. The largest tier is
+ * 1152x870, eight pixels narrower than a 4:3 rectangle at that height.
+ * Screen and art widths are multiples of eight, so the margin is a
+ * multiple of four pixels. */
+static inline unsigned a10_cockpit_margin(unsigned screen_width,
+                                          unsigned screen_height)
+{
+    int tier = a10_screen_tier_fit(screen_width, screen_height);
+    unsigned art_width = a10_screen_tiers[tier].width;
+    return screen_width > art_width ? (screen_width - art_width) / 2 : 0;
+}
+
 /* Parse "WIDTHxHEIGHT"; returns 1 on success. */
 static inline int a10_screen_parse(const char *s, unsigned *width,
                                    unsigned *height)

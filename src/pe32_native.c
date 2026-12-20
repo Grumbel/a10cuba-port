@@ -887,7 +887,7 @@ static int apply_screen(struct pe32_module *exe, u32 width, u32 height)
  * width alone (FUN_100393e0: focal = width * 0x12d8 >> 12), so a screen wider
  * than 4:3 zooms in instead of showing more. Replace that computation with a
  * call to focal_hook(), which scales the focal to keep the vertical field of
- * view of a 4:3 screen of the same height. */
+ * view of the original cockpit tier. */
 
 static const u8 focal_code[62] = {
     0x0f, 0xbf, 0x4e, 0x16, 0x0f, 0xbf, 0x56, 0x12, 0x66, 0x8b, 0x44, 0x24,
@@ -898,10 +898,10 @@ static const u8 focal_code[62] = {
     0xfc, 0xff};
 #define FOCAL_CODE_VA 0x10039516u
 
-/* Wide screens: the DLL lays out its 2D cockpit for a 4:3 tier at the top
- * left of its screen. Hand it a centred 4:3 part of the screen instead
+/* Wide screens: the DLL lays out its 2D cockpit at the top left of its
+ * screen. Hand it a centred rectangle the size of the cockpit art
  * (screens_hook), then widen the 3D view's pixmap and rect back to the whole
- * screen (focal_hook). The focal length stays that of the 4:3 width, which
+ * screen (focal_hook). The focal length stays that of the tier width, which
  * keeps the vertical FOV (Hor+). */
 static s32 wide_margin, narrow_width;
 static u32 (*install_screens)(u8 *descriptors);
@@ -927,7 +927,7 @@ static u32 *draw_target;   /* DAT_100b1a5c, the pixmap being drawn into */
 static void (*draw_sprite)(u32 image, u32 clip, u32 base, u32 pitch, u32 pos);
 static void (*tint_rect)(u32 start, u32 pitch, u32 width, u32 height);
 
-/* Offset for 2D art drawn in 4:3 context coordinates into the current
+/* Offset for 2D art drawn in cockpit coordinates into the current
  * target: the widened 3D pixmap starts margin pixels further left. */
 static u32 target_margin(void)
 {
@@ -952,7 +952,7 @@ static void __attribute__((cdecl, used)) tint_hook(u32 start, u32 pitch, u32 wid
 static void (__attribute__((stdcall)) *process_event)(u32 a, u32 relock, u32 base, u32 pitch);
 
 /* SIM_ProcessEvent hands the DLL the locked surface every frame (relock);
- * keep the first screen on the centred 4:3 part, as screens_hook does, or
+ * keep the first screen on the centred cockpit, as screens_hook does, or
  * instruments laid out again (e.g. when the cockpit scrolls) land in the
  * margin. */
 static void __attribute__((stdcall, used)) event_hook(u32 a, u32 relock, u32 base,
@@ -1034,7 +1034,8 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
             return -1;
         }
     }
-    if (width * 3 > height * 4) {
+    wide_margin = (s32)a10_cockpit_margin(width, height);
+    if (wide_margin > 0) {
         u8 *thunk = dll->image + (0x10007715u - preferred);
         u8 *panel_call = dll->image + (0x1000c477u - preferred);
         u8 *event_call = dll->image + (0x100136b4u - preferred);
@@ -1064,7 +1065,6 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
         tint_rect = (void (*)(u32, u32, u32, u32))(dll->image + (0x1000c2d0u - preferred));
         write32(tint_call + 1, (u32)tint_hook - (u32)(tint_call + 5));
         draw_target = (u32 *)(dll->image + (0x100b1a5cu - preferred));
-        wide_margin = (s32)(width - height * 4 / 3) / 2 & ~3;
         narrow_width = (s32)width - 2 * wide_margin;
     }
     /* Keep mov ax,[esp+0x12] and mov [esi+0x178],ax from the original. */

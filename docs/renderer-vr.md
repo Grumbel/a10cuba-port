@@ -186,19 +186,22 @@ Implemented in the native runner and the SDL host:
 * **Hor+ FOV.** The 62 bytes at `0x10039516` in `FUN_100393e0` compute
   `focal = width*0x12d8>>12 & ~3` from the view-manager rect. The runner
   replaces them with a call to `focal_hook` (`install_focal_hook`). It keeps
-  the two original stores and checks the bytes first. On screens wider than
-  4:3 the focal length is that of the 4:3 width. The vertical FOV then stays
-  that of 4:3, and the extra width shows more of the world. The 2048-entry
+  the two original stores and checks the bytes first. On wide screens the
+  focal length and vertical FOV stay those of the original cockpit tier,
+  and the extra width shows more of the world. The 2048-entry
   span-length jump table at `0x100aaf00` (`FUN_1008d528`) limits the width
   to under 2048.
 * **Centred 2D cockpit on wide screens.** The DLL lays out its cockpit art
-  for the tier at the left edge of its screen, so the runner gives it a
-  centred 4:3 screen and widens only the 3D view again. Six patched calls,
-  each checked against the original bytes first:
+  at the left edge of its screen, so the runner gives it a centred screen
+  the size of the art and widens only the 3D view again. The 870-line tier
+  is 1152 pixels wide. Calculating its width from 4:3 gives 1160, shifting
+  the panel four pixels left and leaving coloured streaks along the HUD
+  supports. At 1544×870, `a10_cockpit_margin` gives 196 pixels per side.
+  The runner checks the original bytes before patching each of six calls.
   * The call at `0x10007715` to `FUN_1003cdb0` goes to `screens_hook`. It
-    copies the five screen descriptors and moves descriptor 0's base
-    `margin` pixels right and its width down to the 4:3 one (`margin` is
-    half the extra width, a multiple of 4).
+    copies the five screen descriptors, moves descriptor 0's base
+    `margin` pixels right and reduces its width to the tier width. The
+    margin is half the extra width, a multiple of 4.
   * `focal_hook` widens window 0 of the view manager back to the whole
     screen. The manager's rect at `+0x10` is the same memory as window 0's
     rect (windows start at `+6`, stride `0x4a`, rect at `+0xa`), so it is
@@ -207,7 +210,7 @@ Implemented in the native runner and the SDL host:
     width `+0xc`/`+0x52`, right `+0x50`, pitch `+0x48`. Its base moves
     `margin` left and its width grows by `2*margin`. Both span lists (`+0x18`
     and `+0x1c`, swapped every frame) are rebuilt with `FUN_1001c620`. The
-    hook only widens a window that still has the 4:3 width. Widening the
+    hook only widens a window that still has the tier width. Widening the
     rect twice gives reversed spans, which crash the span filler
     `FUN_1008d528`.
   * The cockpit panel is drawn into the 3D pixmap, at `0x1000c477` through
@@ -244,9 +247,9 @@ Implemented in the native runner and the SDL host:
 
 ### Open issues on wide screens
 
-* Only the first-person cockpit view of mission 1 has been checked. Other
-  view modes (external, padlock, map) and other windows of the view manager
-  are not widened and may still be 4:3 or misplaced.
+* Only the first-person cockpit views of missions 1 and 2 have been checked.
+  Other view modes (external, padlock, map) and other windows of the view
+  manager are not widened and may still be 4:3 or misplaced.
 * The 3D cockpit shell (canopy frame) shows beside the 2D panel. That is
   the same model as at 4:3, now seen at a wider angle.
 

@@ -23,12 +23,19 @@ int main(void)
     CHECK(a10_screen_tier_fit(3840, 2160) == 3);
     a10_screen_for_window(1280, 960, &w, &h);
     CHECK(w == 1152 && h == 870);                  /* 4:3: plain tier */
+    CHECK(a10_cockpit_margin(w, h) == 0);
     a10_screen_for_window(1280, 720, &w, &h);
     CHECK(w == 1104 && h == 624);                  /* 16:9 at the 624 tier */
+    CHECK(a10_cockpit_margin(w, h) == 136);
     a10_screen_for_window(1920, 1080, &w, &h);
     CHECK(w == 1544 && h == 870);
+    CHECK(a10_cockpit_margin(w, h) == 196);        /* 1152px art, not 1160 */
+    a10_screen_for_window(1161, 870, &w, &h);
+    CHECK(w == 1160 && h == 870);
+    CHECK(a10_cockpit_margin(w, h) == 4);          /* rounds down to 4:3 */
     a10_screen_for_window(1366, 768, &w, &h);
     CHECK(w == 1360 && h == 768);
+    CHECK(a10_cockpit_margin(w, h) == 168);
     a10_screen_for_window(5120, 870, &w, &h);
     CHECK(w == A10_SCREEN_MAX_WIDTH && h == 870);  /* span table limit */
     a10_screen_for_window(700, 900, &w, &h);
