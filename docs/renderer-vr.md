@@ -2,7 +2,8 @@
 
 This document covers what is known about how A-10 Cuba! draws its screen. That
 is what decides how far the game can be pushed towards arbitrary resolutions,
-an adjustable field of view and, in the end, stereo rendering for VR.
+an adjustable field of view and stereo rendering for VR. See
+[OpenXR flight](#openxr-flight) for setup and current limits.
 
 Addresses are virtual addresses in the original `A10Cuba.exe` (image base
 `0x400000`) and `A10Sim.dll` (image base `0x10000000`). Function names are
@@ -155,18 +156,16 @@ The DLL constructor loads two models: `a10cpito4` (`DAT_100b1200`) and
 `FUN_1001e2d0` to instantiate the model. Both are placed at (0, −0xb0, −0x2a5)
 relative to the eye. They are part of group `a10cpitg2` in `CubaModels.db`,
 `CubaNetModels.db` and `CubaTrainingModels.db`. In `CubaModels.db` the leaves
-are at file offsets 0xbd3e4 and 0xbe668, about 4.7 KB of geometry: a canopy
-frame and shell without instruments.
+are at file offsets 0xbd3e4 and 0xbe668. The first is a canopy and shell
+without instruments. The second contains just one triangle.
 
 `FUN_1000a390` installs one of them into the renderer
 (`renderer+0xb2`, via `FUN_100317b0`). Which one depends on the view mode
 (`this+0x190`): mode 2 uses `a10cpito4`, the other modes use `a10cpito14`.
 `FUN_10031c70` sets a renderer flag at `+0x1b0`. `FUN_1000a440` copies the
 head/view orientation into both models each frame, so the shell moves with
-look-around (padlock/snap view). This is the natural starting point for a VR
-cockpit: it is already a 3D object rendered by the same pipeline as the
-world. The instruments would have to be added as textured quads, using the
-2D panel art.
+look-around (padlock/snap view). The VR path selects the detailed shell and adds a
+separate live instrument plane.
 
 ## Status of the port
 
@@ -352,8 +351,97 @@ missions 1, 2 and 5 at 640×480 per eye and 100 frames in mission 2 at
 The 2D cockpit and HUD remain flat. The 3D shell also has zero disparity
 because `FUN_10031270` temporarily clears the camera position. Other view
 modes, effects and prolonged gameplay need more testing. The desktop
-experiment keeps parallel axes and a shared symmetric projection. Headset
-integration will need calibrated eye offsets, per-eye frusta and tracking.
+experiment keeps parallel axes and a shared symmetric projection.
+
+## OpenXR flight
+
+The x86-64 Linux flake builds the SDL host with the OpenXR loader,
+OpenGL, GLX and EGL. The game files stay local. Start an OpenXR runtime
+with a headset connected. The standard loader uses the active runtime
+manifest. Set `XR_RUNTIME_JSON` to an absolute manifest path to select a
+different runtime for one launch.
+
+```sh
+nix run .#a10cuba -- --vr --mission 1
+SDL_VIDEO_DRIVER=x11 nix run .#a10cuba -- --vr
+```
+
+The second command uses X11 and opens the mission list. Try it if your
+runtime lacks `XR_MNDX_egl_enable` under Wayland. Both paths require
+`XR_KHR_opengl_enable` and a desktop OpenGL compatibility context. The
+OpenGL driver and the runtime must be able to share GPU images. The flake
+puts libuuid, GLVND and the Vulkan loader on the library search path so
+SteamVR can load them by name. The host preloads these libraries when it
+starts OpenXR. CMake detects the dependencies outside Nix and supports
+`-DA10_OPENXR=OFF` for a desktop-only build.
+
+Face forward when starting the session. **Ctrl+R** in flight sets the
+seat origin to the midpoint of the eyes and resets heading while keeping
+pitch and roll relative to gravity. The mission list, loadout and map
+appear on a plane in front of the seat. Use the existing keyboard, mouse
+or gamepad controls. The desktop window retains the normal 640×480
+cockpit so mouse positions continue to work. Window size and fullscreen
+settings affect only this display. There are no XR controller bindings.
+
+### Rendering
+
+* `src/vr.c` locates two views in OpenXR LOCAL space for the predicted
+  display time. `src/vr_math.h` converts each quaternion from OpenXR's
+  negative Z forward to the game's positive Z forward and expresses it in
+  the recentered seat basis. We estimate ten camera units per foot from
+  training mission altitudes. Translation travels in Q8 until the runner
+  rotates it into world space and rounds to whole camera units.
+* A Linux memfd shared through descriptor 6 holds a single request and
+  response (`src/vr_protocol.h`). The host can replace an unclaimed pose.
+  Once the runner claims it, the two eye transforms, pictures and palette
+  stay together until the host uploads them. The host polls the desktop
+  pipe between headset frames so tracking continues during slower draws.
+* `vr_draw` in `src/pe32_native.c` makes two 864×864 passes with a private
+  pixmap and a copy of the single-window view. It temporarily registers
+  this pixmap in slot zero so `FUN_1001d490` can refresh palette pointers
+  if scenery reallocates the colour tables. Each eye uses a symmetric
+  frustum wide enough for all four OpenXR tangent bounds plus 10% margin.
+  The hook at `0x10039d54` composes the Q14 eye rotation with the game
+  camera and applies the eye translation. The hook at `0x10031351` repeats
+  this in the shell's local coordinate system and selects `a10cpito4`.
+* The original desktop draw runs last and updates instruments once.
+  `vr_capture_panel` reads the completed spans at pixmap `+0x1c`. The
+  remapped mask colour from `0x100c3778` identifies panel artwork, and
+  the tint bit at `+0x92` identifies the HUD glass. The host draws the
+  live panel 75 cm ahead, approximates the tint and projects additional
+  markings over the forward view at optical infinity.
+* For every valid headset frame the host projects the latest eye images
+  into the runtime's asymmetric frusta at the recommended swapchain sizes.
+  Rotation since the software draw is applied before submission. The
+  panel and dialogs use the latest eye positions as well.
+
+### Verification and limits
+
+Preview a fixed pose without a runtime using `--vr-sim yaw,pitch,roll` in
+degrees. Positive angles turn right, look up and tilt clockwise respectively.
+The simulation uses 64 mm eye spacing and a 90° field of view. Both VR modes
+can save a 1728×864 preview pair with `--max-frames` and `--snapshot`.
+
+```sh
+SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
+  nix run .#a10cuba -- --mission 1 --vr-sim 35,-10,0 \
+  --max-frames 55 --snapshot /tmp/a10-vr.bmp
+```
+
+CTest checks recentering, pose conversion, frustum coverage and mailbox
+ownership. The Python stereo tests use the local game and offscreen OpenGL
+to check disparity of the canopy and instruments and a turn to the right.
+Monado's simulated HMD and null compositor exercised both EGL and GLX
+with a shared GPU. Software GL under Xvfb could not import the runtime's
+swapchain images here.
+
+Physical headset comfort, panel distance, aircraft scale and SteamVR
+interoperability still need hardware testing. This path targets the main
+single-window cockpit. The panel is flat, and the world and canopy have
+the game's integer position precision. Translation updates with each
+software pair. A fast turn can expose the edge of the last image before
+the next one arrives. Other view modes, targeting symbology and special
+effects need more flight testing.
 
 ## Options for stereo
 
@@ -379,20 +467,3 @@ integration will need calibrated eye offsets, per-eye frusta and tracking.
 
 Before moving to option 2, trace the camera-space vertex path and
 check which object draws share it.
-
-## Roadmap to VR
-
-1. **Resolution** (done: any size, with the 2D art of the tier below,
-   centred on wide screens). Scaling the 2D art is still open.
-2. **FOV** (done for Hor+ through `focal_hook`). An explicit FOV setting
-   would only change the factor in the hook. Wider FOVs still need the
-   frustum cull and the 16-bit range limits checked.
-3. **Viewport independent of the 2D cockpit**: use the "no cockpit" or
-   padlock view modes, where the 3D view covers the whole screen, and render
-   into a surface of any size once the clamp is bypassed.
-4. **Two passes** work for the main world view. Calibrate the camera
-   units against physical distance and check rounding at small offsets.
-5. **Head tracking**: feed the HMD orientation into the view angles that
-   `FUN_1000a440` already uses for look-around (`this+0x198`..`0x19e`).
-6. **Cockpit**: render the 3D shell (`a10cpito4`/`14`) in both passes and
-   place the 2D instrument art from the `SPDX` tiers on quads inside it.

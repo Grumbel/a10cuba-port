@@ -13,6 +13,8 @@
 #include "ui_screens.h"
 #include "screen_tiers.h"
 #include "stereo.h"
+#include "vr.h"
+#include <sys/mman.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -234,6 +236,9 @@ static int usage(const char *program, int status)
             "                     With auto, resizing the window takes effect\n"
             "                     when the next mission starts.\n"
             "  --scale N          window size 640x480 * N (default 2)\n"
+            "  --vr               OpenXR headset, Ctrl+R to recenter. The desktop\n"
+            "                     shows the regular 640x480 cockpit scaled to fit.\n"
+            "  --vr-sim Y,P,R     preview yaw,pitch,roll in degrees without a headset\n"
             "  --stereo           side-by-side views (default 1280x480, scale 1)\n"
             "                     --screen sets the whole window, both eyes together\n"
             "  --eye-offset N     enable stereo with -128 to 128 camera units per eye\n"
@@ -277,6 +282,9 @@ int main(int argc, char **argv)
     int mission = 0, use_qemu = 1, max_frames = 0, scale = 0, frames = 0, status = 1;
     int stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
     char offset_arg[12];
+    int vr_enabled = 0, vr_fd = -1;
+    const char *simulation = NULL;
+    struct vr_mailbox *mailbox = NULL;
     int fullscreen = 0;
     unsigned want_w, want_h;
     SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE;
@@ -303,6 +311,11 @@ int main(int argc, char **argv)
             scale = atoi(argv[++i]);
             if (scale < 1) scale = 1;
         }
+        else if (!strcmp(argv[i], "--vr") && !simulation) vr_enabled = 1;
+        else if (!strcmp(argv[i], "--vr-sim") && !vr_enabled && i + 1 < argc) {
+            vr_enabled = 1;
+            simulation = argv[++i];
+        }
         else if (!strcmp(argv[i], "--stereo")) {
             stereo_enabled = 1;
         }
@@ -321,6 +334,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) return usage(argv[0], 0);
         else return usage(argv[0], 2);
+    }
+    if (vr_enabled && stereo_enabled) {
+        fprintf(stderr, "OpenXR supplies both eye poses. Omit --stereo and --eye-offset in VR.\n");
+        return 2;
     }
     const unsigned eyes = stereo_enabled ? 2 : 1;
     if (!scale) scale = eyes == 2 ? 1 : 2;
@@ -356,6 +373,10 @@ int main(int argc, char **argv)
     }
     /* The game renders at the size that fits; the window scales it up. */
     a10_screen_for_window(want_w / eyes, want_h, &screen_w, &screen_h);
+    if (vr_enabled) {
+        screen_w = VR_WIDTH;
+        screen_h = VR_HEIGHT;
+    }
     snprintf(screen_arg, sizeof screen_arg, "%ux%u", screen_w, screen_h);
     if (ui_demo && ui_dir) {
         /* Test aid: run one native screen without the game (--ui-demo
@@ -387,7 +408,7 @@ int main(int argc, char **argv)
         perror("pipe");
         return 1;
     }
-    /* Keep our ends clear of fds 3 and 4, which the child receives. */
+    /* Reserve descriptors 3 through 6 for the runner. */
     for (int i = 0; i < 2; i++) {
         int moved = fcntl(frame_pipe[i], F_DUPFD, 10);
         close(frame_pipe[i]);
@@ -399,6 +420,15 @@ int main(int argc, char **argv)
         close(audio_pipe[i]);
         audio_pipe[i] = moved;
     }
+    if (vr_enabled) {
+        vr_fd = memfd_create("a10-vr", 0);
+        if (vr_fd < 0 || ftruncate(vr_fd, sizeof *mailbox) ||
+            (mailbox = mmap(NULL, sizeof *mailbox, PROT_READ | PROT_WRITE,
+                            MAP_SHARED, vr_fd, 0)) == MAP_FAILED) {
+            perror("VR mailbox");
+            return 1;
+        }
+    }
     signal(SIGPIPE, SIG_IGN);
     child = fork();
     if (child < 0) {
@@ -408,6 +438,10 @@ int main(int argc, char **argv)
     if (child == 0) {
         char exe[4096], dll[4096], fd_out[16], fd_in[16], fd_audio[16], mission_arg[16];
         /* The runner side of the input pipe must stay blocking-agnostic. */
+        if (vr_enabled && vr_fd != 6) {
+            if (dup2(vr_fd, 6) < 0) _exit(127);
+            close(vr_fd);
+        }
         dup2(frame_pipe[1], 3);
         dup2(input_pipe[0], 4);
         close(frame_pipe[0]); close(frame_pipe[1]);
@@ -434,7 +468,9 @@ int main(int argc, char **argv)
             argv_out[n++] = "--audio-fd"; argv_out[n++] = fd_audio;
             if (mission > 0) { argv_out[n++] = "--mission"; argv_out[n++] = mission_arg; }
             argv_out[n++] = "--screen"; argv_out[n++] = screen_arg;
-            if (eyes == 2) {
+            if (vr_enabled) {
+                argv_out[n++] = "--vr-fd"; argv_out[n++] = "6";
+            } else if (eyes == 2) {
                 snprintf(offset_arg, sizeof offset_arg, "%d", eye_offset);
                 argv_out[n++] = "--eye-offset"; argv_out[n++] = offset_arg;
             }
@@ -447,10 +483,18 @@ int main(int argc, char **argv)
     close(frame_pipe[1]);
     close(input_pipe[0]);
     close(audio_pipe[1]);
+    if (vr_fd >= 0) close(vr_fd);
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         goto done;
+    }
+    if (vr_enabled) {
+        if (!vr_open(mailbox, simulation)) {
+            fprintf(stderr, "VR startup: %s\n", SDL_GetError());
+            goto done;
+        }
+        ui_frame_hook = vr_frame;
     }
     {
         /* Audio is optional: without a device the game simply runs silent. */
@@ -472,7 +516,7 @@ int main(int argc, char **argv)
                 goto done;
             }
             if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED &&
-                !strcmp(screen, "auto")) {
+                !vr_enabled && !strcmp(screen, "auto")) {
                 /* The game cannot change its screen in flight; the runner
                  * uses the new size when it restarts for the next mission. */
                 send_input(input_pipe[1], INPUT_SCREEN, (uint32_t)event.window.data1 / eyes,
@@ -491,6 +535,10 @@ int main(int argc, char **argv)
                        pad.pad && event.gaxis.which == SDL_GetGamepadID(pad.pad)) {
                 pad_axis(&pad, event.gaxis.axis, event.gaxis.value);
             } else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
+                if (vr_enabled && event.key.key == SDLK_R && (event.key.mod & SDL_KMOD_CTRL)) {
+                    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) vr_recenter();
+                    continue;
+                }
                 unsigned vk = virtual_key(event.key.key);
                 if (vk) {
                     send_input(input_pipe[1], INPUT_KEY, vk, event.type == SDL_EVENT_KEY_DOWN);
@@ -521,8 +569,18 @@ int main(int argc, char **argv)
                 SDL_PutAudioStreamData(audio, pcm, (int)got);
             }
         }
+        if (vr_enabled) {
+            if (!vr_frame(NULL)) {
+                fprintf(stderr, "VR frame: %s\n", SDL_GetError());
+                break;
+            }
+            struct pollfd in = {frame_pipe[0], POLLIN, 0};
+            int ready = poll(&in, 1, 1);
+            if (!ready || (ready < 0 && errno == EINTR)) continue;
+            if (ready < 0) break;
+        }
         if (!read_full(frame_pipe[0], header, sizeof header)) {
-            status = frames ? 0 : 1;
+            status = frames && (!max_frames || frames >= max_frames) ? 0 : 1;
             break;
         }
         if (header[0] == 0xa10f0002u) {
@@ -541,7 +599,7 @@ int main(int argc, char **argv)
             int value = -2, got;
             if (!window) {
                 window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h, window_flags);
-                renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
+                renderer = window ? SDL_CreateRenderer(window, vr_enabled ? "software" : NULL) : NULL;
                 if (!renderer) {
                     fprintf(stderr, "SDL window/renderer: %s\n", SDL_GetError());
                     break;
@@ -601,7 +659,7 @@ int main(int argc, char **argv)
             texture = NULL;
             if (!window) {
                 window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h, window_flags);
-                renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
+                renderer = window ? SDL_CreateRenderer(window, vr_enabled ? "software" : NULL) : NULL;
                 if (!renderer) {
                     fprintf(stderr, "SDL window/renderer: %s\n", SDL_GetError());
                     break;
@@ -624,11 +682,29 @@ int main(int argc, char **argv)
         }
         SDL_UpdateTexture(texture, NULL, rgba, width * 4);
         SDL_RenderClear(renderer);
-        SDL_RenderTexture(renderer, texture, NULL, NULL);
+        SDL_Surface *preview = simulation ? vr_preview() : NULL;
+        if (preview) {
+            SDL_Texture *pair = SDL_CreateTextureFromSurface(renderer, preview);
+            if (!pair) {
+                fprintf(stderr, "VR preview: %s\n", SDL_GetError());
+                break;
+            }
+            SDL_FRect area = {0, (height - width/2.f)/2, width, width/2.f};
+            SDL_RenderTexture(renderer, pair, NULL, &area);
+            SDL_DestroyTexture(pair);
+        } else {
+            SDL_RenderTexture(renderer, texture, NULL, NULL);
+        }
         SDL_RenderPresent(renderer);
         frames++;
         if (max_frames && frames >= max_frames) {
-            if (snapshot) {
+            if (snapshot && vr_enabled) {
+                SDL_Surface *pair = preview ? preview : vr_preview();
+                if (!pair || !SDL_SaveBMP(pair, snapshot)) {
+                    fprintf(stderr, "VR snapshot unavailable: %s\n", SDL_GetError());
+                    break;
+                }
+            } else if (snapshot) {
                 SDL_Surface *s = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_ARGB8888,
                                                        rgba, width * 4);
                 if (s) { SDL_SaveBMP(s, snapshot); SDL_DestroySurface(s); }
@@ -646,6 +722,10 @@ done:
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
+    if (vr_enabled) {
+        vr_close();
+        munmap(mailbox, sizeof *mailbox);
+    }
     SDL_Quit();
     return status;
 }

@@ -14,19 +14,18 @@
         pname = "a10cuba-sdl-host";
         version = "0.1.0";
         src = self;
-        dontConfigure = true;
-        nativeBuildInputs = [ pkgs.pkg-config ];
-        buildInputs = [ pkgs.sdl3 ];
-        buildPhase = ''
-          runHook preBuild
-          $CC -std=gnu11 -O2 -Wall -Wextra -Isrc src/sdl_host.c src/ui_layout.c src/ui_screens.c -o a10-sdl-host \
-            $(pkg-config --cflags --libs sdl3)
-          runHook postBuild
-        '';
+        nativeBuildInputs = with pkgs; [ cmake pkg-config ];
+        buildInputs = with pkgs; [ sdl3 openxr-loader libglvnd libx11 ];
+        cmakeFlags = [ "-DA10_OPENXR=ON" "-DBUILD_TESTING=OFF" ];
+        buildFlags = [ "a10-sdl-host" ];
         installPhase = ''
           runHook preInstall
           install -Dm755 a10-sdl-host "$out/bin/a10-sdl-host"
           runHook postInstall
+        '';
+        # SteamVR loads these libraries by name from its OpenXR runtime.
+        postFixup = ''
+          patchelf --add-rpath ${pkgs.lib.makeLibraryPath (with pkgs; [ libuuid libglvnd vulkan-loader ])} $out/bin/a10-sdl-host
         '';
         meta.description = "SDL3 front end for the native A-10 Cuba! runner";
       };
@@ -104,6 +103,9 @@
         default = pkgs.mkShell {
           packages = with pkgs; [
             sdl3
+            openxr-loader
+            libglvnd
+            libx11
             binutils
             cmake
             file
@@ -115,6 +117,9 @@
             python3
             zstd
           ];
+          shellHook = ''
+            export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath (with pkgs; [ libuuid libglvnd vulkan-loader ])}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+          '';
         };
       });
     };

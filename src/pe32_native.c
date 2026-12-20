@@ -26,6 +26,7 @@
 #include "pe32_sys.h"
 #include "screen_tiers.h"
 #include "stereo.h"
+#include "vr_protocol.h"
 #include "ui_layout.h"
 
 typedef unsigned char u8;
@@ -43,7 +44,7 @@ enum {
     O_DIRECTORY = 00200000, O_NOFOLLOW = 00400000,
     O_CLOEXEC = 02000000, O_NONBLOCK = 00004000,
     PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4,
-    MAP_PRIVATE = 2, MAP_ANONYMOUS = 0x20, MAP_FIXED_NOREPLACE = 0x100000,
+    MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_ANONYMOUS = 0x20, MAP_FIXED_NOREPLACE = 0x100000,
     MAX_FILE_SIZE = 64 * 1024 * 1024,
     MAX_IMAGE_SIZE = 256 * 1024 * 1024
 };
@@ -1100,6 +1101,16 @@ static struct {
     sim_method prepare, fill;
     sim_draw_view draw, populate;
 } stereo;
+static struct vr_mailbox *vr;
+static u8 *vr_desktop;
+
+static void vr_rotate(u8 *pose, int delta[3])
+{
+    short base[9], axes[9];
+    copy_bytes((u8 *)base, pose + 2, sizeof base);
+    vr_transform(&vr->eyes[stereo.second_pass], base, axes, delta);
+    copy_bytes(pose + 2, (u8 *)axes, sizeof axes);
+}
 
 /* The single-window path has just copied the interpolated camera and
  * composed any look-around rotation. Use that final right vector for
@@ -1110,9 +1121,14 @@ static void __attribute__((fastcall)) stereo_prepare(u8 *renderer)
         u8 *pose = stereo.image + 0xb1920;
         int offset = stereo.second_pass ? stereo.offset : -stereo.offset;
         copy_bytes(stereo.centre, pose + 0x14, sizeof stereo.centre);
+        int delta[3];
+        if (vr) {
+            vr_rotate(pose, delta);
+        }
         for (int i = 0; i < 3; ++i) {
             short right = (short)read16(pose + 2 + 2 * i);
-            u32 value = read32(stereo.centre + 4 * i) + a10_eye_component(right, offset);
+            u32 value = read32(stereo.centre + 4 * i) +
+                (vr ? delta[i] : a10_eye_component(right, offset));
             write32(stereo.cached_position + 4 * i, value);
             write32(pose + 0x14 + 4 * i, value);
         }
@@ -1124,6 +1140,8 @@ static void __attribute__((fastcall)) stereo_prepare(u8 *renderer)
  * can insert extra objects between eyes, even with zero separation. */
 static void __attribute__((fastcall)) stereo_populate(u8 *manager, u32 unused, u8 *camera)
 {
+    /* VR finishes with a third, ordinary cockpit draw. */
+    if (vr_desktop) return;
     if (!stereo.cached_position) {
         stereo.populate(manager, unused, camera);
     } else if (!stereo.second_pass) {
@@ -1148,6 +1166,118 @@ static void __attribute__((fastcall)) stereo_instruments(u8 *panel)
     }
 }
 
+/* The shell draw replaces the world transform with its own local camera.
+ * Apply the eye here too. The DLL restores the world pose after this call. */
+static void __attribute__((fastcall)) vr_shell(u8 *model)
+{
+    if (stereo.cached_position) {
+        /* The normal forward view uses a10cpito14, a single triangle.
+         * Use the detailed look-around shell a10cpito4 for both eyes. */
+        u8 *shell = (u8 *)read32(stereo.image + 0xb1200);
+        if (shell && model == (u8 *)read32(stereo.image + 0xb1208)) model = shell;
+        u8 *pose = stereo.image + 0xb1920;
+        int delta[3];
+        vr_rotate(pose, delta);
+        for (int i = 0; i < 3; ++i) write32(pose + 20 + i * 4, delta[i]);
+    }
+    ((sim_method)(stereo.image + 0x1f900))(model);
+}
+
+/* A separate pixmap keeps the instrument backing store and
+ * the desktop's dirty spans intact. Use the DLL's own edge allocator. */
+static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
+{
+    static u8 pixmap[0xb0], surface[VR_SIZE * VR_SIZE];
+    u8 eye_view[0x188];
+    if (!vr_claim(vr)) {
+        stereo.draw(view, 0, camera);
+        return;
+    }
+
+    if (!read16(pixmap + 2)) {
+        copy_bytes(pixmap, desktop, sizeof pixmap);
+        *(short *)(pixmap + 2) = 0;
+        write32(pixmap + 8, (u32)surface);
+        write32(pixmap + 0x44, (u32)surface);
+        *(short *)(pixmap + 0x48) = VR_SIZE;
+        *(short *)(pixmap + 0xc) = *(short *)(pixmap + 0xe) = VR_SIZE;
+        *(short *)(pixmap + 0x52) = *(short *)(pixmap + 0x54) = VR_SIZE;
+        *(short *)(pixmap + 0x4a) = *(short *)(pixmap + 0x4c) = -VR_SIZE / 2;
+        *(short *)(pixmap + 0x4e) = *(short *)(pixmap + 0x50) = VR_SIZE / 2;
+        ((sim_method)(stereo.image + 0x1c380))(pixmap);
+    }
+    copy_bytes(pixmap + 0x58, desktop + 0x58, 0x56);
+    copy_bytes(eye_view, view, sizeof eye_view);
+    write32(eye_view + 0x18, (u32)pixmap);
+    write32(eye_view + 0x4c, 0);
+    write32(eye_view + 0x17e, 0);
+    short *rect = (short *)(eye_view + 0x10);
+    rect[0] = rect[3] = VR_SIZE / 2;
+    rect[1] = rect[2] = -VR_SIZE / 2;
+    ((sim_method)(stereo.image + 0x297f0))(eye_view + 6);
+
+    /* FUN_1001d490 refreshes palette pointers in registered pixmaps
+     * when new scenery grows the colour tables during a draw. */
+    u8 *registry = (u8 *)read32(stereo.image + 0xb1a4c);
+    write32(registry, (u32)pixmap);
+    stereo.cached_position = camera + 0x66;
+    for (int eye = 0; eye < 2; ++eye) {
+        short *f = (short *)(eye_view + 0x3c);
+        f[0] = f[2] = vr->eyes[eye].focal;
+        f[1] = f[3] = -f[0];
+        stereo.second_pass = eye;
+        stereo.draw(eye_view, 0, camera);
+        stereo.fill(pixmap);
+        copy_bytes(vr->world[eye], surface, sizeof surface);
+        copy_bytes(stereo.cached_position, stereo.centre, sizeof stereo.centre);
+    }
+    write32(registry, (u32)desktop);
+    copy_bytes(desktop + 0x58, pixmap + 0x58, 0x56);
+    stereo.cached_position = 0;
+    stereo.second_pass = 0;
+    vr_desktop = desktop;
+    vr->panel_top = (short)read16(view + 0x10);
+    vr->panel_focal = read32(view + 0x4c) ? read16(view + 0x3c) : 0;
+    stereo.draw(view, 0, camera);
+}
+
+/* The desktop fill leaves the panel under mask-colour spans untouched.
+ * Read that colour through the current palette remap. A tint bit at
+ * pixmap+0x92 distinguishes HUD glass from the world behind it. */
+static void vr_capture_panel(u8 *p)
+{
+    u32 *span = (u32 *)read32(p + 0x1c);
+    u32 rows = read16(p + 0xe);
+    u32 key = read16((u8 *)read32(p + 0x64) + 2 * read16(stereo.image + 0xc3778));
+    u8 *pixels = (u8 *)read32(p + 8);
+    for (u32 y = 0; y < VR_HEIGHT; ++y) {
+        u32 x = 0;
+        if (y < rows) {
+            u32 count = *span++;
+            while (count--) {
+                u32 run = *span++;
+                while (x < (run >> 16) && x < VR_WIDTH) {
+                    u32 pos = y * VR_WIDTH + x++;
+                    if ((u16)run == key) vr->mask[pos] = VR_PANEL;
+                    else if (pixels[pos] == (u8)run) vr->mask[pos] = VR_CLEAR;
+                    else if (pixels[pos] == ((u8)run | p[0x92])) vr->mask[pos] = VR_GLASS;
+                    else vr->mask[pos] = VR_OVERLAY;
+                }
+            }
+        }
+        while (x < VR_WIDTH) vr->mask[y * VR_WIDTH + x++] = VR_PANEL;
+    }
+    copy_bytes(vr->panel, pixels, sizeof vr->panel);
+}
+
+static void vr_finish(const u8 *palette)
+{
+    copy_bytes(vr->palette, palette, sizeof vr->palette);
+    if (vr->panel_focal) vr_capture_panel(vr_desktop);
+    vr_desktop = 0;
+    __atomic_store_n(&vr->state, VR_READY, __ATOMIC_RELEASE);
+}
+
 static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *camera)
 {
     u8 *pixmap = (u8 *)read32(view + 0x18);
@@ -1165,6 +1295,14 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
         return;
     }
 
+    if (vr) {
+        if (read16(pixmap + 0x48) != VR_WIDTH || read16(pixmap + 0x54) != VR_HEIGHT) {
+            stereo.draw(view, 0, camera);
+            return;
+        }
+        vr_draw(view, camera, pixmap);
+        return;
+    }
     /* FUN_1004b630 caches the interpolated transform at camera +0x52. */
     stereo.cached_position = camera + 0x66;
     stereo.draw(view, 0, camera);
@@ -1186,6 +1324,8 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
 {
     u8 *image = dll->image;
     if (dll->size < 0xbe5fc ||
+        (vr && (dll->size < 0xc377a || image[0x31351] != 0xe8 ||
+                read32(image + 0x31352) != 0x1f900u - 0x31356u)) ||
         image[0x4a503] != 0xe8 || read32(image + 0x4a504) != 0x39b90u - 0x4a508u ||
         image[0x39d54] != 0xe8 || read32(image + 0x39d55) != 0x31e70u - 0x39d59u ||
         image[0x4913e] != 0xe8 || read32(image + 0x4913f) != 0x6f910u - 0x49143u ||
@@ -1196,9 +1336,12 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
         print_error("PE32: unexpected A10Sim.dll, cannot install stereo hooks\n");
         return -1;
     }
-    if (!pe32_ddraw_enable_stereo(width, height, offset < 0)) {
+    if (!vr && !pe32_ddraw_enable_stereo(width, height, offset < 0)) {
         print_error("PE32: cannot allocate stereo surfaces\n");
         return -1;
+    }
+    if (vr) {
+        write32(image + 0x31352, (u32)vr_shell - (u32)(image + 0x31356));
     }
     stereo.image = image;
     stereo.offset = offset < 0 ? -offset : offset;
@@ -1353,6 +1496,7 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     for (y = 0; y < 1024; y++) {
         palette[y] = frame->palette ? frame->palette[y] : (unsigned char)(y / 4);
     }
+    if (vr_desktop) vr_finish(palette);
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
     for (y = 0; y < frame->height; y++) {
@@ -1391,6 +1535,7 @@ static const char runner_usage[] =
     "  --run-entry       link and run the EXE\n"
     "  --mission N       start mission N (1-16) without the mission screen\n"
     "  --stereo          draw side by side (--screen is per eye)\n"
+    "  --vr-fd FD        shared OpenXR mailbox from the SDL host\n"
     "  --eye-offset N    stereo, -128 to 128 per eye (default 16, negative for cross-eye)\n"
     "  --screen WxH      display size, at least 640x480. The game renders at\n"
     "                    the cockpit-art height that fits (480, 624, 768, 870)\n"
@@ -1449,6 +1594,17 @@ int pe32_main(int argc, char **argv)
         } else if (strings_equal(argv[i], "--frame-fd") && i + 1 < argc) {
             frame_fd = (s32)parse_number(argv[++i]);
             pe32_ddraw_set_present(host_present);
+        } else if (strings_equal(argv[i], "--vr-fd") && i + 1 < argc) {
+            u32 fd = parse_number(argv[++i]), low, high;
+            if (size_game_fd(fd, &low, &high) < 0 || high || low != sizeof *vr) {
+                print_error("PE32: invalid VR mailbox size\n");
+                return 2;
+            }
+            vr = map_memory(0, sizeof *vr, PROT_READ | PROT_WRITE, MAP_SHARED, (s32)fd);
+            if (!vr) {
+                print_error("PE32: cannot map VR mailbox\n");
+                return 1;
+            }
         } else if (strings_equal(argv[i], "--audio-fd") && i + 1 < argc) {
             audio_fd = (s32)parse_number(argv[++i]);
         } else if (strings_equal(argv[i], "--mission") && i + 1 < argc) {
@@ -1487,7 +1643,12 @@ int pe32_main(int argc, char **argv)
         print_error("PE32: missing IMAGE\n");
         return 2;
     }
-    if (stereo_enabled) {
+    if (vr && (stereo_enabled || frame_fd < 0 ||
+               screen_width != VR_WIDTH || screen_height != VR_HEIGHT)) {
+        print_error("PE32: VR requires a 640x480 desktop frame pipe and no --stereo\n");
+        return 2;
+    }
+    if (stereo_enabled || vr) {
         if (module_count != 2) {
             print_error("PE32: stereo requires A10Cuba.exe and A10Sim.dll\n");
             return 2;

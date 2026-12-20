@@ -158,8 +158,30 @@ images. Look at the hangar through the HUD in training mission 1.
 
 The default window is 1280×480 with two 640×480 views. `--screen` sets
 the whole window size. The world has parallax, while the panel, HUD
-and canopy stay at screen depth. Head tracking and physical eye spacing
-are still open.
+and canopy stay at screen depth.
+
+### Experimental OpenXR flight
+
+Start your OpenXR runtime, put on the headset, face forward and run
+
+```sh
+nix run .#a10cuba -- --vr --mission 1
+```
+
+Press **Ctrl+R** in flight to recenter position and heading. The headset
+controls the view. Fly with the usual keyboard, mouse or gamepad. Omit
+`--mission 1` to use the mission menu. The desktop keeps the normal
+640×480 cockpit, scaled to the window. OpenXR supplies eye spacing and
+projections, so use `--vr` separately from `--stereo` and `--eye-offset`.
+
+For a headset-free preview looking 35° right and 10° down, run
+
+```sh
+nix run .#a10cuba -- --vr-sim 35,-10,0 --mission 1
+```
+
+See [OpenXR setup and limitations](docs/renderer-vr.md#openxr-flight)
+for NixOS runtime selection, testing and rendering details.
 
 ## Run the original game in Wine
 

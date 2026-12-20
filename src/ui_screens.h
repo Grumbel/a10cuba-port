@@ -15,6 +15,8 @@
 /* Test aid: when set, the next screen saves its first frame there as a BMP
  * and returns immediately with the initial selection. */
 extern const char *ui_snapshot_path;
+/* Optional second display, called before presenting each dialog. */
+extern int (*ui_frame_hook)(SDL_Renderer *renderer);
 
 int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                       int *value);

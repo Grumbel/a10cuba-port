@@ -12,6 +12,18 @@
 #define MAX_TEXTURES 96
 
 const char *ui_snapshot_path;
+int (*ui_frame_hook)(SDL_Renderer *renderer);
+
+static void present(SDL_Renderer *renderer)
+{
+    if (ui_frame_hook && !ui_frame_hook(renderer)) {
+        fprintf(stderr, "Dialog display: %s\n", SDL_GetError());
+        SDL_Event quit = {.type = SDL_EVENT_QUIT};
+        SDL_PushEvent(&quit);
+    }
+    SDL_RenderPresent(renderer);
+    if (!ui_frame_hook) SDL_Delay(15);
+}
 
 struct ui_assets {
     SDL_Renderer *renderer;
@@ -135,8 +147,7 @@ static int map_screen(struct ui_assets *a, int index)
         snprintf(name, sizeof name, "MISMAP%d", index);
         draw(a, name, ui_map_view.x, ui_map_view.y);
         draw_button(a, "MAPOK", pressed && hover ? 'D' : 'F', &ui_map_ok);
-        SDL_RenderPresent(a->renderer);
-        SDL_Delay(15);
+        present(a->renderer);
     }
 }
 
@@ -266,8 +277,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
             }
             *value = st.selected; result = 1; running = 0;
         }
-        SDL_RenderPresent(renderer);
-        SDL_Delay(15);
+        present(renderer);
     }
     free_assets(&a);
     return result;
@@ -459,8 +469,7 @@ int ui_weapons_screen(SDL_Renderer *renderer, const char *ui_dir,
             }
             result = 1; running = 0;
         }
-        SDL_RenderPresent(renderer);
-        SDL_Delay(15);
+        present(renderer);
     }
     free_assets(&a);
     return result;
@@ -661,8 +670,7 @@ int ui_pause_map_screen(SDL_Renderer *renderer, const char *ui_dir, int mission,
             }
             result = 1; running = 0;
         }
-        SDL_RenderPresent(renderer);
-        SDL_Delay(15);
+        present(renderer);
     }
     free_assets(&a);
     return result;

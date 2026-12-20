@@ -14,6 +14,6 @@ if [ "${1:-}" = "--help" ]; then
 fi
 
 ./scripts/build-native-pe32.sh >/dev/null
-cc -std=gnu11 -O2 -Wall -Wextra src/sdl_host.c -o build/a10-sdl-host \
-    $(pkg-config --cflags --libs sdl3)
+cmake -S . -B build
+cmake --build build --target a10-sdl-host
 exec ./build/a10-sdl-host "$@"
