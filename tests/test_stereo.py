@@ -86,6 +86,43 @@ class StereoTests(unittest.TestCase):
         left, right = self.eyes("--eye-offset", "0")
         self.assertTrue(left == right, "zero-offset frames differ")
 
+    def test_chase_view_gear(self):
+        # Switch to chase view once the mission has started. At zero eye
+        # separation even the compressed landing gear must match exactly.
+        read_fd, write_fd = os.pipe()
+        keys, send = os.pipe2(os.O_NONBLOCK)
+        with (os.fdopen(read_fd, "rb") as frames, os.fdopen(write_fd, "wb") as output,
+              os.fdopen(keys, "rb") as inputs, os.fdopen(send, "wb", buffering=0) as events):
+            with subprocess.Popen(
+                    ["qemu-i386", RUNNER, GAME / "A10Cuba.exe", GAME / "A10Sim.dll",
+                     "--run-entry", "--auto-accept", "--mission", "1",
+                     "--screen", "640x480", "--eye-offset", "0",
+                     "--frame-fd", str(write_fd), "--input-fd", "0"],
+                    stdin=inputs, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, pass_fds=(write_fd,)) as game:
+                output.close()
+                try:
+                    frame = 0
+                    while frame < 32:
+                        tag, w, h = struct.unpack("<III", frames.read(12))
+                        if tag == 0xa10f0002:  # no gamepad
+                            events.write(struct.pack("<4I", 7, w, 0, 0))
+                            continue
+                        self.assertEqual((tag, w, h), (0xa10f0001, 1280, 480))
+                        frames.read(1024)
+                        pixels = frames.read(w*h)
+                        frame += 1
+                        if frame in (12, 16):
+                            events.write(struct.pack("<4I", 1, ord("3"), frame == 12, 0))
+                finally:
+                    game.terminate()
+        # The runway replaces the instruments below the aircraft.
+        self.assertLessEqual(len(set(pixels[410*w:410*w+640])), 3)
+        for y in range(h):
+            start = y*w
+            self.assertTrue(pixels[start:start+640] == pixels[start+640:start+w],
+                            f"chase view differs on row {y}")
+
     def test_eye_order(self):
         # The near hangar's left edge falls between the HUD supports.
         # Locate the edge independently so timing or palette changes between

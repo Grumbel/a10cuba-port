@@ -330,6 +330,12 @@ The files on disk stay unchanged.
   even at zero offset. The hook at `0x1004913e` runs it once from the
   centre. The instrument callback at `0x1007cecc` also runs once, so
   moving gauge needles match. Each pass still submits the panel mask.
+* In chase view the call at `0x100607e0` to `FUN_10060db0` applies
+  suspension compression to each wheel's world Y at `+0x28`. Repeating
+  it raises the landing gear between eyes even at zero separation.
+  The runner tracks which aircraft have received this update across
+  the stereo passes and the extra VR desktop pass. An aircraft first
+  visible to the second eye still receives its update.
 * The first pass calls `FUN_1001c510` and saves the offscreen pixels.
   The second uses the same working surface so the prior span list
   describes the pixels present. The original final fill writes the

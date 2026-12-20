@@ -1098,6 +1098,7 @@ static struct {
     u8 *image, *cached_position;
     u8 centre[12];
     int offset, second_pass;
+    int gear_count;
     sim_method prepare, fill;
     sim_draw_view draw, populate;
 } stereo;
@@ -1154,6 +1155,22 @@ static void __attribute__((fastcall)) stereo_populate(u8 *manager, u32 unused, u
         copy_bytes(position, left, sizeof left);
         copy_bytes(stereo.cached_position, left, sizeof left);
     }
+}
+
+/* The render callback at 100607e0 adds suspension compression to each
+ * wheel's world Y. Apply it once per aircraft across all passes, including
+ * aircraft that first enter the frustum in the right eye or desktop. */
+static void __attribute__((fastcall)) stereo_gear(u8 *aircraft)
+{
+    /* The camera's object count at +0xd0 is a signed short. */
+    static u8 *updated[1 << 15];
+    if (stereo.cached_position || vr_desktop) {
+        for (int i = 0; i < stereo.gear_count; ++i)
+            if (updated[i] == aircraft) return;
+        if (stereo.gear_count < (int)(sizeof updated / sizeof *updated))
+            updated[stereo.gear_count++] = aircraft;
+    }
+    ((sim_method)(stereo.image + 0x60db0))(aircraft);
 }
 
 /* Both eyes need the panel mask polygons, but the instrument update at
@@ -1315,6 +1332,7 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
         return;
     }
 
+    stereo.gear_count = 0;
     if (vr) {
         if (read16(pixmap + 0x48) != VR_WIDTH || read16(pixmap + 0x54) != VR_HEIGHT) {
             stereo.draw(view, 0, camera);
@@ -1351,6 +1369,7 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
         image[0x4a503] != 0xe8 || read32(image + 0x4a504) != 0x39b90u - 0x4a508u ||
         image[0x39d54] != 0xe8 || read32(image + 0x39d55) != 0x31e70u - 0x39d59u ||
         image[0x4913e] != 0xe8 || read32(image + 0x4913f) != 0x6f910u - 0x49143u ||
+        image[0x607e0] != 0xe8 || read32(image + 0x607e1) != 0x60db0u - 0x607e5u ||
         image[0x1d468] != 0xe8 || read32(image + 0x1d469) != 0x1c510u - 0x1d46du ||
         image[0x39d40] != 0xe8 || read32(image + 0x39d41) != 0x4b630u - 0x39d45u ||
         read32(image + 0x7cecc) != 0xce8b068bu ||
@@ -1375,6 +1394,7 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
     stereo.fill = (sim_method)(image + 0x1c510);
     stereo.prepare = (sim_method)(image + 0x31e70);
     write32(image + 0x4913f, (u32)stereo_populate - (u32)(image + 0x49143));
+    write32(image + 0x607e1, (u32)stereo_gear - (u32)(image + 0x607e5));
     write32(image + 0x4a504, (u32)stereo_view - (u32)(image + 0x4a508));
     write32(image + 0x39d55, (u32)stereo_prepare - (u32)(image + 0x39d59));
     /* mov ecx,esi; call stereo_instruments */
