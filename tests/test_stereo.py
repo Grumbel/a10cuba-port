@@ -125,12 +125,12 @@ class StereoTests(unittest.TestCase):
 
     def test_eye_order(self):
         # The near hangar's left edge falls between the HUD supports.
-        # Locate the edge independently so timing or palette changes between
-        # runs do not affect the sign check.
+        # Find a vertical edge across several rows. A diagonal edge can
+        # cross a single row at the same column in both eyes.
         def edge(rows):
-            row = rows[100]
             return next(x for x in range(250, 285)
-                        if row[4*x:4*x+4] != row[4*x-4:4*x])
+                        if sum(row[4*x:4*x+4] != row[4*x-4:4*x]
+                               for row in rows[97:104]) >= 5)
 
         for args, sign in [(("--stereo",), 1), (("--eye-offset", "-16", "--stereo"), -1)]:
             with self.subTest(args=args):
