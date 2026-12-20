@@ -19,6 +19,17 @@ int main(void)
     box.state = VR_READY;
     CHECK(!vr_claim(&box));
 
+    struct vr_mirror_layout fit = vr_fit_mirror(960, 640, 1, 0);
+    CHECK(fit.left == 160 && fit.split == 800 && fit.right == 800);
+    CHECK(fit.bottom == 0 && fit.top == 640);
+    fit = vr_fit_mirror(960, 640, 0, 1);
+    CHECK(fit.left == 160 && fit.split == 160 && fit.right == 800);
+    fit = vr_fit_mirror(960, 640, 1, 1);
+    CHECK(fit.left == 0 && fit.split == 480 && fit.right == 960);
+    CHECK(fit.bottom == 80 && fit.top == 560);
+    fit = vr_fit_mirror(1001, 480, .75f, 1);
+    CHECK(fit.left == 80 && fit.split == 440 && fit.right == 920);
+
     const short identity[] = {16384,0,0, 0,16384,0, 0,0,16384};
     const short right[] = {0,0,-16384, 0,16384,0, 16384,0,0};
     struct vr_seat seat = {0};

@@ -387,9 +387,22 @@ the runtime changes its reference space. Only **Ctrl+R** in flight sets the
 seat origin to the midpoint of the eyes and resets heading while keeping
 pitch and roll relative to gravity. The mission list, loadout and map
 appear on a plane in front of the seat. Use the existing keyboard, mouse
-or gamepad controls. The desktop uses the highest-resolution cockpit
-art (1152×870) and the original 640×480 menus. Window size and fullscreen
-settings affect only this display. There are no XR controller bindings.
+or gamepad controls. There are no XR controller bindings.
+
+### Desktop mirror
+
+Select the initial desktop view with `--vr-mirror 2d|left|right|both`.
+**Ctrl+M** cycles through these modes during flight. The default for
+`--vr` is the regular 1152×870 cockpit. Use this view to operate cockpit
+controls with the mouse. The default for `--vr-sim` is both eyes side
+by side. Menus always use their original 640×480 layout on the desktop.
+
+The host copies each selected eye directly from its OpenGL framebuffer
+before releasing the swapchain image. It fits the images to the window
+at equal height with their original aspect ratios. Resizing the window
+and toggling fullscreen affect only the desktop. The game still draws
+the 2D cockpit to update the instruments. VR snapshots always contain
+the full stereo pair regardless of the mirror setting.
 
 ### Headset resolution
 

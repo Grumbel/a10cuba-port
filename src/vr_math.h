@@ -13,6 +13,23 @@ struct vr_seat {
     float yaw;
 };
 
+/* Fit the selected eyes side by side at equal height. An unselected eye
+ * has zero aspect. Share the split pixel to avoid a gap on odd widths. */
+struct vr_mirror_layout {
+    int left, split, right, bottom, top;
+};
+
+static inline struct vr_mirror_layout vr_fit_mirror(int w, int h, float left, float right)
+{
+    float aspect = left + right;
+    if (w <= 0 || h <= 0 || aspect <= 0) return (struct vr_mirror_layout){0};
+    float height = fminf(h, w / aspect);
+    int width = lroundf(height * aspect);
+    int x = (w - width) / 2, y = (h - (int)lroundf(height)) / 2;
+    return (struct vr_mirror_layout){x, x + lroundf(height * left), x + width,
+                                     y, y + lroundf(height)};
+}
+
 static inline void vr_center(struct vr_seat *seat, const XrView views[2])
 {
     XrVector3f a = views[0].pose.position, b = views[1].pose.position;

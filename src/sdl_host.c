@@ -237,7 +237,9 @@ static int usage(const char *program, int status)
             "                     when the next mission starts.\n"
             "  --scale N          window size 640x480 * N (default 2)\n"
             "  --vr               follow OpenXR resolution, Ctrl+R to recenter. The desktop\n"
-            "                     shows the 1152x870 cockpit scaled to fit.\n"
+            "                     view cycles with Ctrl+M.\n"
+            "  --vr-mirror MODE   desktop view: left, right, both, or 2d cockpit\n"
+            "                     (default 2d with --vr, both with --vr-sim)\n"
             "  --vr-sim Y,P,R[,WxH]  preview yaw,pitch,roll in degrees without a headset\n"
             "                     optional size per eye, default 864x864, maximum 4096x4096\n"
             "  --stereo           side-by-side views (default 1280x480, scale 1)\n"
@@ -285,6 +287,9 @@ int main(int argc, char **argv)
     char offset_arg[12];
     int vr_enabled = 0, vr_fd = -1;
     const char *simulation = NULL;
+    const char *mirror_arg = NULL;
+    static const char *const mirrors[] = {"2d", "left", "right", "both"};
+    enum vr_mirror mirror = VR_MIRROR_2D;
     struct vr_mailbox *mailbox = NULL;
     int fullscreen = 0;
     unsigned want_w, want_h;
@@ -317,6 +322,7 @@ int main(int argc, char **argv)
             vr_enabled = 1;
             simulation = argv[++i];
         }
+        else if (!strcmp(argv[i], "--vr-mirror") && i + 1 < argc) mirror_arg = argv[++i];
         else if (!strcmp(argv[i], "--stereo")) {
             stereo_enabled = 1;
         }
@@ -340,6 +346,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "OpenXR supplies both eye poses. Omit --stereo and --eye-offset in VR.\n");
         return 2;
     }
+    if (mirror_arg) {
+        if (!vr_enabled) {
+            fprintf(stderr, "--vr-mirror requires --vr or --vr-sim.\n");
+            return 2;
+        }
+        size_t i = 0;
+        while (i < SDL_arraysize(mirrors) && strcmp(mirrors[i], mirror_arg)) ++i;
+        if (i == SDL_arraysize(mirrors)) {
+            fprintf(stderr, "--vr-mirror expects left, right, both, or 2d.\n");
+            return 2;
+        }
+        mirror = (enum vr_mirror)i;
+    } else if (simulation) mirror = VR_MIRROR_BOTH;
     const unsigned eyes = stereo_enabled ? 2 : 1;
     if (!scale) scale = eyes == 2 ? 1 : 2;
     if (mission < 0) return usage(argv[0], 2);
@@ -491,10 +510,15 @@ int main(int argc, char **argv)
         goto done;
     }
     if (vr_enabled) {
-        if (!vr_open(mailbox, simulation)) {
+        /* SDL draws menus and the flat cockpit with its own GL context.
+         * OpenXR can then blit the eyes to the same window without readback. */
+        window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h, window_flags | SDL_WINDOW_OPENGL);
+        renderer = window ? SDL_CreateRenderer(window, "opengl") : NULL;
+        if (!renderer || !vr_open(window, mailbox, simulation)) {
             fprintf(stderr, "VR startup: %s\n", SDL_GetError());
             goto done;
         }
+        vr_set_mirror(mirror);
         ui_frame_hook = vr_frame;
     }
     {
@@ -538,6 +562,14 @@ int main(int argc, char **argv)
             } else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
                 if (vr_enabled && event.key.key == SDLK_R && (event.key.mod & SDL_KMOD_CTRL)) {
                     if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) vr_recenter();
+                    continue;
+                }
+                if (vr_enabled && event.key.key == SDLK_M && (event.key.mod & SDL_KMOD_CTRL)) {
+                    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                        mirror = (enum vr_mirror)((mirror + 1) % SDL_arraysize(mirrors));
+                        vr_set_mirror(mirror);
+                        fprintf(stderr, "VR mirror: %s\n", mirrors[mirror]);
+                    }
                     continue;
                 }
                 unsigned vk = virtual_key(event.key.key);
@@ -600,7 +632,7 @@ int main(int argc, char **argv)
             int value = -2, got;
             if (!window) {
                 window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h, window_flags);
-                renderer = window ? SDL_CreateRenderer(window, vr_enabled ? "software" : NULL) : NULL;
+                renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
                 if (!renderer) {
                     fprintf(stderr, "SDL window/renderer: %s\n", SDL_GetError());
                     break;
@@ -663,7 +695,7 @@ int main(int argc, char **argv)
             texture = NULL;
             if (!window) {
                 window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h, window_flags);
-                renderer = window ? SDL_CreateRenderer(window, vr_enabled ? "software" : NULL) : NULL;
+                renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
                 if (!renderer) {
                     fprintf(stderr, "SDL window/renderer: %s\n", SDL_GetError());
                     break;
@@ -680,32 +712,20 @@ int main(int argc, char **argv)
             !read_full(frame_pipe[0], pixels, (size_t)width * height)) {
             break;
         }
-        for (size_t i = 0; i < (size_t)width * height; i++) {
-            const unsigned char *c = palette + pixels[i] * 4;
-            rgba[i] = 0xff000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
-        }
-        SDL_UpdateTexture(texture, NULL, rgba, width * 4);
-        SDL_RenderClear(renderer);
-        SDL_Surface *preview = simulation ? vr_preview() : NULL;
-        if (preview) {
-            SDL_Texture *pair = SDL_CreateTextureFromSurface(renderer, preview);
-            if (!pair) {
-                fprintf(stderr, "VR preview: %s\n", SDL_GetError());
-                break;
+        if (mirror == VR_MIRROR_2D) {
+            for (size_t i = 0; i < (size_t)width * height; i++) {
+                const unsigned char *c = palette + pixels[i] * 4;
+                rgba[i] = 0xff000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
             }
-            float scale = SDL_min((float)width / preview->w, (float)height / preview->h);
-            float w = preview->w * scale, h = preview->h * scale;
-            SDL_FRect area = {(width-w)/2, (height-h)/2, w, h};
-            SDL_RenderTexture(renderer, pair, NULL, &area);
-            SDL_DestroyTexture(pair);
-        } else {
+            SDL_UpdateTexture(texture, NULL, rgba, width * 4);
+            SDL_RenderClear(renderer);
             SDL_RenderTexture(renderer, texture, NULL, NULL);
+            SDL_RenderPresent(renderer);
         }
-        SDL_RenderPresent(renderer);
         frames++;
         if (max_frames && frames >= max_frames) {
             if (snapshot && vr_enabled) {
-                SDL_Surface *pair = preview ? preview : vr_preview();
+                SDL_Surface *pair = vr_preview();
                 if (!pair || !SDL_SaveBMP(pair, snapshot)) {
                     fprintf(stderr, "VR snapshot unavailable: %s\n", SDL_GetError());
                     break;
@@ -727,11 +747,11 @@ done:
     free(pixels); free(rgba);
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);
-    if (window) SDL_DestroyWindow(window);
     if (vr_enabled) {
         vr_close();
         munmap(mailbox, sizeof *mailbox);
     }
+    if (window) SDL_DestroyWindow(window);
     SDL_Quit();
     return status;
 }

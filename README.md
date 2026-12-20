@@ -172,9 +172,17 @@ The cockpit uses the runtime's local origin and heading. You can look
 in any direction at startup. Press **Ctrl+R** in flight to recenter
 position and heading manually. The headset controls the view.
 Fly with the usual keyboard, mouse or gamepad. Omit
-`--mission 1` to use the mission menu. The desktop keeps the normal
-1152×870 cockpit, scaled to the window. OpenXR supplies eye spacing and
+`--mission 1` to use the mission menu. OpenXR supplies eye spacing and
 projections, so use `--vr` separately from `--stereo` and `--eye-offset`.
+
+Press **Ctrl+M** in flight to cycle the desktop window through the 2D
+cockpit, left eye, right eye and both eyes side by side. Choose the
+initial view with `--vr-mirror 2d|left|right|both`. The headset defaults
+to a 2D desktop and `--vr-sim` defaults to both eyes.
+
+```sh
+nix run .#a10cuba -- --vr --vr-mirror left --mission 1
+```
 
 Adjust the per-application resolution in SteamVR. The game follows the
 recommended size for each eye and prints `OpenXR eye targets` when it

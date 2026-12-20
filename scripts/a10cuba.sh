@@ -23,6 +23,8 @@ usage() {
     '  --screen auto|WxH  window size the game is fitted to (default auto)' \
     '  --scale N          window size 640x480 * N (default 2)' \
     '  --vr               follow the OpenXR eye resolution (Ctrl+R to recenter)' \
+    '  --vr-mirror MODE   desktop view, cycle with Ctrl+M in flight' \
+    '                     2d (default), left, right, both (default for --vr-sim)' \
     '  --vr-sim Y,P,R[,WxH]  preview yaw, pitch and roll in degrees without a headset' \
     '                     optional size per eye, default 864x864, maximum 4096x4096' \
     '  --stereo           experimental side-by-side view (default 1280x480)' \

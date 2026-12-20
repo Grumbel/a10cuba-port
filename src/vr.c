@@ -29,6 +29,7 @@ struct eye_target {
 static struct {
     SDL_Window *window;
     SDL_GLContext context;
+    enum vr_mirror mirror;
     XrInstance instance;
     XrSystemId system;
     int64_t format;
@@ -96,7 +97,8 @@ static int create_target(struct eye_target *eye, XrViewConfigurationView config,
     eye->h = config.recommendedImageRectHeight;
     XrSwapchainCreateInfo ci = {
         .type = XR_TYPE_SWAPCHAIN_CREATE_INFO,
-        .usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT,
+        .usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT |
+                      XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT,
         .format = format, .width = eye->w, .height = eye->h, .sampleCount = 1,
         .faceCount = 1, .arraySize = 1, .mipCount = 1
     };
@@ -276,16 +278,21 @@ static int simulate(const char *angles)
     return 1;
 }
 
-int vr_open(struct vr_mailbox *mailbox, const char *simulation)
+static void upload(GLuint texture, int w, int h, const void *pixels);
+
+int vr_open(SDL_Window *window, struct vr_mailbox *mailbox, const char *simulation)
 {
+    vr.window = window;
     vr.box = mailbox;
     for (int i = 0; i < 2; ++i) vr.views[i].type = XR_TYPE_VIEW;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
-    vr.window = SDL_CreateWindow("A-10 OpenXR", 32, 32, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-    if (!vr.window || !(vr.context = SDL_GL_CreateContext(vr.window))) return 0;
+    vr.context = SDL_GL_CreateContext(window);
     SDL_GL_ResetAttributes();
+    if (!vr.context) return 0;
+    /* xrWaitFrame paces the headset independently of the monitor. */
+    SDL_GL_SetSwapInterval(0);
     if (simulation) {
         if (!simulate(simulation)) return 0;
     } else if (!start_runtime()) return 0;
@@ -295,6 +302,7 @@ int vr_open(struct vr_mailbox *mailbox, const char *simulation)
     glGenTextures(1, &vr.overlay);
     glGenTextures(1, &vr.menu);
     glGenTextures(1, &vr.preview);
+    if (vr.sim) upload(vr.preview, vr.targets[0].w, vr.targets[0].h, NULL);
     glEnable(GL_TEXTURE_2D);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glClearColor(0, 0, 0, 1);
@@ -304,6 +312,11 @@ int vr_open(struct vr_mailbox *mailbox, const char *simulation)
 void vr_recenter(void)
 {
     vr.recenter_requested = 1;
+}
+
+void vr_set_mirror(enum vr_mirror mode)
+{
+    vr.mirror = mode;
 }
 
 static void upload(GLuint texture, int w, int h, const void *pixels)
@@ -446,10 +459,28 @@ static void quad(GLuint texture, float width, float top, float height, float z)
     glEnd();
 }
 
+/* Copy from the completed eye before returning it to OpenXR. Fit the
+ * selected eyes to the window at equal height, preserving each aspect. */
+static void mirror_eye(int i)
+{
+    if (!(vr.mirror & (1 << i))) return;
+    int w, h;
+    if (!SDL_GetWindowSizeInPixels(vr.window, &w, &h) || w <= 0 || h <= 0) return;
+    float left = vr.mirror & VR_MIRROR_LEFT ? (float)vr.targets[0].w / vr.targets[0].h : 0;
+    float right = vr.mirror & VR_MIRROR_RIGHT ? (float)vr.targets[1].w / vr.targets[1].h : 0;
+    struct vr_mirror_layout fit = vr_fit_mirror(w, h, left, right);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    if (i == 0 || vr.mirror == VR_MIRROR_RIGHT) glClear(GL_COLOR_BUFFER_BIT);
+    glBlitFramebuffer(0, 0, vr.targets[i].w, vr.targets[i].h,
+                      i ? fit.split : fit.left, fit.bottom,
+                      i ? fit.right : fit.split, fit.top, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, vr.fbo);
+}
+
 /* Project the original eye's image plane into the newest asymmetric frustum.
  * Translation is already in the world image. Only the finite cockpit plane
  * and dialogs need the current translation during late composition. */
-static int draw_eye(int i, GLuint image, int width, int height, int dialog)
+static int draw_eye(int i, GLuint image, int width, int height, int dialog, int mirror)
 {
     const struct vr_eye *now = &vr.current[i], *old = &vr.rendered[i];
     XrFovf f = vr.views[i].fov;
@@ -496,6 +527,7 @@ static int draw_eye(int i, GLuint image, int width, int height, int dialog)
         quad(vr.panel, VR_WIDTH*scale, vr.panel_top*scale, VR_HEIGHT*scale, .75f);
     }
     glDisable(GL_BLEND);
+    if (mirror) mirror_eye(i);
     if (image != vr.preview)
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -516,10 +548,10 @@ SDL_Surface *vr_preview(void)
         if (vr.pair) SDL_DestroySurface(vr.pair);
         vr.pair = SDL_CreateSurface(2*w, h, SDL_PIXELFORMAT_RGBA32);
         if (!vr.pair) return NULL;
-        upload(vr.preview, w, h, NULL);
+        if (!vr.sim) upload(vr.preview, w, h, NULL);
     }
     for (int i = 0; i < 2; ++i) {
-        if (!draw_eye(i, vr.preview, w, h, 0)) return NULL;
+        if (!draw_eye(i, vr.preview, w, h, 0, 0)) return NULL;
         glBindFramebuffer(GL_FRAMEBUFFER, vr.fbo);
         glPixelStorei(GL_PACK_ROW_LENGTH, vr.pair->pitch / 4);
         glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
@@ -585,7 +617,7 @@ static int render_views(XrTime time, XrCompositionLayerProjection *layer,
         uint32_t index;
         CHECK_XR(xrAcquireSwapchainImage(target->chain, &acquire, &index));
         CHECK_XR(xrWaitSwapchainImage(target->chain, &wait));
-        int ok = draw_eye(i, target->images[index].image, target->w, target->h, dialog);
+        int ok = draw_eye(i, target->images[index].image, target->w, target->h, dialog, !dialog);
         glFlush();
         CHECK_XR(xrReleaseSwapchainImage(target->chain, &release));
         if (!ok) return 0;
@@ -605,7 +637,13 @@ int vr_frame(SDL_Renderer *dialog)
     if (!SDL_GL_MakeCurrent(vr.window, vr.context)) return 0;
     if (vr.sim) {
         if (dialog) SDL_Delay(15);
-        return update_views();
+        if (!update_views()) return 0;
+        if (dialog || !vr.ready || !vr.mirror) return 1;
+        int w = vr.targets[0].w, h = vr.targets[0].h;
+        for (int i = 0; i < 2; ++i) {
+            if ((vr.mirror & (1 << i)) && !draw_eye(i, vr.preview, w, h, 0, 1)) return 0;
+        }
+        return SDL_GL_SwapWindow(vr.window);
     }
     if (!poll_session()) return 0;
     if (!vr.running) {
@@ -650,6 +688,7 @@ int vr_frame(SDL_Renderer *dialog)
                           .environmentBlendMode = vr.blend, .layerCount = layer.viewCount ? 1 : 0,
                           .layers = layers};
     CHECK_XR(xrEndFrame(vr.session, &end));
+    if (ok && !dialog && layer.viewCount && vr.mirror) return SDL_GL_SwapWindow(vr.window);
     return ok;
 }
 
@@ -662,5 +701,4 @@ void vr_close(void)
     if (vr.instance) xrDestroyInstance(vr.instance);
     if (vr.pair) SDL_DestroySurface(vr.pair);
     if (vr.context) SDL_GL_DestroyContext(vr.context);
-    if (vr.window) SDL_DestroyWindow(vr.window);
 }
