@@ -42,6 +42,10 @@ void PE32_WINAPI pe32_win32_drag_finish(pe32_u32 drop);
  * before the game reads its preferences. */
 void pe32_sys_set_video_mode(int mode);
 
+/* Let the game try joystick 0 when starting a mission. Set before the
+ * first registry access, even if the host has no gamepad connected yet. */
+void pe32_sys_prefer_joystick(void);
+
 enum pe32_link_status pe32_sys_resolve(const char *dll, const char *name,
                                        pe32_u32 *address);
 

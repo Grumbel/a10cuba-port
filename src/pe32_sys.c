@@ -4,7 +4,6 @@
 #include "pe32_sys.h"
 
 #include "pe32_sound_events.h"
-#include "pe32_winmm.h"
 
 enum {
     ERROR_SUCCESS = 0,
@@ -147,6 +146,12 @@ static int set_value(int key, const char *name, pe32_u32 type,
 }
 
 static int video_mode = -1;
+static int prefer_joystick;
+
+void pe32_sys_prefer_joystick(void)
+{
+    prefer_joystick = 1;
+}
 
 void pe32_sys_set_video_mode(int mode)
 {
@@ -190,10 +195,10 @@ static void seed(void)
             set_value(k, "Video Mode", 4, vm, 4);
         }
     }
-    /* The game flies with the mouse by default; Device=3 selects the
-     * joystick (found empirically). Select it up front when a gamepad is
-     * present; the Joystick value is the joystick id. */
-    if (pe32_winmm_joystick_present()) {
+    /* Preferences are read before the mission list. Device 3 makes the
+     * game probe joystick 0 at mission start and fall back to the mouse
+     * if neither joyGetPosEx nor joyGetPos succeeds (EXE 0x41f4e0). */
+    if (prefer_joystick) {
         int k;
         add_key("HKCU\\Software");
         add_key("HKCU\\Software\\Parsoft");

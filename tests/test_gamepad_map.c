@@ -8,6 +8,9 @@
 int main(void)
 {
     int layer, button;
+    assert(gamepad_axis_value(-32768) == 0);
+    assert(gamepad_axis_value(0) == 32767);
+    assert(gamepad_axis_value(32767) == 65534);
     assert(gamepad_vk(GP_A, 0, 0) == 0x0d);
     assert(gamepad_vk(GP_RT, 0, 0) == 0x60);
     assert(gamepad_vk(GP_RT, 1, 0) == 0xba);

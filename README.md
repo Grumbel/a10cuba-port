@@ -27,6 +27,7 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 ## Reference material
 
 - [Original A-10 Cuba! keyboard shortcuts](A-10-Cuba-keyboard-shortcuts.md)
+- [Gamepad setup and flight controls](docs/gamepad.md)
 - [Flight, cockpit, and combat glossary](GLOSSARY.md)
 - [Reverse-engineering and decompilation glossary](docs/GLOSSARY.md)
 - [Native x86 execution and SDL3 replacement plan](docs/native-runtime-plan.md)

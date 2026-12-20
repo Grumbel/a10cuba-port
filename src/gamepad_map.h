@@ -4,6 +4,14 @@
 #ifndef A10_GAMEPAD_MAP_H
 #define A10_GAMEPAD_MAP_H
 
+/* The EXE truncates half the WinMM range to 32767. Its unsigned rudder
+ * calculation gives a nonzero deflection at 32768. Map SDL's signed
+ * stick symmetrically around the game's centre. */
+static inline unsigned gamepad_axis_value(int value)
+{
+    return value < -32767 ? 0u : (unsigned)(value + 32767);
+}
+
 /* Gamepad-to-keyboard layers. LB and RB act as shift keys; each layer maps
  * a button to a Windows virtual-key code (0 = unmapped). Button numbering is
  * independent of SDL so the table can be tested without it. */

@@ -14,6 +14,7 @@
 #include "screen_tiers.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -82,8 +83,13 @@ static unsigned virtual_key(SDL_Keycode key)
 static void send_input(int fd, uint32_t type, uint32_t a, uint32_t b)
 {
     uint32_t rec[4] = {type, a, b, 0};
-    if (write(fd, rec, sizeof rec) < 0 && errno != EAGAIN) {
-        /* The runner has gone away; the frame loop notices at EOF. */
+    while (write(fd, rec, sizeof rec) < 0) {
+        if (errno == EINTR) continue;
+        /* The runner waits for a reply with the frame pipe idle. Dropping
+         * it when the input pipe is full would stall both processes. */
+        if (errno != EAGAIN || type != INPUT_UI_RESULT) return;
+        struct pollfd out = {fd, POLLOUT, 0};
+        if (poll(&out, 1, -1) < 0 && errno != EINTR) return;
     }
 }
 
@@ -136,20 +142,15 @@ static void pad_press(struct pad_state *st, int button, int down)
     }
 }
 
-static uint32_t pad_axis_value(Sint16 v)
-{
-    return (uint32_t)((int)v + 32768);
-}
-
 static void pad_axis(struct pad_state *st, int axis, Sint16 value)
 {
     switch (axis) {
     case SDL_GAMEPAD_AXIS_LEFTX:
-        send_input(st->input_fd, INPUT_JOY_AXIS, 0, pad_axis_value(value)); break;
+        send_input(st->input_fd, INPUT_JOY_AXIS, 0, gamepad_axis_value(value)); break;
     case SDL_GAMEPAD_AXIS_LEFTY:
-        send_input(st->input_fd, INPUT_JOY_AXIS, 1, pad_axis_value(value)); break;
+        send_input(st->input_fd, INPUT_JOY_AXIS, 1, gamepad_axis_value(value)); break;
     case SDL_GAMEPAD_AXIS_RIGHTX:
-        send_input(st->input_fd, INPUT_JOY_AXIS, 3, pad_axis_value(value)); break;
+        send_input(st->input_fd, INPUT_JOY_AXIS, 3, gamepad_axis_value(value)); break;
     case SDL_GAMEPAD_AXIS_RIGHTY: {
         unsigned vk = value < -16000 ? 0x6b : value > 16000 ? 0x6d : 0; /* KP + / - */
         if (vk != st->throttle_vk) {
@@ -172,6 +173,7 @@ static void pad_open(struct pad_state *st, SDL_JoystickID id)
     if (st->pad) return;
     st->pad = SDL_OpenGamepad(id);
     if (st->pad) send_input(st->input_fd, INPUT_JOY_PRESENT, 1, 0);
+    else fprintf(stderr, "SDL_OpenGamepad: %s\n", SDL_GetError());
 }
 
 static void pad_close(struct pad_state *st, SDL_JoystickID id)
@@ -184,6 +186,28 @@ static void pad_close(struct pad_state *st, SDL_JoystickID id)
     st->pad = NULL;
     st->lb = st->rb = 0;
     send_input(st->input_fd, INPUT_JOY_PRESENT, 0, 0);
+}
+
+/* Native dialogs run their own event loops. Recheck connections and sample
+ * held sticks even if the dialog consumed the add or axis motion event. */
+static void pad_refresh(struct pad_state *st)
+{
+    if (st->pad && !SDL_GamepadConnected(st->pad)) {
+        pad_close(st, SDL_GetGamepadID(st->pad));
+    }
+    if (!st->pad) {
+        int count = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&count);
+        for (int i = 0; ids && i < count && !st->pad; ++i) {
+            pad_open(st, ids[i]);
+        }
+        SDL_free(ids);
+    }
+    if (st->pad) {
+        for (int axis = SDL_GAMEPAD_AXIS_LEFTX; axis <= SDL_GAMEPAD_AXIS_RIGHTY; ++axis) {
+            pad_axis(st, axis, SDL_GetGamepadAxis(st->pad, axis));
+        }
+    }
 }
 
 static int usage(const char *program, int status)
@@ -355,14 +379,6 @@ int main(int argc, char **argv)
         audio_pipe[i] = moved;
     }
     signal(SIGPIPE, SIG_IGN);
-    /* Announce an existing gamepad before the runner starts: the game reads
-     * its joystick preference during startup. */
-    if (SDL_Init(SDL_INIT_GAMEPAD)) {
-        int count = 0;
-        SDL_JoystickID *ids = SDL_GetGamepads(&count);
-        if (ids && count > 0) send_input(input_pipe[1], INPUT_JOY_PRESENT, 1, 0);
-        SDL_free(ids);
-    }
     child = fork();
     if (child < 0) {
         perror("fork");
@@ -393,6 +409,7 @@ int main(int argc, char **argv)
             argv_out[n++] = "--run-entry"; argv_out[n++] = "--auto-accept";
             argv_out[n++] = "--frame-fd"; argv_out[n++] = fd_out;
             argv_out[n++] = "--input-fd"; argv_out[n++] = fd_in;
+            argv_out[n++] = "--sync-gamepad";
             argv_out[n++] = "--audio-fd"; argv_out[n++] = fd_audio;
             if (mission > 0) { argv_out[n++] = "--mission"; argv_out[n++] = mission_arg; }
             argv_out[n++] = "--screen"; argv_out[n++] = screen_arg;
@@ -419,12 +436,7 @@ int main(int argc, char **argv)
         else fprintf(stderr, "sdl_host: no audio: %s\n", SDL_GetError());
     }
     pad.input_fd = input_pipe[1];
-    {
-        int count = 0;
-        SDL_JoystickID *ids = SDL_GetGamepads(&count);
-        if (ids && count > 0) pad_open(&pad, ids[0]);
-        SDL_free(ids);
-    }
+    pad_refresh(&pad);
     for (;;) {
         uint32_t header[3];
         unsigned char palette[1024];
@@ -447,10 +459,11 @@ int main(int argc, char **argv)
             } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
                        event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
                 int button = pad_button_from_sdl(event.gbutton.button);
-                if (button >= 0) {
+                if (button >= 0 && pad.pad && event.gbutton.which == SDL_GetGamepadID(pad.pad)) {
                     pad_press(&pad, button, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
                 }
-            } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+            } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                       pad.pad && event.gaxis.which == SDL_GetGamepadID(pad.pad)) {
                 pad_axis(&pad, event.gaxis.axis, event.gaxis.value);
             } else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
                 unsigned vk = virtual_key(event.key.key);
@@ -487,6 +500,17 @@ int main(int argc, char **argv)
             break;
         }
         if (header[0] == 0xa10f0002u) {
+            if (header[1] == UI_SYNC_GAMEPAD) {
+                pad_refresh(&pad);
+                send_input(input_pipe[1], INPUT_UI_RESULT, UI_SYNC_GAMEPAD, pad.pad != NULL);
+                if (pad.pad) {
+                    const char *name = SDL_GetGamepadName(pad.pad);
+                    fprintf(stderr, "Flight controls: joystick 0 (%s)\n", name ? name : "SDL gamepad");
+                } else {
+                    fprintf(stderr, "Flight controls: mouse (no SDL gamepad detected)\n");
+                }
+                continue;
+            }
             /* The runner asks for a native screen; answer with the result. */
             int value = -2, got;
             if (!window) {
@@ -532,6 +556,7 @@ int main(int argc, char **argv)
                 break;
             }
             if (got < 0) value = -2;
+            pad_refresh(&pad);
             send_input(input_pipe[1], INPUT_UI_RESULT, header[1], (uint32_t)value);
             continue;
         }

@@ -1,12 +1,24 @@
 # Gamepad and joystick
 
+**Connect the gamepad before starting a mission.** With `nix run .` you
+can connect it on the mission list. With `--mission N`, connect it before
+launching. Check the terminal for `Flight controls: joystick 0` and the
+SDL device name, or `Flight controls: mouse`. If you connect a pad after
+the game has picked the mouse, start a new mission to change devices.
+The D-pad sends arrow keys, so cockpit views work with either flight device.
+
+The original Windows main menu has **Preferences → Controls → Joystick**
+(dialog 193, control 1126), a device list and a calibration button. The
+native launcher skips that menu and selects the device automatically.
+
+## Mapping
+
 The SDL host (`src/sdl_host.c`) opens the first SDL gamepad and forwards it to
 the runner over the input pipe:
 
-- **Joystick API:** `joyGetNumDevs`, `joyGetPos`, `joyGetPosEx` and
-  `joyGetDevCapsA` report joystick 0 once a gamepad is present (otherwise
-  `JOYERR_UNPLUGGED`). Left stick = X/Y (pitch/roll), right stick X = R
-  (rudder). RT and LT are joystick buttons 1 and 2.
+- **Joystick API** — WinMM joystick 0 maps left stick X to roll, left
+  stick Y to pitch and right stick X to rudder (R). RT and LT are
+  joystick buttons 1 and 2.
 - **Throttle:** right stick Y holds Num+ (up) or Num- (down).
 - **Keys:** buttons are translated to the keyboard shortcuts from
   `A-10-Cuba-keyboard-shortcuts.md`. LB and RB are shift keys; the layer is
@@ -34,6 +46,22 @@ Keyboard and mouse events are also posted as `WM_KEYDOWN`, `WM_KEYUP`,
 `WM_CHAR` and mouse messages to the focus window, besides updating
 `GetAsyncKeyState`.
 
+## How the game picks the flight device
+
+The EXE reads `HKCU\Software\Parsoft\A-10 Cuba\Preferences\Devices`
+before the mission list. With an input pipe the runner seeds `Device=3`
+and `Joystick=0`. The selection routine at `0x41a070` constructs joystick
+input for device 3 and checks it at `0x41f4e0`. When both `joyGetPosEx`
+and `joyGetPos` return `JOYERR_UNPLUGGED`, it switches to mouse input.
+
+The SDL host passes `--sync-gamepad` to the runner. During
+`joyGetDevCapsA` the runner requests current stick positions and presence
+from SDL over the [host protocol](launcher.md). This covers events consumed
+by native menus and a new runner starting with an empty input pipe.
+The game polls positions about every 100 ms at `0x41f1b0`. Its constructor
+at `0x41eec0` binds a Z axis to throttle if advertised, so the virtual
+device reports only X, Y and R. Throttle stays on the keypad bindings.
+
 ## Registry and sound files
 
 The game finds its sounds through
@@ -41,8 +69,7 @@ The game finds its sounds through
 in-memory registry (`src/pe32_sys.c`) seeded from `share/sound-events.txt`
 (via `scripts/gen-sound-events.sh` -> `src/pe32_sound_events.h`) with values
 like `Media\EngineA-10.wav`. Changes made by the game last only for the
-session. When a gamepad is present the `Preferences\\Devices\\Joystick`
-is 0 (the id) and `Devices\\Device` is 3 (joystick), so the game polls the stick at startup.
+session.
 
 ## Audio
 

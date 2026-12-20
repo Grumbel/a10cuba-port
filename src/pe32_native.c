@@ -25,6 +25,7 @@
 #include "pe32_ddraw.h"
 #include "pe32_sys.h"
 #include "screen_tiers.h"
+#include "ui_layout.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -1202,6 +1203,16 @@ static int host_ui(int screen, int arg)
     return (int)ui_result;
 }
 
+/* The EXE asks for capabilities just before deciding which input object
+ * to keep. A fresh runner has no history of the host's SDL events. */
+static void host_sync_gamepad(void)
+{
+    int present = host_ui(UI_SYNC_GAMEPAD, 0);
+    if (present >= 0) {
+        pe32_winmm_input_event(PE32_WINMM_PRESENT, present, 0);
+    }
+}
+
 static void host_present(const struct pe32_ddraw_frame *frame)
 {
     u32 header[3], y;
@@ -1257,6 +1268,7 @@ static const char runner_usage[] =
     "  --dump-frame PPM  write each presented frame to PPM\n"
     "  --frame-fd N, --input-fd N, --audio-fd N\n"
     "                    pipes to a host (a10-sdl-host)\n"
+    "  --sync-gamepad    request gamepad state over the host pipes at mission start\n"
     "  -h, --help        show this help\n";
 
 int pe32_main(int argc, char **argv)
@@ -1302,9 +1314,12 @@ int pe32_main(int argc, char **argv)
             pe32_wnd_set_mission((int)parse_number(argv[++i]) - 1);
         } else if (strings_equal(argv[i], "--input-fd") && i + 1 < argc) {
             input_fd = (s32)parse_number(argv[++i]);
+            pe32_sys_prefer_joystick();
             pe32_user_set_input_poll(host_input_poll);
             pe32_wnd_set_ui(host_ui);
             pe32_wnd_set_restart(restart_mission);
+        } else if (strings_equal(argv[i], "--sync-gamepad")) {
+            pe32_winmm_set_joystick_sync(host_sync_gamepad);
         } else if (strings_equal(argv[i], "--screen") && i + 1 < argc) {
             if (!a10_screen_parse(argv[++i], &screen_width, &screen_height) ||
                 screen_width < 640 || screen_height < 480) {
@@ -1361,7 +1376,7 @@ int pe32_main(int argc, char **argv)
         }
     }
     if (execute) {
-        host_input_poll(); /* learn about gamepads before the game reads its prefs */
+        host_input_poll();
         int (*entry_point)(void);
         int result;
         for (i = 0; i < module_count; ++i) {

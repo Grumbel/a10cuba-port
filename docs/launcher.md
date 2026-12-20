@@ -18,6 +18,10 @@
   screen (screen 2) first sends type 7 records `{7, 0x100|station, entry}`
   for the 11 stations, then `{7, 2, 1}` (OK) or `{7, 2, -1}` (cancel).
   `--ui-demo SCREEN --mission N` runs one screen without the game.
+- With `--sync-gamepad`, request 0 uses the same protocol without showing a
+  screen. The host samples the sticks and sends axis records (type 4)
+  before replying with `{7, 0, present, 0}`. Each mission starts with a
+  fresh [flight device check](gamepad.md), including after a runner restart.
 - Keyboard input: DirectDraw's `SetCooperativeLevel` window is treated as the
   active, focused application window (`WM_ACTIVATEAPP`, `WM_ACTIVATE`,
   `WM_SETFOCUS` are posted to it) and receives all key and mouse messages,

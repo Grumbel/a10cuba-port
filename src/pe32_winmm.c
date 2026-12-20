@@ -21,6 +21,7 @@ pe32_u32 PE32_WINAPI pe32_win32_time_get_time(void)
 /* Joystick state fed by the host (first gamepad = joystick 0). Axes are
  * X, Y, Z, R, U, V in 0..65535 with 32767 as the centre. */
 static int joy_present;
+static void (*joystick_sync)(void);
 static pe32_u32 joy_axes[6] = {32767, 32767, 32767, 32767, 32767, 32767};
 static pe32_u32 joy_buttons;
 
@@ -42,7 +43,10 @@ void pe32_winmm_input_event(pe32_u32 type, pe32_u32 a, pe32_u32 b)
     }
 }
 
-int pe32_winmm_joystick_present(void) { return joy_present; }
+void pe32_winmm_set_joystick_sync(void (*sync)(void))
+{
+    joystick_sync = sync;
+}
 
 static pe32_u32 joy_check(pe32_u32 id)
 {
@@ -96,29 +100,31 @@ pe32_u32 PE32_WINAPI pe32_win32_joy_get_dev_caps_a(pe32_u32 id, void *caps,
     unsigned char *bytes = caps;
     static const char name[] = "SDL Gamepad";
     unsigned i;
-    pe32_u32 err = joy_check(id);
-    if (err || !caps) {
-        return err ? err : JOYERR_PARMS;
+    if (id != 0) {
+        return JOYERR_UNPLUGGED;
     }
-    if (size < 404) {
+    if (!caps || size < 404) {
         return JOYERR_PARMS;
     }
-    for (i = 0; i < size; i++) {
+    if (joystick_sync) {
+        joystick_sync();
+    }
+    /* The virtual port has fixed ranges even when unplugged. The game
+     * caches them before probing position and divides by half the range. */
+    for (i = 0; i < 404; i++) {
         bytes[i] = 0;
     }
     for (i = 0; i < sizeof name; i++) {
         bytes[4 + i] = (unsigned char)name[i];
     }
-    u[10] = 65535; u[12] = 65535; u[14] = 65535;   /* X, Y, Z max */
+    u[10] = 65535; u[12] = 65535;        /* X, Y max */
     u[15] = 32;                          /* wNumButtons */
     u[16] = 10;                          /* wPeriodMin */
     u[17] = 1000;                        /* wPeriodMax */
     u[18] = 0; u[19] = 65535;            /* R */
-    u[20] = 0; u[21] = 65535;            /* U */
-    u[22] = 0; u[23] = 65535;            /* V */
-    u[24] = 1 | 2 | 4 | 8;               /* HASZ | HASR | HASU | HASV */
+    u[24] = 2;                           /* HASR. Z would bind throttle1. */
     u[25] = 6;                           /* wMaxAxes */
-    u[26] = 6;                           /* wNumAxes */
+    u[26] = 3;                           /* wNumAxes: X, Y, R */
     u[27] = 32;                          /* wMaxButtons */
     return JOYERR_NOERROR;
 }

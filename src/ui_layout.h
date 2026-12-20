@@ -12,6 +12,7 @@ struct ui_rect {
 };
 
 enum ui_screen {
+    UI_SYNC_GAMEPAD = 0,        /* host request without a visible screen */
     UI_SCREEN_MISSIONS = 1,
     UI_SCREEN_WEAPONS = 2,
     UI_SCREEN_PAUSE_MAP = 3
