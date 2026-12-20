@@ -25,6 +25,7 @@
 #include "pe32_ddraw.h"
 #include "pe32_sys.h"
 #include "screen_tiers.h"
+#include "stereo.h"
 #include "ui_layout.h"
 
 typedef unsigned char u8;
@@ -1087,6 +1088,135 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
     return 0;
 }
 
+/* A10Sim.dll calls the view manager after updating the simulation. Keep
+ * the original pixmap as the working target for both passes: its dirty
+ * spans describe the pixels left by the immediately preceding fill. */
+typedef void (__attribute__((fastcall)) *sim_method)(u8 *);
+typedef void (__attribute__((fastcall)) *sim_draw_view)(u8 *, u32, u8 *);
+static struct {
+    u8 *image, *cached_position;
+    u8 centre[12];
+    int offset, second_pass;
+    sim_method prepare, fill;
+    sim_draw_view draw, populate;
+} stereo;
+
+/* The single-window path has just copied the interpolated camera and
+ * composed any look-around rotation. Use that final right vector for
+ * both the world transform and the positions used in object sorting. */
+static void __attribute__((fastcall)) stereo_prepare(u8 *renderer)
+{
+    if (stereo.cached_position) {
+        u8 *pose = stereo.image + 0xb1920;
+        int offset = stereo.second_pass ? stereo.offset : -stereo.offset;
+        copy_bytes(stereo.centre, pose + 0x14, sizeof stereo.centre);
+        for (int i = 0; i < 3; ++i) {
+            short right = (short)read16(pose + 2 + 2 * i);
+            u32 value = read32(stereo.centre + 4 * i) + a10_eye_component(right, offset);
+            write32(stereo.cached_position + 4 * i, value);
+            write32(pose + 0x14 + 4 * i, value);
+        }
+    }
+    stereo.prepare(renderer);
+}
+
+/* FUN_1006f910 creates scenery as the camera moves. Running it twice
+ * can insert extra objects between eyes, even with zero separation. */
+static void __attribute__((fastcall)) stereo_populate(u8 *manager, u32 unused, u8 *camera)
+{
+    if (!stereo.cached_position) {
+        stereo.populate(manager, unused, camera);
+    } else if (!stereo.second_pass) {
+        u8 *position = stereo.image + 0xb1934;
+        u8 left[12];
+        copy_bytes(left, position, sizeof left);
+        copy_bytes(position, stereo.centre, sizeof left);
+        copy_bytes(stereo.cached_position, stereo.centre, sizeof left);
+        stereo.populate(manager, unused, camera);
+        copy_bytes(position, left, sizeof left);
+        copy_bytes(stereo.cached_position, left, sizeof left);
+    }
+}
+
+/* Both eyes need the panel mask polygons, but the instrument update at
+ * vtable +0x10 must only run once. Its pixels persist across span fills. */
+static void __attribute__((fastcall)) stereo_instruments(u8 *panel)
+{
+    if (!stereo.second_pass) {
+        sim_method update = (sim_method)read32((u8 *)read32(panel) + 0x10);
+        update(panel);
+    }
+}
+
+static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *camera)
+{
+    u8 *pixmap = (u8 *)read32(view + 0x18);
+    u8 *panel = (u8 *)read32(view + 0x4c);
+    u8 *pixmaps = (u8 *)read32(stereo.image + 0xb1a4c);
+    (void)unused;
+
+    /* Only the first full-screen pixmap. Allow the DLL to finish layout
+     * and initialise its panel before replaying a view. */
+    if (read16(view + 0x178) != 1 || !pixmap ||
+        !pixmaps || pixmap != (u8 *)read32(pixmaps) ||
+        !read32(pixmap + 8) || read16(pixmap + 4) ||
+        (panel && !read16(panel + 4))) {
+        stereo.draw(view, 0, camera);
+        return;
+    }
+
+    /* FUN_1004b630 caches the interpolated transform at camera +0x52. */
+    stereo.cached_position = camera + 0x66;
+    stereo.draw(view, 0, camera);
+    stereo.fill(pixmap);
+    pe32_ddraw_capture_left((u8 *)read32(pixmap + 8));
+
+    /* The caller performs the normal palette update and final span fill. */
+    copy_bytes(stereo.cached_position, stereo.centre, sizeof stereo.centre);
+    stereo.second_pass = 1;
+    stereo.draw(view, 0, camera);
+    stereo.second_pass = 0;
+    copy_bytes(stereo.cached_position, stereo.centre, sizeof stereo.centre);
+    stereo.cached_position = 0;
+    copy_bytes(stereo.image + 0xb1934, stereo.centre, sizeof stereo.centre);
+    stereo.prepare((u8 *)read32(stereo.image + 0xbe5f8));
+}
+
+static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int offset)
+{
+    u8 *image = dll->image;
+    if (dll->size < 0xbe5fc ||
+        image[0x4a503] != 0xe8 || read32(image + 0x4a504) != 0x39b90u - 0x4a508u ||
+        image[0x39d54] != 0xe8 || read32(image + 0x39d55) != 0x31e70u - 0x39d59u ||
+        image[0x4913e] != 0xe8 || read32(image + 0x4913f) != 0x6f910u - 0x49143u ||
+        image[0x1d468] != 0xe8 || read32(image + 0x1d469) != 0x1c510u - 0x1d46du ||
+        image[0x39d40] != 0xe8 || read32(image + 0x39d41) != 0x4b630u - 0x39d45u ||
+        read32(image + 0x7cecc) != 0xce8b068bu ||
+        read16(image + 0x7ced0) != 0x50ff || image[0x7ced2] != 0x10) {
+        print_error("PE32: unexpected A10Sim.dll, cannot install stereo hooks\n");
+        return -1;
+    }
+    if (!pe32_ddraw_enable_stereo(width, height, offset < 0)) {
+        print_error("PE32: cannot allocate stereo surfaces\n");
+        return -1;
+    }
+    stereo.image = image;
+    stereo.offset = offset < 0 ? -offset : offset;
+    stereo.populate = (sim_draw_view)(image + 0x6f910);
+    stereo.draw = (sim_draw_view)(image + 0x39b90);
+    stereo.fill = (sim_method)(image + 0x1c510);
+    stereo.prepare = (sim_method)(image + 0x31e70);
+    write32(image + 0x4913f, (u32)stereo_populate - (u32)(image + 0x49143));
+    write32(image + 0x4a504, (u32)stereo_view - (u32)(image + 0x4a508));
+    write32(image + 0x39d55, (u32)stereo_prepare - (u32)(image + 0x39d59));
+    /* mov ecx,esi; call stereo_instruments */
+    image[0x7cecc] = 0x8b;
+    image[0x7cecd] = 0xce;
+    image[0x7cece] = 0xe8;
+    write32(image + 0x7cecf, (u32)stereo_instruments - (u32)(image + 0x7ced3));
+    return 0;
+}
+
 static void host_input_poll(void)
 {
     u32 rec[4 * 16];
@@ -1260,6 +1390,8 @@ static const char runner_usage[] =
     "  --link            also bind imports and report missing Win32 APIs\n"
     "  --run-entry       link and run the EXE\n"
     "  --mission N       start mission N (1-16) without the mission screen\n"
+    "  --stereo          draw side by side (--screen is per eye)\n"
+    "  --eye-offset N    stereo, -128 to 128 per eye (default 16, negative for cross-eye)\n"
     "  --screen WxH      display size, at least 640x480. The game renders at\n"
     "                    the cockpit-art height that fits (480, 624, 768, 870)\n"
     "                    and, on wide displays, at that aspect (Hor+, at most\n"
@@ -1275,6 +1407,7 @@ int pe32_main(int argc, char **argv)
 {
     struct pe32_module modules[2] = { {0}, {0} };
     int module_count = 0, link = 0, execute = 0, i;
+    int stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
     unsigned screen_width = 0, screen_height = 0;
     saved_argc = argc;
     saved_argv = argv;
@@ -1300,6 +1433,14 @@ int pe32_main(int argc, char **argv)
         if (strings_equal(argv[i], "--run-entry")) {
             execute = 1;
             link = 1;
+        } else if (strings_equal(argv[i], "--stereo")) {
+            stereo_enabled = 1;
+        } else if (strings_equal(argv[i], "--eye-offset") && i + 1 < argc) {
+            stereo_enabled = 1;
+            if (!a10_parse_eye_offset(argv[++i], &eye_offset)) {
+                print_error("PE32: --eye-offset must be an integer from -128 to 128\n");
+                return 2;
+            }
         } else if (strings_equal(argv[i], "--auto-accept")) {
             pe32_wnd_set_auto_accept(1);
         } else if (strings_equal(argv[i], "--dump-frame") && i + 1 < argc) {
@@ -1345,6 +1486,19 @@ int pe32_main(int argc, char **argv)
     if (!module_count) {
         print_error("PE32: missing IMAGE\n");
         return 2;
+    }
+    if (stereo_enabled) {
+        if (module_count != 2) {
+            print_error("PE32: stereo requires A10Cuba.exe and A10Sim.dll\n");
+            return 2;
+        }
+        if (!screen_width) {
+            screen_width = 640;
+            screen_height = 480;
+        }
+        if (install_stereo(&modules[1], screen_width, screen_height, eye_offset) < 0) {
+            return 1;
+        }
     }
     if (screen_width && apply_screen(&modules[0], screen_width, screen_height) < 0) {
         return 1;

@@ -18,6 +18,10 @@ struct pe32_ddraw_frame {
 
 typedef void (*pe32_ddraw_present_fn)(const struct pe32_ddraw_frame *frame);
 void pe32_ddraw_set_present(pe32_ddraw_present_fn present);
+/* Keep the guest surfaces one eye wide. Pair a snapshot of the offscreen
+ * surface with its next BltFast to the primary. */
+int pe32_ddraw_enable_stereo(pe32_u32 width, pe32_u32 height, int crossed);
+void pe32_ddraw_capture_left(const unsigned char *pixels);
 /* Offer WIDTH x HEIGHT in EnumDisplayModes besides the built-in modes. */
 void pe32_ddraw_add_display_mode(pe32_u32 width, pe32_u32 height);
 

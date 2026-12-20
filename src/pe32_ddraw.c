@@ -52,25 +52,13 @@ static pe32_u32 mode_width = 640, mode_height = 480, mode_bpp = 8;
 static pe32_ddraw_present_fn present_hook;
 static unsigned char arena[ARENA_BYTES] __attribute__((aligned(16)));
 static pe32_u32 arena_used;
+static struct surface left_eye, pair;
+static pe32_u32 left_x, right_x;
+static const struct surface *left_source;
 
 void pe32_ddraw_set_present(pe32_ddraw_present_fn present)
 {
     present_hook = present;
-}
-
-static void present(void)
-{
-    struct pe32_ddraw_frame frame;
-    if (!present_hook || !primary_surface || !primary_surface->pixels) {
-        return;
-    }
-    frame.pixels = primary_surface->pixels;
-    frame.width = primary_surface->width;
-    frame.height = primary_surface->height;
-    frame.pitch = primary_surface->pitch;
-    frame.palette = primary_surface->palette ? primary_surface->palette->entries
-                                             : (const unsigned char *)0;
-    present_hook(&frame);
 }
 
 static pe32_u32 rd(const void *base, pe32_u32 offset)
@@ -480,6 +468,76 @@ static void copy_rect(struct surface *dst, int dx, int dy,
     }
 }
 
+/* The stereo copies are full rows of equal-sized images, even when
+ * one of them is a subregion of the packed pair. */
+static void copy_eye(unsigned char *dst, pe32_u32 pitch, const struct surface *src)
+{
+    for (pe32_u32 y = 0; y < src->height; ++y) {
+        const unsigned char *row = src->pixels + y * src->pitch;
+        for (pe32_u32 x = 0; x < src->width; ++x) {
+            dst[y * pitch + x] = row[x];
+        }
+    }
+}
+
+int pe32_ddraw_enable_stereo(pe32_u32 width, pe32_u32 height, int crossed)
+{
+    unsigned char *storage;
+    if (!width || !height || width > 2048 || height > 4096 || pair.pixels) {
+        return 0;
+    }
+    storage = arena_alloc(3 * width * height);
+    if (!storage) {
+        return 0;
+    }
+    left_x = crossed ? width : 0;
+    right_x = crossed ? 0 : width;
+    left_eye.pixels = storage;
+    left_eye.width = left_eye.pitch = width;
+    pair.pixels = storage + width * height;
+    pair.width = pair.pitch = 2 * width;
+    pair.height = left_eye.height = height;
+    return 1;
+}
+
+void pe32_ddraw_capture_left(const unsigned char *pixels)
+{
+    left_source = 0;
+    for (unsigned i = 0; i < MAX_SURFACES; ++i) {
+        const struct surface *s = &surfaces[i];
+        if (s->used && !s->primary && s->pixels == pixels &&
+            s->width == left_eye.width && s->height == left_eye.height) {
+            copy_eye(left_eye.pixels, left_eye.pitch, s);
+            left_source = s;
+            return;
+        }
+    }
+}
+
+static void present(int left_ready)
+{
+    struct pe32_ddraw_frame frame;
+    const struct surface *output = primary_surface;
+    if (!present_hook || !output || !output->pixels) {
+        return;
+    }
+    if (pair.pixels && output->width == left_eye.width && output->height == pair.height) {
+        /* Duplicate menus and layout changes without reusing an old eye. */
+        if (!left_ready) {
+            copy_eye(pair.pixels + left_x, pair.pitch, output);
+        }
+        copy_eye(pair.pixels + right_x, pair.pitch, output);
+        output = &pair;
+    }
+    frame.pixels = output->pixels;
+    frame.width = output->width;
+    frame.height = output->height;
+    frame.pitch = output->pitch;
+    frame.palette = primary_surface->palette ? primary_surface->palette->entries
+                                             : (const unsigned char *)0;
+    present_hook(&frame);
+}
+
 static pe32_u32 PE32_WINAPI s_blt(pe32_u32 self, const int *dr, pe32_u32 src,
                                   const int *sr, pe32_u32 flags, const void *fx)
 {
@@ -519,7 +577,7 @@ static pe32_u32 PE32_WINAPI s_blt(pe32_u32 self, const int *dr, pe32_u32 src,
         }
     }
     if (d->primary) {
-        present();
+        present(0);
     }
     return DD_OK;
 }
@@ -532,9 +590,23 @@ static pe32_u32 PE32_WINAPI s_blt_fast(pe32_u32 self, pe32_u32 x, pe32_u32 y,
     if (!s) {
         return DDERR_INVALIDPARAMS;
     }
+    int left_ready = 0;
+    if (d->primary && s == left_source && d->width == s->width && d->height == s->height) {
+        /* The EXE can leave the bottom/right border untouched. Use the same
+         * background, clipping and source rectangle for both eyes. */
+        struct surface left = pair;
+        left.width = left_eye.width;
+        left.pixels += left_x;
+        copy_eye(left.pixels, left.pitch, d);
+        left_eye.ck_low = s->ck_low;
+        left_eye.ck_high = s->ck_high;
+        copy_rect(&left, (int)x, (int)y, &left_eye, sr, (flags & DDBLTFAST_SRCCOLORKEY) != 0);
+        left_ready = 1;
+    }
     copy_rect(d, (int)x, (int)y, s, sr, (flags & DDBLTFAST_SRCCOLORKEY) != 0);
     if (d->primary) {
-        present();
+        left_source = 0;
+        present(left_ready);
     }
     return DD_OK;
 }
@@ -542,7 +614,7 @@ static pe32_u32 PE32_WINAPI s_blt_fast(pe32_u32 self, pe32_u32 x, pe32_u32 y,
 static pe32_u32 PE32_WINAPI s_flip(pe32_u32 self, pe32_u32 target, pe32_u32 flags)
 {
     (void)self; (void)target; (void)flags;
-    present();
+    present(0);
     return DD_OK;
 }
 
@@ -659,7 +731,7 @@ static pe32_u32 PE32_WINAPI s_set_palette(pe32_u32 self, pe32_u32 palette)
     struct surface *s = (struct surface *)(unsigned long)self;
     s->palette = (struct palette *)(unsigned long)palette;
     if (s->primary) {
-        present();
+        present(0);
     }
     return DD_OK;
 }
@@ -669,7 +741,7 @@ static pe32_u32 PE32_WINAPI s_unlock(pe32_u32 self, pe32_u32 ptr)
     struct surface *s = (struct surface *)(unsigned long)self;
     (void)ptr;
     if (s->primary) {
-        present();
+        present(0);
     }
     return DD_OK;
 }

@@ -22,6 +22,10 @@ usage() {
     '  --fullscreen       fill the desktop at its aspect (16:9 etc.)' \
     '  --screen auto|WxH  window size the game is fitted to (default auto)' \
     '  --scale N          window size 640x480 * N (default 2)' \
+    '  --stereo           experimental side-by-side view (default 1280x480)' \
+    '  --eye-offset N     stereo with -128 to 128 camera units per eye (default 16)' \
+    '  Negative offsets swap the eyes for cross-eye viewing.' \
+    '  In stereo, --screen covers both eyes together.' \
     '  The game renders at the tallest cockpit-art size that fits (up to' \
     '  1152x870) and is scaled up; wider than 4:3 the 3D view widens to the' \
     '  aspect with the cockpit centred (1920x1080 -> 1544x870). With auto,' \

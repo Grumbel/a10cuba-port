@@ -12,6 +12,7 @@
 #include "ui_layout.h"
 #include "ui_screens.h"
 #include "screen_tiers.h"
+#include "stereo.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -233,6 +234,10 @@ static int usage(const char *program, int status)
             "                     With auto, resizing the window takes effect\n"
             "                     when the next mission starts.\n"
             "  --scale N          window size 640x480 * N (default 2)\n"
+            "  --stereo           side-by-side views (default 1280x480, scale 1)\n"
+            "                     --screen sets the whole window, both eyes together\n"
+            "  --eye-offset N     enable stereo with -128 to 128 camera units per eye\n"
+            "                     (default 16, negative for cross-eye, 0 to compare)\n"
             "\n"
             "Game:\n"
             "  --game-dir DIR     directory with A10Cuba.exe and A10Sim.dll\n"
@@ -269,7 +274,9 @@ int main(int argc, char **argv)
     unsigned screen_w = 0, screen_h = 0;
     char screen_arg[24];
     int win_w, win_h;
-    int mission = 0, use_qemu = 1, max_frames = 0, scale = 2, frames = 0, status = 1;
+    int mission = 0, use_qemu = 1, max_frames = 0, scale = 0, frames = 0, status = 1;
+    int stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
+    char offset_arg[12];
     int fullscreen = 0;
     unsigned want_w, want_h;
     SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE;
@@ -292,7 +299,20 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--no-qemu")) use_qemu = 0;
         else if (!strcmp(argv[i], "--max-frames") && i + 1 < argc) max_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--snapshot") && i + 1 < argc) snapshot = argv[++i];
-        else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--scale") && i + 1 < argc) {
+            scale = atoi(argv[++i]);
+            if (scale < 1) scale = 1;
+        }
+        else if (!strcmp(argv[i], "--stereo")) {
+            stereo_enabled = 1;
+        }
+        else if (!strcmp(argv[i], "--eye-offset") && i + 1 < argc) {
+            stereo_enabled = 1;
+            if (!a10_parse_eye_offset(argv[++i], &eye_offset)) {
+                fprintf(stderr, "sdl_host: --eye-offset must be an integer from -128 to 128\n");
+                return 2;
+            }
+        }
         else if (!strcmp(argv[i], "--mission") && i + 1 < argc) mission = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ui-snapshot") && i + 1 < argc) ui_snapshot_path = argv[++i];
         else if (!strcmp(argv[i], "--ui-demo") && i + 1 < argc) ui_demo = atoi(argv[++i]);
@@ -302,9 +322,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) return usage(argv[0], 0);
         else return usage(argv[0], 2);
     }
-    if (scale < 1) scale = 1;
+    const unsigned eyes = stereo_enabled ? 2 : 1;
+    if (!scale) scale = eyes == 2 ? 1 : 2;
     if (mission < 0) return usage(argv[0], 2);
-    want_w = 640u * (unsigned)scale;
+    want_w = eyes * 640u * (unsigned)scale;
     want_h = 480u * (unsigned)scale;
     if (strcmp(screen, "auto") &&
         (!a10_screen_parse(screen, &want_w, &want_h) || want_w < 640 || want_h < 480)) {
@@ -334,7 +355,7 @@ int main(int argc, char **argv)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }
     /* The game renders at the size that fits; the window scales it up. */
-    a10_screen_for_window(want_w, want_h, &screen_w, &screen_h);
+    a10_screen_for_window(want_w / eyes, want_h, &screen_w, &screen_h);
     snprintf(screen_arg, sizeof screen_arg, "%ux%u", screen_w, screen_h);
     if (ui_demo && ui_dir) {
         /* Test aid: run one native screen without the game (--ui-demo
@@ -413,6 +434,10 @@ int main(int argc, char **argv)
             argv_out[n++] = "--audio-fd"; argv_out[n++] = fd_audio;
             if (mission > 0) { argv_out[n++] = "--mission"; argv_out[n++] = mission_arg; }
             argv_out[n++] = "--screen"; argv_out[n++] = screen_arg;
+            if (eyes == 2) {
+                snprintf(offset_arg, sizeof offset_arg, "%d", eye_offset);
+                argv_out[n++] = "--eye-offset"; argv_out[n++] = offset_arg;
+            }
             argv_out[n] = NULL;
             execvp(argv_out[0], (char *const *)argv_out);
         }
@@ -450,7 +475,7 @@ int main(int argc, char **argv)
                 !strcmp(screen, "auto")) {
                 /* The game cannot change its screen in flight; the runner
                  * uses the new size when it restarts for the next mission. */
-                send_input(input_pipe[1], INPUT_SCREEN, (uint32_t)event.window.data1,
+                send_input(input_pipe[1], INPUT_SCREEN, (uint32_t)event.window.data1 / eyes,
                            (uint32_t)event.window.data2);
             } else if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
                 pad_open(&pad, event.gdevice.which);
@@ -473,6 +498,7 @@ int main(int argc, char **argv)
             } else if (event.type == SDL_EVENT_MOUSE_MOTION && renderer) {
                 float x = event.motion.x, y = event.motion.y;
                 SDL_RenderCoordinatesFromWindow(renderer, x, y, &x, &y);
+                if (eyes == 2 && x >= width / 2) x -= width / 2;
                 send_input(input_pipe[1], INPUT_MOVE, (uint32_t)(x < 0 ? 0 : x),
                            (uint32_t)(y < 0 ? 0 : y));
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||

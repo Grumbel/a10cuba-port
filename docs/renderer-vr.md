@@ -259,8 +259,9 @@ The renderer is a flat-shaded polygon renderer in the Mac style of the time.
 The drawing itself is simple. What makes it hard to change is how closely it
 is tied to the simulation objects and to the 2D cockpit.
 
-* **Frame draw.** `FUN_10031270` has no direct callers; it is reached
-  through a vtable. It draws the 3D cockpit shell (`this+0xb2`, through
+* **Frame draw.** `FUN_10049110` dispatches through renderer vtable slot
+  `+8`. This can reach `FUN_10031270` directly or through the wrapper
+  calling it at `0x1002d415`. It draws the 3D cockpit shell (`this+0xb2`, through
   `FUN_1001f900`), then the sky and ground, then the object list
   (`FUN_100306e0`, `FUN_100309e0`, `FUN_10030d20`, `FUN_10030f60`). It saves
   and restores the camera globals at `DAT_100b1920`..`DAT_100b193c` around
@@ -291,20 +292,74 @@ is tied to the simulation objects and to the 2D cockpit.
   several views exists, but every target gets the same projection.
 * No textured spans have been seen so far. That has not been confirmed.
 
+## Side-by-side prototype
+
+Run `nix run .#a10cuba -- --mission 1 --stereo` for parallel viewing.
+Use `--eye-offset -16` for cross-eye viewing or `--eye-offset 0` to
+compare two passes from the same position. The sign selects the display
+order. The renderer always draws the left eye first. The default magnitude
+of 16 camera units exaggerates depth so the shift of the hangar is visible.
+The camera's physical scale still needs calibration.
+
+The SDL host fits a game screen into half the window width and the full
+height. For example, `--screen 3840x1080` gives two 1544×870 images.
+Mouse coordinates in either half map to the same cockpit. The runner's
+own `--screen` argument is the size of one eye. Its frame pipe and PPM
+dump contain the combined image. Native SDL menus stay monoscopic.
+
+### One simulation update, two world views
+
+The runner checks the instruction bytes before patching the loaded DLL.
+The files on disk stay unchanged.
+
+* In `FUN_10013510`, the call to `FUN_100329d0` at `0x10013546` advances
+  the simulation. The virtual call at `0x10013558` reaches
+  `FUN_1004a4c0` via `0x10032ce0`. The latter loops over active cameras,
+  then calls `FUN_1001d430` once for palette handling and span filling.
+  The runner intercepts the call to `FUN_10039b90` at `0x1004a503`
+  inside that loop. Only single-window views on the first pixmap qualify.
+  During panel setup and full redraws the host receives a duplicated view.
+* `FUN_1004b630` caches a 32-byte transform at camera `+0x52`. The hook
+  at `0x10039d54` runs after any look-around rotation. As seen in
+  `FUN_100453c0`, the first Q14 matrix row at `0x100b1922` gives the
+  right vector. Translate the position at `0x100b1934` and the cached
+  position at camera `+0x66` together before `FUN_10031e70` derives a
+  second transform at renderer `+0x2ac`. Restore the centre between
+  draws and rebuild the derived transform at the end.
+* `FUN_1006f910` adds scenery during rendering. Invoking it on both
+  passes produced extra triangles near the horizon in the second eye
+  even at zero offset. The hook at `0x1004913e` runs it once from the
+  centre. The instrument callback at `0x1007cecc` also runs once, so
+  moving gauge needles match. Each pass still submits the panel mask.
+* The first pass calls `FUN_1001c510` and saves the offscreen pixels.
+  The second uses the same working surface so the prior span list
+  describes the pixels present. The original final fill writes the
+  right eye. DirectDraw applies the same `BltFast` rectangle to the
+  saved eye, preserving the untouched bottom and right borders, and
+  packs both halves with a shared palette. The width limit of 2040
+  applies independently to each eye.
+
+### Checks and remaining work
+
+With local game files, the built runner and SDL host, and `qemu-i386`,
+`python3 -m unittest discover -s tests -p test_stereo.py -v` checks
+a zero-offset frame and the direction of the hangar edge displacement
+in both viewing orders. A longer comparison of the indexed frame pipe
+matched every pixel at zero offset across 250, 300 and 150 frames in
+missions 1, 2 and 5 at 640×480 per eye and 100 frames in mission 2 at
+1544×870 per eye.
+
+The 2D cockpit and HUD remain flat. The 3D shell also has zero disparity
+because `FUN_10031270` temporarily clears the camera position. Other view
+modes, effects and prolonged gameplay need more testing. The desktop
+experiment keeps parallel axes and a shared symmetric projection. Headset
+integration will need calibrated eye offsets, per-eye frusta and tracking.
+
 ## Options for stereo
 
-1. **Render twice in software** (roadmap step 4 below). This is the cheapest
-   way to get a picture into a headset. Speed is not the issue: 8-bit span
-   fills at about 1024×768 per eye are cheap on current CPUs. The work and
-   the limits:
-   * The draw has to be separated from the simulation step.
-   * Every camera global (`DAT_100b1908`, `DAT_100b18b0`, `DAT_100b1920`..)
-     has to be swapped for each eye.
-   * The span table keeps the width under 2048, and the 16-bit storage
-     limits how wide the FOV can go.
-   * Frames come only at the game's own frame rate, so head-tracking latency
-     will be noticeable.
-   * The result is a low-resolution 8-bit image on a quad.
+1. **Render twice in software** (prototype above). The span table and
+   16-bit coordinates constrain resolution and FOV. Both eyes arrive at
+   the game's frame rate, which limits head-tracking responsiveness.
 2. **Capture the geometry and draw it in OpenGL**, the way Glide wrappers
    did. Hook the code where vertices are still in camera space, before the
    divide by z in `FUN_1003e820`. `FUN_1001c8c0` is too late: its points are
@@ -322,10 +377,8 @@ is tied to the simulation objects and to the 2D cockpit.
    have to be redone. It is in effect a new renderer plus a bridge into the
    simulation, so it is not worth starting before option 2 has been tried.
 
-Proposed order: build the software stereo prototype first, since separating
-the draw from the simulation step is needed for option 2 as well. Then find
-the camera-space vertex path and check that all object draws go through it.
-If they do, move to option 2. Every option needs the 2D panel art on quads.
+Before moving to option 2, trace the camera-space vertex path and
+check which object draws share it.
 
 ## Roadmap to VR
 
@@ -337,12 +390,8 @@ If they do, move to option 2. Every option needs the 2D panel art on quads.
 3. **Viewport independent of the 2D cockpit**: use the "no cockpit" or
    padlock view modes, where the 3D view covers the whole screen, and render
    into a surface of any size once the clamp is bypassed.
-4. **Two passes**: call the DLL's per-frame world draw twice with the eye
-   position offset by ±IPD/2 along the view's right vector. The camera matrix
-   is the Q14 3×3 plus position handled in `FUN_1000a440`/`FUN_10044830`.
-   Each pass targets its own surface (a second screen context). That
-   function still has to be isolated from the per-frame simulation update,
-   so that the simulation is not stepped twice.
+4. **Two passes** work for the main world view. Calibrate the camera
+   units against physical distance and check rounding at small offsets.
 5. **Head tracking**: feed the HMD orientation into the view angles that
    `FUN_1000a440` already uses for look-around (`this+0x198`..`0x19e`).
 6. **Cockpit**: render the 3D shell (`a10cpito4`/`14`) in both passes and

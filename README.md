@@ -143,6 +143,24 @@ it keeps that height and widens the 3D view to the screen's aspect, with the
 cockpit centred (1920×1080 renders at 1544×870). In a window, resizing takes
 effect when the next mission starts. See [docs/renderer-vr.md](docs/renderer-vr.md).
 
+### Experimental side-by-side stereo
+
+```sh
+nix run .#a10cuba -- --mission 1 --stereo           # parallel viewing
+nix run .#a10cuba -- --mission 1 --eye-offset -16   # cross-eye viewing
+nix run .#a10cuba -- --mission 1 --eye-offset 0     # compare both draws
+```
+
+`--eye-offset` enables stereo and accepts integers from −128 to 128. The
+magnitude moves each eye away from the centre in game camera units.
+`--stereo` defaults to 16 for visible depth. Negative values swap the
+images. Look at the hangar through the HUD in training mission 1.
+
+The default window is 1280×480 with two 640×480 views. `--screen` sets
+the whole window size. The world has parallax, while the panel, HUD
+and canopy stay at screen depth. Head tracking and physical eye spacing
+are still open.
+
 ## Run the original game in Wine
 
 On x86-64 Linux, run from this repository directory:
