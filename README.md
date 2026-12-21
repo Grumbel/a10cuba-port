@@ -13,7 +13,7 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 - Inspecting PE resources and imports (`tools/pe_resources.py`, `tools/pe32_imports.py`).
 - Mapping the EXE and simulation DLL with the freestanding i386 loader (inspection only).
 - Displaying extracted indexed bitmaps with the SDL3 probe (`a10-bitmap-viewer`).
-- Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`: scene tree, unit placement, per-unit property/loadout tokens and path waypoint scripts. The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
+- Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`, and dumping a whole database to text with `tools/a10export.py` (symbols, colours, every node, placements, tokens and mesh LODs). The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
 - Inspecting 3D meshes in those databases with `nix run .#a10-model-viewer` (OpenGL ES 2 or OpenGL 3.3; open a `.db` and a mesh name directly) and extracting OBJ/MTL with `nix run .#a10mesh`.
 - Unit tests for the Python tools and launcher (`python3 -m unittest discover -s tests -v`). They use synthetic data, not game files.
 
@@ -22,8 +22,8 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 - The launcher and surrounding UI are unfinished and have had little testing beyond basic runs.
 - Wine support is x86-64 Linux only and needs a graphical display.
 - Native execution without Wine is not there: most Windows imports are unresolved, so the native loader only inspects the binaries and `--link` is expected to fail. The SDL3 probe is not the game.
-- The mission format is only partly understood (position units and axes, mission-to-`missN` mapping, some tokens; `.dmo`/`.rec` unanalysed). Mesh LOD geometry, footer colours, the A-10 damage meshes and the landing gear are decoded; see [docs/mission-format.md](docs/mission-format.md).
-- There is no mission editor and no `.db` writer yet.
+- The mission format is only partly understood (position units and axes, mission-to-`missN` mapping, some tokens; `.dmo`/`.rec` unanalysed). Every byte of the six shipped databases is claimed by the reader. Mesh LOD geometry, footer colours, the A-10 damage meshes and the landing gear are decoded; see [docs/mission-format.md](docs/mission-format.md).
+- `tools/a10export.py` writes a text dump. There is no `.db` writer yet, so that text is not loaded back into the game.
 
 ## Reference material
 

@@ -2,7 +2,9 @@
 
 Reverse-engineered from `A10Sim.dll` (loader `FUN_1001d850`, relocation walk
 `FUN_1001e390`/`FUN_1001e640`) and the shipped files. Reader: `tools/a10db.py`
-(`python3 -I tools/a10db.py FILE.db --depth 6 --props --paths`).
+(`python3 -I tools/a10db.py FILE.db --depth 6 --props --paths`). Full text
+dump of every structure the reader claims: `tools/a10export.py`
+(`python3 -I tools/a10export.py FILE.db -o FILE.a10t`).
 Status key: **verified** = matches data, **partial** = understood in outline.
 
 Mission scenarios are not separate files: `CubaModels.db` (campaign),
@@ -31,12 +33,23 @@ property keywords, weapon names and place names all share this table.
 
 ## Nodes (verified)
 
-Header, 0x20 bytes: `u8 type` (1 group, 2 leaf), `u8 flags`, `u16 name`
-symbol, `u16 child count`, `u16 aux` (class symbol for terrain leaves),
-`u32 +8` descendant/size count, `u32 +0xc` child-array offset (groups),
-`u32 +0x10` **property-block pointer (0 if none)**, `+0x14..+0x1c` extra
-words, last word a bounding value. Nodes are shared: one node may be
-referenced by many parents (e.g. `Ga10g1`), so treat the tree as a DAG.
+Common header, 0x20 bytes: `u8 type` (1 group, 2 leaf), `u8 flags`, `u16 name`
+symbol, `u16 count`, `u16 aux`, then six `u32`s at `+8`, `+0xc`, `+0x10`,
+`+0x14`, `+0x18` and `+0x1c`. A leaf stores one more word at `+0x20`, the
+script-stream pointer, so a leaf record is 0x24 bytes. In the shipped files
+every group child array starts at the byte after the 0x20-byte record.
+
+`count` is the child-array length on a group. On a leaf the same field takes
+other values (0, 1, 96 and 256 on the shipped files); the text dump keeps
+the raw number. `aux` is a small integer. Terrain leaves store `1`, and symbol 1 in
+`CubaTerrain.db` is `CTerrain`. Group `+0x1c` is a bounding value, often a
+multiple of the 211200 terrain step. Group `+8` is a small descendant count;
+on a leaf the same word is a larger raw value. Leaf `+0xc` matches the far
+distance of the coarsest LOD. Leaf `+0x10` is a bound the loader overwrites
+with `1000000000` for `alwaysActive` leaves.
+
+Nodes are shared: one node may be referenced by many parents (e.g. `Ga10g1`),
+so treat the tree as a DAG.
 
 Group children: array of 0x24-byte entries
 `i32 rot[5]; i32 x, y, z; u32 child_ptr`.
@@ -56,8 +69,10 @@ instance's behaviour in its property block.
 A token stream of u32 words. Word = `symbol | argcount << 16`; the next
 `argcount` words are raw i32 arguments. The block has no stored length; it
 ends where the next structure in the file begins (the parser derives that).
-Tokens with 0 args are flags or name references (e.g. `path` followed by the
-path-leaf symbol `cuba0o57`).
+A token name is a symbol made of letters, digits, `_` and `~`. `{`, `}` and
+`|` are tokens as well. Tokens with 0 args are flags or name references
+(e.g. `path` followed by the path-leaf symbol `cuba0o57`). In `CEgg` spawn
+scripts, `{` ... `}` wraps the things to create and `|` separates alternatives.
 
 Observed tokens (name, args): `pilot` / `chit` (AI brain: `pilot chit a10 a10`
 = brain, model), `alwaysActive`, `active`, `discovered`, `detectable`,
@@ -104,6 +119,7 @@ flag bit 0 stays visible from both sides while culling is on.
 |---|---|---|
 | 0 | u8 | observed `3` |
 | 1 | u8 | flags; bit 0 is set once the loader has relocated pointers |
+| 2 | u16 | unknown; nonzero on shipped meshes |
 | 4 | i32 | minimum display distance |
 | 8 | i32 | maximum display distance |
 | 0xc | i16 | vertex count |
@@ -296,11 +312,38 @@ The A-10's main colour index 189 is `(46, 57, 27)`, an olive green, group
 
 ## Path leaves (`cubaNoM`, type 2) (partial)
 
-Path leaves use the geometry container above. `+0x20` is the waypoint script,
+Path leaves use the geometry container above. `+0x20` points at the waypoint script,
 the same token stream, keyed by vertex label: `V1 takeOff alt(800) vel(280)
 V3 targets(1) V4 targets(11) V6 targets(0) V9 vel(200) V12 land` (taken from
 the A-10 wingman path). Labels `V<n>` are 1-based indices into the LOD 0
 vertex list. Altitude comes from `alt(n)` tokens, not from the vertex `y`.
+
+## Text export (verified against the shipped databases)
+
+`tools/a10export.py` writes every structure in the database: models,
+terrain, ordnance, scenarios, colours and meshes.
+`nix run .#a10export -- FILE.db -o FILE.a10t` does the same. On each of the
+six shipped `Missions/*.db` files the dump covers every byte: zero `gap`
+records, zero undecoded token tails, zero unreadable LODs.
+
+The text is a versioned line format (`a10db-text 1`):
+
+- `symbol OFFSET NAME` and `color INDEX R G B FLAG GROUP`.
+- `node OFFSET group|leaf NAME`, then `flags`, `count`, `aux` and `word`
+  lines for the other header fields.
+- `ptr child` / `ptr prop` or `ptr lod` / `ptr script` give the raw offsets.
+- `prop` and `script` list tokens. `{`, `}` and `|` are quoted. Arguments
+  stay signed integers. A `raw` line is an undecoded tail.
+- `child` / `ref` / `rot` / `pos` / `heading`. `rot` is the stored 2.30
+  fixed-point row. `heading` is degrees derived from its first two words.
+- `lod` / `v` / `n` / `f` keep the integer mesh: stored int16 vertices and
+  normals, then `f FLAGS COLOR CLASS LEFT RIGHT NEXT` and the index list.
+  `u16 0x02` is the unknown LOD field.
+- `gap OFFSET LENGTH` plus hex bytes, for anything the reader does not claim.
+
+Names outside `[A-Za-z_][A-Za-z0-9_~]*` are quoted. Nodes are listed once,
+in file order; a shared model is one `node` and many `ref` lines. A writer
+that loads this text back into a `.db` is still to be built.
 
 ## Mission editor implications
 
@@ -334,8 +377,11 @@ vertex list. Altitude comes from `alt(n)` tokens, not from the vertex `y`.
   at draw time. Face class nibbles 5 and 7 are located but not named.
 - Token semantics still unconfirmed in-game: `side`, `targets`, `vrandom`,
   `token`/`tok1`/`tok2`, `discovered`, `skipTo`, `time` vs `wait`.
-- Some depth-3 walks of the `WORLD` children (`qs12`, `qs13`, others) hit
-  bad pointers in an earlier ad-hoc walker; re-check with `a10db.py`.
-- `.dmo` demo and `.rec` recording formats (not analysed).
-- Editor: no serialiser/repacker exists yet; round-trip (parse, write,
-  byte-identical) must be proven before any editing.
+- Leaf `count` and the LOD `u16` at offset 2 are preserved in the text dump
+  and still have no name.
+- `.dmo` demo and `.rec` recording formats (not analysed). `LoadOuts/*.lod`
+  is a separate 11-byte weapon header, a fuel dword and an MFC briefing
+  string; see [ui-reconstruction.md](ui-reconstruction.md).
+- Editor: `a10export.py` writes the text form. No serialiser/repacker exists
+  yet; round-trip (parse, write, byte-identical) must be proven before any
+  editing.

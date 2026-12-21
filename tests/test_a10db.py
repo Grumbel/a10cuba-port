@@ -100,5 +100,45 @@ class A10LeafScriptTest(unittest.TestCase):
                          [('craft', []), ('sta', [1, 2, 3])])
 
 
+def build_brace_db():
+    """Leaf script that uses the punctuation tokens and a '~' name."""
+    names = ('', 'root', 'egg', '{', 'a10lw~', '|', '}')
+    parts = [n.encode('latin1') + b'\0' for n in names]
+    syms = b''.join(parts)
+    off = {}
+    pos = 0
+    for name, part in zip(names, parts):
+        off[name] = pos
+        pos += len(part)
+    root = 0x14
+    root_arr = root + 0x20
+    leaf = root_arr + 0x24
+    script = leaf + 0x24
+    words = [off['{'], off['a10lw~'], off['|'], off['}']]
+    end = script + 4 * len(words)
+    symoff = end
+    buf = bytearray(symoff + len(syms))
+    struct.pack_into('<IIHIHI', buf, 0, a10db.MAGIC, root, len(syms), symoff, 0, 0)
+    struct.pack_into('<BBHHHII', buf, root, 1, 0, off['root'], 1, 0, 1, root_arr)
+    struct.pack_into('<9i', buf, root_arr, ONE, 0, ONE, 0, ONE, 0, 0, 0, leaf)
+    struct.pack_into('<BBHHH', buf, leaf, 2, 0, off['egg'], 0, 0)
+    struct.pack_into('<I', buf, leaf + 0x20, script)
+    struct.pack_into('<%dI' % len(words), buf, script, *words)
+    buf[symoff:] = syms
+    return bytes(buf)
+
+
+class A10SymbolTest(unittest.TestCase):
+    def test_empty_symbol_is_kept_and_braces_decode(self):
+        db = a10db.Database(build_brace_db())
+        entries, tail = db.symbol_entries()
+        self.assertEqual(entries[0], (0, ''))
+        self.assertEqual(tail, b'')
+        self.assertNotIn(0, db.symbols())
+        _, leaf = db.root.children[0]
+        self.assertEqual(db.path_script(leaf),
+                         [('{', []), ('a10lw~', []), ('|', []), ('}', [])])
+
+
 if __name__ == '__main__':
     unittest.main()

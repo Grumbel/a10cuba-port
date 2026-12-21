@@ -57,13 +57,21 @@ class Database:
         return self.data[start:end].decode('latin1')
 
     def symbols(self):
+        """Symbol id -> text, skipping empty entries."""
+        return {off: text for off, text in self.symbol_entries()[0] if text}
+
+    def symbol_entries(self):
+        """Every NUL-terminated symbol, including empty ones, plus any
+        unterminated tail inside the table. Offsets are byte offsets."""
         raw = self.data[self.symoff:self.symoff + self.symsz]
-        out, pos = {}, 0
-        for part in raw.split(b'\0'):
-            if part:
-                out[pos] = part.decode('latin1')
-            pos += len(part) + 1
-        return out
+        entries, pos = [], 0
+        while pos < len(raw):
+            end = raw.find(b'\0', pos)
+            if end < 0:
+                return entries, raw[pos:]
+            entries.append((pos, raw[pos:end].decode('latin1')))
+            pos = end + 1
+        return entries, b''
 
     def _node(self, off):
         if off in self.nodes:
@@ -103,21 +111,31 @@ class Database:
         return self._bounds
 
     def decode_tokens(self, start, end):
-        """Decode a token stream: word = symbol | argcount << 16, then args."""
+        """Decode a token stream: word = symbol | argcount << 16, then args.
+
+        The unconsumed tail is discarded. ``decode_span`` keeps it.
+        """
+        tokens, _rest = self.decode_span(start, end)
+        return tokens
+
+    def decode_span(self, start, end):
+        """Tokens in ``[start, end)``, and the raw words that did not decode.
+
+        A token name is any symbol whose characters are letters, digits,
+        ``_``, ``~``, or one of the punctuation tokens ``{``, ``}`` and ``|``.
+        """
         words = [self.u32(o) for o in range(start, end, 4)]
         out, i = [], 0
         while i < len(words):
             w = words[i]
             name = self.symbol(w & 0xFFFF)
             nargs = w >> 16
-            if not name or not name.replace('_', '').isalnum() or \
-                    i + nargs >= len(words) + 0:
+            if not _token_name_ok(name) or i + nargs >= len(words):
                 break
-            args = [x - (1 << 32) if x >= 1 << 31 else x
-                    for x in words[i + 1:i + 1 + nargs]]
+            args = [_signed(x) for x in words[i + 1:i + 1 + nargs]]
             out.append((name, args))
             i += 1 + nargs
-        return out
+        return out, [_signed(x) for x in words[i:]]
 
     def properties(self, node):
         """Property tokens of a group node (empty list if none)."""
@@ -145,6 +163,19 @@ class Database:
         if index >= len(bounds):
             return []
         return self.decode_tokens(start, bounds[index])
+
+
+def _signed(word):
+    return word - (1 << 32) if word >= 1 << 31 else word
+
+
+def _token_name_ok(name):
+    if not name:
+        return False
+    for ch in name:
+        if not (ch.isalnum() or ch in '_~{}|'):
+            return False
+    return True
 
 
 class Transform:

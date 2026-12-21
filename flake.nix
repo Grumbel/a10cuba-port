@@ -114,6 +114,21 @@
         program = "${self.packages.x86_64-linux.a10mesh}/bin/a10mesh";
         meta.description = "Extract meshes from A-10 Cuba! mission databases";
       };
+      packages.x86_64-linux.a10export = let
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      in pkgs.writeShellApplication {
+        name = "a10export";
+        runtimeInputs = [ pkgs.python3 ];
+        text = ''
+          exec python3 -I ${pkgs.lib.escapeShellArg "${./tools}/a10export.py"} "$@"
+        '';
+        meta.description = "Export an A-10 Cuba! database as text";
+      };
+      apps.x86_64-linux.a10export = {
+        type = "app";
+        program = "${self.packages.x86_64-linux.a10export}/bin/a10export";
+        meta.description = "Export an A-10 Cuba! database as text";
+      };
       packages.x86_64-linux.a10-model-viewer = let
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
       in pkgs.stdenv.mkDerivation {
