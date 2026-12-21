@@ -82,9 +82,10 @@ the far distance of the coarsest level present (the loader clamps it to
 block: model leaves store hardpoints (`sta(x, y, z)`), `class` and `gun`;
 path leaves store the waypoint script. The stream ends at the next structure.
 
-Extractor: `tools/a10mesh.py`. It writes Wavefront OBJ/MTL in file position
-units. `a10-model-viewer` draws an OBJ (orbit with the left button, wheel to
-zoom, `C` toggles back-face culling, `R` resets the camera).
+Extractor: `nix run .#a10mesh` (`tools/a10mesh.py`). It writes Wavefront
+OBJ/MTL in file position units. `nix run .#a10-model-viewer` draws an OBJ
+(orbit with the left button, wheel to zoom, `C` toggles back-face culling,
+`R` resets the camera).
 
 ### LOD record (0x1c bytes, then payloads)
 

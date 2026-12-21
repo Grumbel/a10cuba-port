@@ -99,6 +99,52 @@
         program = "${runner}/bin/a10cuba-native";
         meta.description = "Inspect original A-10 Cuba PE32 modules with the native i386 bootstrap";
       };
+      packages.x86_64-linux.a10mesh = let
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      in pkgs.writeShellApplication {
+        name = "a10mesh";
+        runtimeInputs = [ pkgs.python3 ];
+        text = ''
+          exec python3 -I ${pkgs.lib.escapeShellArg "${./tools}/a10mesh.py"} "$@"
+        '';
+        meta.description = "Extract meshes from A-10 Cuba! mission databases";
+      };
+      apps.x86_64-linux.a10mesh = {
+        type = "app";
+        program = "${self.packages.x86_64-linux.a10mesh}/bin/a10mesh";
+        meta.description = "Extract meshes from A-10 Cuba! mission databases";
+      };
+      packages.x86_64-linux.a10-model-viewer = let
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      in pkgs.stdenv.mkDerivation {
+        pname = "a10-model-viewer";
+        version = "0.1.0";
+        src = self;
+        nativeBuildInputs = with pkgs; [ cmake pkg-config python3 ];
+        buildInputs = [ pkgs.sdl3 ];
+        cmakeFlags = [ "-DBUILD_TESTING=OFF" ];
+        buildFlags = [ "a10-model-viewer" ];
+        doCheck = true;
+        checkPhase = ''
+          runHook preCheck
+          python3 ${./tests/test_model_viewer.py} ./a10-model-viewer
+          runHook postCheck
+        '';
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 a10-model-viewer "$out/bin/a10-model-viewer"
+          runHook postInstall
+        '';
+        meta = {
+          description = "Software rasterizer for extracted A-10 Cuba! meshes";
+          mainProgram = "a10-model-viewer";
+        };
+      };
+      apps.x86_64-linux.a10-model-viewer = {
+        type = "app";
+        program = "${self.packages.x86_64-linux.a10-model-viewer}/bin/a10-model-viewer";
+        meta.description = "Software rasterizer for extracted A-10 Cuba! meshes";
+      };
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
