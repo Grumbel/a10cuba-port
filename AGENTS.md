@@ -38,14 +38,3 @@ Add C tests under `tests/` and register them through CMake/CTest; Python tests u
 ## Commits & Pull Requests
 
 Use short, imperative commit subjects (for example, `Keep Wine state under XDG state`). Pull requests should explain behavior, list verification and dependencies, link issues when available, and include screenshots for visible changes. Never include the ISO, extracted game files, Wine prefixes, or save data.
-
-## Handoff and Bundles
-
-Deliver changes **only as one Git bundle**; do not attach individual source files,
-patch files, or separate bundles. Each new bundle must contain complete history
-from the project's existing base, including all earlier work, and supersedes
-the previous bundle. Keep one current bundle for the handoff, verify it with
-`git bundle verify`, and report the commit it contains. Do not create parallel
-or orphan histories, force-push, or commit proprietary game content. References
-to relevant source paths are fine in the summary, but the Git bundle is the
-only file to deliver.
