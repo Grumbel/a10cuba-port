@@ -266,6 +266,7 @@ static int load_obj(Mesh *mesh, const char *path)
                 tri->i2 = idx[k + 1] - 1;
                 tri->normal = normal;
                 tri->lit = lit;
+                tri->two_sided = false;
                 tri->color = color;
             }
         }
@@ -361,7 +362,7 @@ static void raster(const Mesh *mesh, const Camera *cam, unsigned char *pix,
             continue;
         }
         Vec3 n = vcross(vsub(c1, c0), vsub(c2, c0));
-        if (cull && n.z <= 0) {
+        if (cull && !tri->two_sided && n.z <= 0) {
             continue;
         }
         float s0x = (float)width * 0.5f + focal * c0.x / c0.z;
@@ -539,6 +540,7 @@ static void usage(const char *argv0)
             "Draws with OpenGL ES 2, or OpenGL 3.3 when ES is unavailable.\n"
             "--software keeps the CPU rasterizer.\n"
             "Drag with the left button to orbit, scroll to zoom, C toggles culling, R resets.\n"
+            "Faces flagged double-sided stay visible from both sides.\n"
             "The window can be resized.\n"
             "In a database, left/right changes mesh, up/down changes LOD, / or Tab finds a name.\n"
             "With no NAME, the viewer opens a10 when that mesh is present.\n",

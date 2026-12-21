@@ -386,7 +386,7 @@ int db_find(const DbFile *db, const char *name)
 }
 
 static int add_tri(Mesh *mesh, int *tcap, int i0, int i1, int i2, Vec3 normal,
-                   bool lit, Rgb color)
+                   bool lit, bool two_sided, Rgb color)
 {
     void *fresh = grow(mesh->tris, mesh->ntris, tcap, sizeof(Tri));
     if (!fresh) {
@@ -400,7 +400,299 @@ static int add_tri(Mesh *mesh, int *tcap, int i0, int i1, int i2, Vec3 normal,
     tri->i2 = i2;
     tri->normal = normal;
     tri->lit = lit;
+    tri->two_sided = two_sided;
     tri->color = color;
+    return 0;
+}
+
+/* The game fills each face by walking its edges into per-scanline buckets
+   (FUN_1001c9b0) and painting between paired crossings. A fan from the first
+   vertex crosses the notches, and an ear clip fills the hole when the outline
+   runs out along a girder and back along the same edge. */
+static void project(Vec3 p, int axis, float *u, float *v)
+{
+    if (axis == 0) {
+        *u = p.y;
+        *v = p.z;
+    } else if (axis == 1) {
+        *u = p.z;
+        *v = p.x;
+    } else {
+        *u = p.x;
+        *v = p.y;
+    }
+}
+
+static int fan_tris(Mesh *mesh, int *tcap, const int *poly, int n, Vec3 normal,
+                    bool lit, bool two_sided, Rgb color)
+{
+    for (int k = 1; k + 1 < n; ++k) {
+        if (add_tri(mesh, tcap, poly[0], poly[k], poly[k + 1], normal, lit,
+                    two_sided, color) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int cmp_float(const void *a, const void *b)
+{
+    float da = *(const float *)a;
+    float db = *(const float *)b;
+    if (da < db) {
+        return -1;
+    }
+    if (da > db) {
+        return 1;
+    }
+    return 0;
+}
+
+typedef struct {
+    float xm, x0, x1, t0, t1;
+    int ia, ib;
+} SlabEdge;
+
+static int cmp_slab(const void *a, const void *b)
+{
+    const SlabEdge *ea = a;
+    const SlabEdge *eb = b;
+    if (ea->xm < eb->xm) {
+        return -1;
+    }
+    if (ea->xm > eb->xm) {
+        return 1;
+    }
+    float da = ea->x1 - ea->x0;
+    float db = eb->x1 - eb->x0;
+    if (da < db) {
+        return -1;
+    }
+    if (da > db) {
+        return 1;
+    }
+    return 0;
+}
+
+static int add_vert(Mesh *mesh, int *vcap, Vec3 p, int *out)
+{
+    void *fresh = grow(mesh->verts, mesh->nverts, vcap, sizeof(Vec3));
+    if (!fresh) {
+        fprintf(stderr, "out of memory\n");
+        return -1;
+    }
+    mesh->verts = fresh;
+    *out = mesh->nverts;
+    mesh->verts[mesh->nverts++] = p;
+    return 0;
+}
+
+static int corner_index(Mesh *mesh, int *vcap, int ia, int ib, float t, int *out)
+{
+    if (t <= 1e-5f) {
+        *out = ia;
+        return 0;
+    }
+    if (t >= 1.0f - 1e-5f) {
+        *out = ib;
+        return 0;
+    }
+    Vec3 a = mesh->verts[ia];
+    Vec3 b = mesh->verts[ib];
+    Vec3 p = {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+    return add_vert(mesh, vcap, p, out);
+}
+
+static int emit_pair(Mesh *mesh, int *vcap, int *tcap, const SlabEdge *left,
+                     const SlabEdge *right, int positive, Vec3 normal, bool lit,
+                     bool two_sided, Rgb color)
+{
+    int lb, rb, lt, rt;
+    if (corner_index(mesh, vcap, left->ia, left->ib, left->t0, &lb) != 0 ||
+        corner_index(mesh, vcap, right->ia, right->ib, right->t0, &rb) != 0 ||
+        corner_index(mesh, vcap, left->ia, left->ib, left->t1, &lt) != 0 ||
+        corner_index(mesh, vcap, right->ia, right->ib, right->t1, &rt) != 0) {
+        return -1;
+    }
+    if (positive) {
+        if (lb != rb && rb != rt &&
+            add_tri(mesh, tcap, lb, rb, rt, normal, lit, two_sided, color) != 0) {
+            return -1;
+        }
+        if (lb != rt && rt != lt &&
+            add_tri(mesh, tcap, lb, rt, lt, normal, lit, two_sided, color) != 0) {
+            return -1;
+        }
+    } else {
+        if (lb != lt && lt != rt &&
+            add_tri(mesh, tcap, lb, lt, rt, normal, lit, two_sided, color) != 0) {
+            return -1;
+        }
+        if (lb != rt && rt != rb &&
+            add_tri(mesh, tcap, lb, rt, rb, normal, lit, two_sided, color) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int triangulate(Mesh *mesh, int *vcap, int *tcap, const int *poly, int n,
+                       Vec3 normal, bool lit, bool two_sided, Rgb color)
+{
+    if (n < 3) {
+        return 0;
+    }
+    if (n == 3) {
+        return add_tri(mesh, tcap, poly[0], poly[1], poly[2], normal, lit,
+                       two_sided, color);
+    }
+    float nx = 0.0f;
+    float ny = 0.0f;
+    float nz = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        Vec3 a = mesh->verts[poly[i]];
+        Vec3 b = mesh->verts[poly[(i + 1) % n]];
+        nx += (a.y - b.y) * (a.z + b.z);
+        ny += (a.z - b.z) * (a.x + b.x);
+        nz += (a.x - b.x) * (a.y + b.y);
+    }
+    float ax = fabsf(nx);
+    float ay = fabsf(ny);
+    float az = fabsf(nz);
+    int axis = 2;
+    if (ax >= ay && ax >= az) {
+        axis = 0;
+    } else if (ay >= az) {
+        axis = 1;
+    }
+    if (ax + ay + az == 0.0f) {
+        return fan_tris(mesh, tcap, poly, n, normal, lit, two_sided, color);
+    }
+    float *u = malloc((size_t)n * sizeof(float) * 2);
+    float *ys = malloc((size_t)n * sizeof(float));
+    SlabEdge *active = malloc((size_t)n * sizeof(SlabEdge));
+    if (!u || !ys || !active) {
+        fprintf(stderr, "out of memory\n");
+        free(u);
+        free(ys);
+        free(active);
+        return -1;
+    }
+    float *v = u + n;
+    float umin = 0.0f;
+    float umax = 0.0f;
+    float vmin = 0.0f;
+    float vmax = 0.0f;
+    float area = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        project(mesh->verts[poly[i]], axis, &u[i], &v[i]);
+        if (i == 0 || u[i] < umin) {
+            umin = u[i];
+        }
+        if (i == 0 || u[i] > umax) {
+            umax = u[i];
+        }
+        if (i == 0 || v[i] < vmin) {
+            vmin = v[i];
+        }
+        if (i == 0 || v[i] > vmax) {
+            vmax = v[i];
+        }
+        ys[i] = v[i];
+    }
+    for (int i = 0; i < n; ++i) {
+        area += u[i] * v[(i + 1) % n] - u[(i + 1) % n] * v[i];
+    }
+    float span_u = umax - umin;
+    float span_v = vmax - vmin;
+    float span2 = span_u * span_u + span_v * span_v;
+    float eps = 1e-8f * (span2 > 1.0f ? sqrtf(span2) : 1.0f);
+    if (fabsf(area) <= eps * eps) {
+        free(u);
+        free(ys);
+        free(active);
+        return fan_tris(mesh, tcap, poly, n, normal, lit, two_sided, color);
+    }
+    int positive = area > 0.0f;
+    int convex = 1;
+    for (int i = 0; i < n; ++i) {
+        int ip = (i + n - 1) % n;
+        int inx = (i + 1) % n;
+        float turn = (u[i] - u[ip]) * (v[inx] - v[i]) - (v[i] - v[ip]) * (u[inx] - u[i]);
+        if (turn * area < -eps * eps) {
+            convex = 0;
+            break;
+        }
+    }
+    if (convex) {
+        free(u);
+        free(ys);
+        free(active);
+        return fan_tris(mesh, tcap, poly, n, normal, lit, two_sided, color);
+    }
+    qsort(ys, (size_t)n, sizeof(float), cmp_float);
+    int nys = 0;
+    for (int i = 0; i < n; ++i) {
+        if (nys == 0 || ys[i] - ys[nys - 1] > eps) {
+            ys[nys++] = ys[i];
+        }
+    }
+    for (int s = 0; s + 1 < nys; ++s) {
+        float y0 = ys[s];
+        float y1 = ys[s + 1];
+        float ym = 0.5f * (y0 + y1);
+        int na = 0;
+        for (int i = 0; i < n; ++i) {
+            int j = (i + 1) % n;
+            float v0 = v[i];
+            float v1 = v[j];
+            float lo = v0 < v1 ? v0 : v1;
+            float hi = v0 < v1 ? v1 : v0;
+            if (!(lo < y1 - eps && hi > y0 + eps) || hi - lo <= eps) {
+                continue;
+            }
+            float denom = v1 - v0;
+            float t0 = (y0 - v0) / denom;
+            float t1 = (y1 - v0) / denom;
+            float tm = (ym - v0) / denom;
+            if (t0 < 0.0f) {
+                t0 = 0.0f;
+            }
+            if (t1 < 0.0f) {
+                t1 = 0.0f;
+            }
+            if (t0 > 1.0f) {
+                t0 = 1.0f;
+            }
+            if (t1 > 1.0f) {
+                t1 = 1.0f;
+            }
+            SlabEdge *edge = &active[na++];
+            edge->t0 = t0;
+            edge->t1 = t1;
+            edge->x0 = u[i] + (u[j] - u[i]) * t0;
+            edge->x1 = u[i] + (u[j] - u[i]) * t1;
+            edge->xm = u[i] + (u[j] - u[i]) * tm;
+            edge->ia = poly[i];
+            edge->ib = poly[j];
+        }
+        qsort(active, (size_t)na, sizeof(SlabEdge), cmp_slab);
+        if (na % 2) {
+            --na;
+        }
+        for (int i = 0; i + 1 < na; i += 2) {
+            if (emit_pair(mesh, vcap, tcap, &active[i], &active[i + 1], positive,
+                          normal, lit, two_sided, color) != 0) {
+                free(u);
+                free(ys);
+                free(active);
+                return -1;
+            }
+        }
+    }
+    free(u);
+    free(ys);
+    free(active);
     return 0;
 }
 
@@ -443,9 +735,14 @@ int db_load(const DbFile *db, int index, int lod, Mesh *mesh)
     const unsigned char *faces = db->data + hdr.fptr;
     for (int f = 0; f < hdr.faces; ++f) {
         const unsigned char *rec = faces + (size_t)f * 0x12u;
+        unsigned flags = ru16(rec);
         unsigned color = ru16(rec + 2);
         uint32_t ip = ru32(rec + 4);
         unsigned nvert = ru16(rec + 8);
+        /* Bit 1 is the hidden half of a control-surface pair. */
+        if (flags & 2u) {
+            continue;
+        }
         if (nvert < 1 || !in_range(db->size, ip, (size_t)nvert * 2u)) {
             fprintf(stderr, "%s LOD %d face %d index list is outside the file\n",
                     shown(info->name), lod, f);
@@ -493,8 +790,10 @@ int db_load(const DbFile *db, int index, int lod, Mesh *mesh)
         float nz = ri16(np + 4);
         float len = sqrtf(nx * nx + ny * ny + nz * nz);
         Vec3 normal = {0, 0, 0};
-        bool lit = len > 0.0f;
-        if (lit) {
+        /* Bit 2 keeps the stored colour. Bit 0 draws the back side too. */
+        bool lit = len > 0.0f && (flags & 4u) == 0;
+        bool two_sided = (flags & 1u) != 0;
+        if (len > 0.0f) {
             normal = (Vec3){nx / len, ny / len, nz / len};
         }
         Rgb rgb = {0.5f, 0.5f, 0.5f};
@@ -502,13 +801,10 @@ int db_load(const DbFile *db, int index, int lod, Mesh *mesh)
             const unsigned char *c = db->data + db->footer_off + (size_t)color * 6u;
             rgb = (Rgb){c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f};
         }
-        for (int k = 1; k + 1 < n; ++k) {
-            if (add_tri(mesh, &tcap, poly[0], poly[k], poly[k + 1], normal, lit,
-                        rgb) != 0) {
-                free(poly);
-                mesh_free(mesh);
-                return -1;
-            }
+        if (triangulate(mesh, &vcap, &tcap, poly, n, normal, lit, two_sided, rgb) != 0) {
+            free(poly);
+            mesh_free(mesh);
+            return -1;
         }
     }
     free(poly);

@@ -92,7 +92,9 @@ LOD, `/` or Tab to find a name) and still draws an OBJ. Each leaf is shown
 in model space with OpenGL ES 2, or OpenGL 3.3 when ES is unavailable.
 `--software` selects the CPU rasterizer. Orbit with the left button, wheel
 to zoom, `C` toggles back-face culling, `R` resets the camera. The window
-can be resized.
+can be resized. Each face is filled by pairing its outline edges, so a
+notch or a girder that runs out and back keeps its opening. A face with
+flag bit 0 stays visible from both sides while culling is on.
 
 ### LOD record (0x1c bytes, then payloads)
 
@@ -140,9 +142,10 @@ walk in `FUN_100345c0` submits every index, so the repeat is a zero-length
 closing edge. A few outlines (shadows, some paths) are not closed; path
 leaves are often one face whose indices are `0 .. n-1` and whose `y` is 0.
 `FUN_100212f0` walks the BSP. Bit 0 of the flags draws the back side as well
-as the front. Bit 2 skips the lighting in `FUN_10020ec0` (the colour is used
-as stored). Bit 1 makes that walker skip emitting the polygon. Every face in
-the six shipped databases has in-range indices (67,451 faces checked).
+as the front (the A-10 wing is flagged this way). Bit 2 skips the lighting
+in `FUN_10020ec0` (the colour is used as stored). Bit 1 makes that walker
+skip emitting the polygon. The model viewer follows those three bits. Every
+face in the six shipped databases has in-range indices (67,451 faces checked).
 
 `FUN_10020ce0` builds the drawable kept at runtime. Vertex shorts stay in the
 mapped file. Each face is copied to a 20-byte record: flags, a back-face

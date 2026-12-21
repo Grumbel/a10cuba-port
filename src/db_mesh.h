@@ -22,6 +22,7 @@ typedef struct {
     int i0, i1, i2;
     Vec3 normal;
     bool lit;
+    bool two_sided;
     Rgb color;
 } Tri;
 

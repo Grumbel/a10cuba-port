@@ -262,7 +262,8 @@ struct GlView {
     int fbo_w;
     int fbo_h;
     int uploaded;
-    int draw_count;
+    int one_count;
+    int two_count;
     unsigned hud_tex;
     int hud_w;
     char hud_status[256];
@@ -527,7 +528,8 @@ static int upload_mesh(GlView *v, const Mesh *mesh)
     size_t count;
     int t;
     if (mesh->ntris <= 0) {
-        v->draw_count = 0;
+        v->one_count = 0;
+        v->two_count = 0;
         return 0;
     }
     count = (size_t)mesh->ntris * 3u;
@@ -536,13 +538,26 @@ static int upload_mesh(GlView *v, const Mesh *mesh)
         SDL_SetError("out of memory");
         return -1;
     }
+    int one_tris = 0;
+    int two_tris = 0;
+    for (t = 0; t < mesh->ntris; ++t) {
+        if (mesh->tris[t].two_sided) {
+            ++two_tris;
+        } else {
+            ++one_tris;
+        }
+    }
+    int one_fill = 0;
+    int two_fill = one_tris;
     for (t = 0; t < mesh->ntris; ++t) {
         const Tri *tri = &mesh->tris[t];
         int idx[3];
         int k;
+        int slot;
         idx[0] = tri->i0;
         idx[1] = tri->i1;
         idx[2] = tri->i2;
+        slot = tri->two_sided ? two_fill++ : one_fill++;
         for (k = 0; k < 3; ++k) {
             GpuVert *vert;
             Vec3 p;
@@ -552,7 +567,7 @@ static int upload_mesh(GlView *v, const Mesh *mesh)
                 return -1;
             }
             p = mesh->verts[idx[k]];
-            vert = &data[(size_t)t * 3u + (size_t)k];
+            vert = &data[(size_t)slot * 3u + (size_t)k];
             vert->px = p.x;
             vert->py = p.y;
             vert->pz = p.z;
@@ -573,7 +588,8 @@ static int upload_mesh(GlView *v, const Mesh *mesh)
     v->gl.BufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(count * sizeof *data), data,
                      GL_STATIC_DRAW);
     free(data);
-    v->draw_count = (int)count;
+    v->one_count = one_tris * 3;
+    v->two_count = two_tris * 3;
     return gl_ok(v, "mesh upload");
 }
 
@@ -972,9 +988,21 @@ int gl_view_draw(GlView *view, const Mesh *mesh, int epoch, const float mvp[16],
     view->gl.Uniform3f(view->u_up, up.x, up.y, up.z);
     view->gl.Uniform3f(view->u_fwd, forward.x, forward.y, forward.z);
     view->gl.Uniform3f(view->u_lamp, view->lamp[0], view->lamp[1], view->lamp[2]);
-    if (view->draw_count > 0) {
+    if (view->one_count + view->two_count > 0) {
         bind_mesh_attribs(view);
-        view->gl.DrawArrays(GL_TRIANGLES, 0, view->draw_count);
+        if (!cull) {
+            view->gl.Disable(GL_CULL_FACE);
+            view->gl.DrawArrays(GL_TRIANGLES, 0, view->one_count + view->two_count);
+        } else {
+            if (view->one_count > 0) {
+                view->gl.Enable(GL_CULL_FACE);
+                view->gl.DrawArrays(GL_TRIANGLES, 0, view->one_count);
+            }
+            if (view->two_count > 0) {
+                view->gl.Disable(GL_CULL_FACE);
+                view->gl.DrawArrays(GL_TRIANGLES, view->one_count, view->two_count);
+            }
+        }
     }
     return gl_ok(view, "draw");
 }

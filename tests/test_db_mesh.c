@@ -36,7 +36,7 @@ static void w32(unsigned char *p, unsigned v)
 }
 
 /* Same triangle fixture as tests/test_a10mesh.py. */
-static unsigned char *build_tri(size_t *size, int bad, int exponent,
+static unsigned char *build_tri(size_t *size, int bad, int exponent, int flags,
                                 int x0, int y0, int z0, int x1, int y1, int z1,
                                 int x2, int y2, int z2)
 {
@@ -95,7 +95,7 @@ static unsigned char *build_tri(size_t *size, int bad, int exponent,
     w16(buf + VERTS + 22, 16384);
     w16(buf + INDICES + 2, 1);
     w16(buf + INDICES + 4, bad ? 99 : 2);
-    w16(buf + FACE, 0x80);
+    w16(buf + FACE, flags);
     w16(buf + FACE + 2, 1);
     w32(buf + FACE + 4, INDICES);
     w16(buf + FACE + 8, 4);
@@ -111,7 +111,7 @@ static unsigned char *build_tri(size_t *size, int bad, int exponent,
 static void check_triangle(void)
 {
     size_t size = 0;
-    unsigned char *buf = build_tri(&size, 0, 5, 0, 0, 0, 32, 0, 0, 0, 32, 0);
+    unsigned char *buf = build_tri(&size, 0, 5, 0x80, 0, 0, 0, 32, 0, 0, 0, 32, 0);
     DbFile db;
     memset(&db, 0, sizeof db);
     Mesh mesh;
@@ -131,6 +131,7 @@ static void check_triangle(void)
         CHECK(near(mesh.verts[1].x, 1) && near(mesh.verts[1].y, 0));
         CHECK(near(mesh.verts[2].y, 1) && near(mesh.verts[2].z, 0));
         CHECK(mesh.tris[0].lit);
+        CHECK(!mesh.tris[0].two_sided);
         CHECK(near(mesh.tris[0].normal.z, 1) && near(mesh.tris[0].normal.x, 0));
         CHECK(near(mesh.tris[0].color.r, 46 / 255.0f));
         CHECK(near(mesh.tris[0].color.g, 57 / 255.0f));
@@ -150,7 +151,7 @@ static void check_triangle(void)
 static void check_bad_index(void)
 {
     size_t size = 0;
-    unsigned char *buf = build_tri(&size, 1, 5, 0, 0, 0, 32, 0, 0, 0, 32, 0);
+    unsigned char *buf = build_tri(&size, 1, 5, 0x80, 0, 0, 0, 32, 0, 0, 0, 32, 0);
     DbFile db;
     Mesh mesh;
     memset(&db, 0, sizeof db);
@@ -165,7 +166,7 @@ static void check_bad_index(void)
 static void check_negative_exponent(void)
 {
     size_t size = 0;
-    unsigned char *buf = build_tri(&size, 0, -3, 4, -2, 1, 12, 0, 0, 0, 8, 0);
+    unsigned char *buf = build_tri(&size, 0, -3, 0x80, 4, -2, 1, 12, 0, 0, 0, 8, 0);
     DbFile db;
     Mesh mesh;
     memset(&db, 0, sizeof db);
@@ -178,6 +179,181 @@ static void check_negative_exponent(void)
     mesh_free(&mesh);
     db_close(&db);
     free(buf);
+}
+
+static void check_face_flags(void)
+{
+    size_t size = 0;
+    unsigned char *buf;
+    DbFile db;
+    Mesh mesh;
+
+    buf = build_tri(&size, 0, 0, 0x81, 0, 0, 0, 2, 0, 0, 0, 2, 0);
+    memset(&db, 0, sizeof db);
+    memset(&mesh, 0, sizeof mesh);
+    CHECK(buf && db_open_memory(buf, size, &db) == 0);
+    CHECK(db_load(&db, 0, 0, &mesh) == 0);
+    CHECK(mesh.ntris == 1 && mesh.tris[0].two_sided && mesh.tris[0].lit);
+    mesh_free(&mesh);
+    db_close(&db);
+    free(buf);
+
+    buf = build_tri(&size, 0, 0, 0x84, 0, 0, 0, 2, 0, 0, 0, 2, 0);
+    memset(&db, 0, sizeof db);
+    memset(&mesh, 0, sizeof mesh);
+    CHECK(buf && db_open_memory(buf, size, &db) == 0);
+    CHECK(db_load(&db, 0, 0, &mesh) == 0);
+    CHECK(mesh.ntris == 1 && !mesh.tris[0].lit && !mesh.tris[0].two_sided);
+    CHECK(near(mesh.tris[0].normal.z, 1));
+    mesh_free(&mesh);
+    db_close(&db);
+    free(buf);
+
+    buf = build_tri(&size, 0, 0, 0x82, 0, 0, 0, 2, 0, 0, 0, 2, 0);
+    memset(&db, 0, sizeof db);
+    memset(&mesh, 0, sizeof mesh);
+    CHECK(buf && db_open_memory(buf, size, &db) == 0);
+    CHECK(db_load(&db, 0, 0, &mesh) != 0);
+    mesh_free(&mesh);
+    db_close(&db);
+    free(buf);
+}
+
+static int covers_point(const Mesh *mesh, float x, float y)
+{
+    for (int t = 0; t < mesh->ntris; ++t) {
+        Vec3 a = mesh->verts[mesh->tris[t].i0];
+        Vec3 b = mesh->verts[mesh->tris[t].i1];
+        Vec3 c = mesh->verts[mesh->tris[t].i2];
+        float c0 = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+        float c1 = (c.x - b.x) * (y - b.y) - (c.y - b.y) * (x - b.x);
+        float c2 = (a.x - c.x) * (y - c.y) - (a.y - c.y) * (x - c.x);
+        int pos = (c0 >= -1e-3f) + (c1 >= -1e-3f) + (c2 >= -1e-3f);
+        int neg = (c0 <= 1e-3f) + (c1 <= 1e-3f) + (c2 <= 1e-3f);
+        if (pos == 3 || neg == 3) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static float tri_area(const Mesh *mesh)
+{
+    float area = 0.0f;
+    for (int t = 0; t < mesh->ntris; ++t) {
+        Vec3 a = mesh->verts[mesh->tris[t].i0];
+        Vec3 b = mesh->verts[mesh->tris[t].i1];
+        Vec3 c = mesh->verts[mesh->tris[t].i2];
+        float cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        area += cross > 0 ? cross : -cross;
+    }
+    return area * 0.5f;
+}
+
+/* One face in the XY plane, normal +Z. indices may repeat the first vertex. */
+static int load_outline(const int *xyz, int nvert, const int *idx, int nidx,
+                        Mesh *mesh)
+{
+    const int root = 0x14;
+    const int child = root + 0x20;
+    const int leaf = child + 0x24;
+    const int lod = leaf + 0x20;
+    const int verts = lod + 0x1c;
+    const int indices = verts + (nvert + 1) * 6;
+    const int face = indices + nidx * 2;
+    const int footer = face + 0x12;
+    const int symoff = footer + 6;
+    const char syms[] = "root\0cee\0";
+    size_t size = (size_t)symoff + sizeof syms;
+    unsigned char *buf = calloc(1, size);
+    DbFile db;
+    int t;
+    int rc;
+    if (!buf) {
+        return -1;
+    }
+    w32(buf, A10_DB_MAGIC);
+    w32(buf + 4, (unsigned)root);
+    w16(buf + 8, (int)sizeof syms);
+    w32(buf + 10, (unsigned)symoff);
+    w16(buf + 14, 1);
+    w32(buf + 16, (unsigned)footer);
+    buf[root] = 1;
+    w16(buf + root + 4, 1);
+    w32(buf + root + 8, 1);
+    w32(buf + root + 12, (unsigned)child);
+    w32(buf + child, 0x40000000u);
+    w32(buf + child + 8, 0x40000000u);
+    w32(buf + child + 16, 0x40000000u);
+    w32(buf + child + 32, (unsigned)leaf);
+    buf[leaf] = 2;
+    w16(buf + leaf + 2, 5);
+    w32(buf + leaf + 20, (unsigned)lod);
+    buf[lod] = 3;
+    w32(buf + lod + 8, 1000);
+    w16(buf + lod + 0x0c, nvert);
+    w16(buf + lod + 0x0e, 0);
+    w32(buf + lod + 0x10, (unsigned)verts);
+    w16(buf + lod + 0x14, 1);
+    w16(buf + lod + 0x16, 1);
+    w32(buf + lod + 0x18, (unsigned)face);
+    for (t = 0; t < nvert * 3; ++t) {
+        w16(buf + verts + t * 2, xyz[t]);
+    }
+    w16(buf + verts + nvert * 6 + 4, 16384);
+    for (t = 0; t < nidx; ++t) {
+        w16(buf + indices + t * 2, idx[t]);
+    }
+    w16(buf + face, 0x80);
+    w32(buf + face + 4, (unsigned)indices);
+    w16(buf + face + 8, nidx);
+    buf[footer] = 200;
+    buf[footer + 1] = 200;
+    buf[footer + 2] = 200;
+    memcpy(buf + symoff, syms, sizeof syms);
+    memset(&db, 0, sizeof db);
+    memset(mesh, 0, sizeof *mesh);
+    rc = -1;
+    if (db_open_memory(buf, size, &db) == 0) {
+        rc = db_load(&db, 0, 0, mesh);
+    }
+    db_close(&db);
+    free(buf);
+    return rc;
+}
+
+/* C-shaped outline. A fan from vertex 0 covers the notch. */
+static void check_concave(void)
+{
+    const int xyz[] = {
+        0, 0, 0, 3, 0, 0, 3, 1, 0, 1, 1, 0, 1, 2, 0, 3, 2, 0, 3, 3, 0, 0, 3, 0
+    };
+    const int idx[] = {0, 1, 2, 3, 4, 5, 6, 7, 0};
+    Mesh mesh;
+    CHECK(load_outline(xyz, 8, idx, 9, &mesh) == 0);
+    CHECK(near(tri_area(&mesh), 7.0f));
+    CHECK(covers_point(&mesh, 0.5f, 0.5f));
+    CHECK(covers_point(&mesh, 0.5f, 1.5f));
+    CHECK(covers_point(&mesh, 0.5f, 2.5f));
+    CHECK(!covers_point(&mesh, 2.0f, 1.5f));
+    mesh_free(&mesh);
+}
+
+/* Square frame: the outline runs into the hole and back along the same edge. */
+static void check_frame(void)
+{
+    const int xyz[] = {
+        0, 0, 0, 5, 0, 0, 5, 5, 0, 0, 5, 0, 0, 1, 0, 1, 1, 0,
+        1, 4, 0, 4, 4, 0, 4, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0
+    };
+    const int idx[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0};
+    Mesh mesh;
+    CHECK(load_outline(xyz, 12, idx, 12, &mesh) == 0);
+    CHECK(near(tri_area(&mesh), 16.0f));
+    CHECK(covers_point(&mesh, 0.5f, 2.5f));
+    CHECK(covers_point(&mesh, 2.5f, 0.5f));
+    CHECK(!covers_point(&mesh, 2.5f, 2.5f));
+    mesh_free(&mesh);
 }
 
 static void check_bad_magic(void)
@@ -194,6 +370,9 @@ int main(void)
     check_triangle();
     check_bad_index();
     check_negative_exponent();
+    check_face_flags();
+    check_concave();
+    check_frame();
     check_bad_magic();
     if (failures) {
         fprintf(stderr, "%d checks failed\n", failures);
