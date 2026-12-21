@@ -26,6 +26,19 @@ void pe32_user_poll_input(void);
 void pe32_user_input_event(pe32_u32 type, pe32_u32 a, pe32_u32 b);
 pe32_u32 PE32_WINAPI pe32_user_set_cursor_pos(pe32_u32 x, pe32_u32 y);
 pe32_u32 PE32_WINAPI pe32_user_get_key_state(pe32_u32 vk);
+/* Cursor the game last passed to SetCursor. hidden is set for a null
+ * cursor. system is an IDC_* id when the cursor is a stock one; otherwise
+ * argb holds width*height pixels (0xAARRGGBB, 0 alpha = transparent). */
+struct pe32_cursor_desc {
+    int hidden;
+    int system;
+    int width, height, hot_x, hot_y;
+    const pe32_u32 *argb;
+};
+typedef void (*pe32_cursor_notify_fn)(const struct pe32_cursor_desc *cursor);
+void pe32_user_set_cursor_notify(pe32_cursor_notify_fn notify);
+pe32_u32 PE32_WINAPI pe32_user_load_cursor_a(pe32_u32 module, pe32_u32 name);
+pe32_u32 PE32_WINAPI pe32_user_set_cursor(pe32_u32 cursor);
 pe32_u32 PE32_WINAPI pe32_user_get_dc(pe32_u32 window);
 pe32_u32 PE32_WINAPI pe32_user_release_dc(pe32_u32 window, pe32_u32 dc);
 pe32_u32 PE32_WINAPI pe32_user_load_handle(pe32_u32 module, pe32_u32 name);

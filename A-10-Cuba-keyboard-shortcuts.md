@@ -84,7 +84,8 @@ cockpit's clickable ejection control is an alternative. Windows v1.2 adds
 | `B` | Toggle radar/barometric HUD altitude | |
 | `H` | RWR hand-off | Radar Warning Receiver |
 | `L` | Toggle cockpit lights | |
-| `Caps Lock` | Lock/unlock cockpit cursor hot-key mode | Mac chart |
+| `Ctrl` (held) | Cockpit hand | Windows executable. Clicks land on instruments while Ctrl is held; releasing it returns to the flight mouse |
+| `Caps Lock` | Lock the cockpit hand | Windows executable. Leaves the hand on until Caps Lock is pressed again |
 | `Page Up`, `Page Down` | Adjust HUD intensity | Direction is ambiguous in the Mac chart (it calls both *decrease*); verify in Windows |
 | `T` | Toggle TACAN navigation | Corroborated by Windows flight walkthrough |
 | `W` | Select/cycle waypoint | Mac chart's text list; diagram instead labels `Q` as waypoint |

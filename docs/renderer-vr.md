@@ -245,6 +245,12 @@ Implemented in the native runner and the SDL host:
     `cockpit_mouse_div`, which divides by half the art width
     (`width/2 - margin`). Y is left alone: the art already uses the full
     height.
+  * Hovering a cockpit control changes the pointer. `A10Sim.dll` loads
+    eight monochrome cursors (`RT_GROUP_CURSOR` 2000–2007) and the EXE
+    applies the chosen one with `SetCursor` from `WM_SETCURSOR`. Holding
+    Ctrl selects the cockpit hand; Caps Lock leaves that hand on. The
+    runner forwards `SetCursor` to the host, which draws the cursor, and
+    `GetKeyState` keeps the Caps Lock, Num Lock and Scroll Lock toggles.
 * `a10-sdl-host --screen WxH|auto` uses `auto` by default; `--fullscreen`
   takes the desktop size instead of the window's. Both an explicit size and
   auto go through `a10_screen_for_window` (`src/screen_tiers.h`), and the

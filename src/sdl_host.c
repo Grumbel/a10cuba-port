@@ -67,6 +67,9 @@ static unsigned virtual_key(SDL_Keycode key)
     case SDLK_DELETE: return 0x2e;     case SDLK_LSHIFT: case SDLK_RSHIFT: return 0x10;
     case SDLK_LCTRL: case SDLK_RCTRL: return 0x11;
     case SDLK_LALT: case SDLK_RALT: return 0x12;
+    case SDLK_CAPSLOCK: return 0x14;
+    case SDLK_NUMLOCKCLEAR: return 0x90;
+    case SDLK_SCROLLLOCK: return 0x91;
     case SDLK_MINUS: return 0xbd;      case SDLK_EQUALS: return 0xbb;
     case SDLK_COMMA: return 0xbc;      case SDLK_PERIOD: return 0xbe;
     case SDLK_SLASH: return 0xbf;      case SDLK_SEMICOLON: return 0xba;
@@ -81,6 +84,103 @@ static unsigned virtual_key(SDL_Keycode key)
     case SDLK_KP_PLUS: return 0x6b;    case SDLK_KP_MINUS: return 0x6d;
     default: return 0;
     }
+}
+
+/* Cursor selected by the guest's SetCursor. Applied once a window exists. */
+static int cursor_mode; /* 0 untouched, 1 hidden, 2 system, 3 colour */
+static uint32_t cursor_sys, cursor_w, cursor_h, cursor_hx, cursor_hy;
+static uint32_t *cursor_px;
+static SDL_Cursor *cursor_live;
+
+static int sdl_system_cursor(uint32_t id)
+{
+    switch (id) {
+    case 32512: return SDL_SYSTEM_CURSOR_DEFAULT;     /* IDC_ARROW */
+    case 32513: return SDL_SYSTEM_CURSOR_TEXT;        /* IDC_IBEAM */
+    case 32514: return SDL_SYSTEM_CURSOR_WAIT;        /* IDC_WAIT */
+    case 32515: return SDL_SYSTEM_CURSOR_CROSSHAIR;   /* IDC_CROSS */
+    case 32642: return SDL_SYSTEM_CURSOR_NWSE_RESIZE; /* IDC_SIZENWSE */
+    case 32643: return SDL_SYSTEM_CURSOR_NESW_RESIZE;
+    case 32644: return SDL_SYSTEM_CURSOR_EW_RESIZE;
+    case 32645: return SDL_SYSTEM_CURSOR_NS_RESIZE;
+    case 32640: case 32646: return SDL_SYSTEM_CURSOR_MOVE; /* SIZE, SIZEALL */
+    case 32648: return SDL_SYSTEM_CURSOR_NOT_ALLOWED; /* IDC_NO */
+    case 32649: return SDL_SYSTEM_CURSOR_POINTER;     /* IDC_HAND */
+    case 32650: return SDL_SYSTEM_CURSOR_PROGRESS;    /* IDC_APPSTARTING */
+    default: return SDL_SYSTEM_CURSOR_DEFAULT;
+    }
+}
+
+static void apply_host_cursor(SDL_Window *window)
+{
+    SDL_Cursor *next = NULL, *previous;
+    if (!window || !cursor_mode) {
+        return;
+    }
+    if (cursor_mode == 1) {
+        SDL_HideCursor();
+        return;
+    }
+    if (cursor_mode == 2) {
+        next = SDL_CreateSystemCursor(sdl_system_cursor(cursor_sys));
+    } else if (cursor_px && cursor_w && cursor_h) {
+        SDL_Surface *surface = SDL_CreateSurfaceFrom(
+            (int)cursor_w, (int)cursor_h, SDL_PIXELFORMAT_ARGB8888,
+            cursor_px, (int)cursor_w * 4);
+        if (surface) {
+            next = SDL_CreateColorCursor(surface, (int)cursor_hx, (int)cursor_hy);
+            SDL_DestroySurface(surface);
+        }
+    }
+    if (!next) {
+        fprintf(stderr, "sdl_host: cursor: %s\n", SDL_GetError());
+        return;
+    }
+    previous = cursor_live;
+    SDL_SetCursor(next);
+    SDL_ShowCursor();
+    if (previous) {
+        SDL_DestroyCursor(previous);
+    }
+    cursor_live = next;
+}
+
+/* {0xa10f0003, kind, a} then, for kind 2, height/hotspot and ARGB pixels.
+ * Returns 0 when the pipe ends mid-message. */
+static int read_cursor_message(int fd, const uint32_t header[3])
+{
+    uint32_t extra[3];
+    if (header[1] == 0) {
+        cursor_mode = 1;
+        return 1;
+    }
+    if (header[1] == 1) {
+        cursor_mode = 2;
+        cursor_sys = header[2];
+        return 1;
+    }
+    if (header[1] != 2 || header[2] == 0 || header[2] > 64) {
+        return 0;
+    }
+    if (!read_full(fd, extra, sizeof extra) || extra[0] == 0 || extra[0] > 64) {
+        return 0;
+    }
+    {
+        size_t count = (size_t)header[2] * extra[0];
+        uint32_t *pixels = malloc(count * 4);
+        if (!pixels || !read_full(fd, pixels, count * 4)) {
+            free(pixels);
+            return 0;
+        }
+        free(cursor_px);
+        cursor_px = pixels;
+        cursor_w = header[2];
+        cursor_h = extra[0];
+        cursor_hx = extra[1];
+        cursor_hy = extra[2];
+        cursor_mode = 3;
+    }
+    return 1;
 }
 
 static void send_input(int fd, uint32_t type, uint32_t a, uint32_t b)
@@ -616,6 +716,11 @@ int main(int argc, char **argv)
             status = frames && (!max_frames || frames >= max_frames) ? 0 : 1;
             break;
         }
+        if (header[0] == 0xa10f0003u) {
+            if (!read_cursor_message(frame_pipe[0], header)) break;
+            apply_host_cursor(window);
+            continue;
+        }
         if (header[0] == 0xa10f0002u) {
             if (header[1] == UI_SYNC_GAMEPAD) {
                 pad_refresh(&pad);
@@ -637,6 +742,7 @@ int main(int argc, char **argv)
                     fprintf(stderr, "SDL window/renderer: %s\n", SDL_GetError());
                     break;
                 }
+                apply_host_cursor(window);
             }
             SDL_SetRenderLogicalPresentation(renderer, 640, 480,
                                              SDL_LOGICAL_PRESENTATION_LETTERBOX);
@@ -700,6 +806,7 @@ int main(int argc, char **argv)
                     fprintf(stderr, "SDL window/renderer: %s\n", SDL_GetError());
                     break;
                 }
+                apply_host_cursor(window);
             }
             SDL_SetRenderLogicalPresentation(renderer, width, height,
                                              SDL_LOGICAL_PRESENTATION_LETTERBOX);

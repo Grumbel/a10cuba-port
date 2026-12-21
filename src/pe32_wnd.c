@@ -1576,7 +1576,6 @@ enum pe32_link_status pe32_wnd_resolve(const char *name, pe32_u32 *address)
     E("ValidateRect", user_two_args_one)
     E("IsIconic", user_one_arg_zero)
     E("ShowCursor", user_one_arg_one)
-    E("SetCursor", user_one_arg_zero)
 #undef E
 #else
     (void)name;

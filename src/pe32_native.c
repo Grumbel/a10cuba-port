@@ -800,8 +800,9 @@ static void dump_frame(const struct pe32_ddraw_frame *frame)
 }
 
 /* SDL front end link: frames go out on frame_fd as {magic, width, height,
- * palette[256*4], pixels[width*height]}; input records {type, a, b, 0} arrive
- * on the non-blocking input_fd. */
+ * palette[256*4], pixels[width*height]}. Cursor changes are
+ * {0xa10f0003, kind, a} and, for a colour cursor, {height, hot_x, hot_y}
+ * plus ARGB pixels. Input records {type, a, b, 0} arrive on input_fd. */
 static s32 frame_fd = -1, input_fd = -1, audio_fd = -1;
 static u32 audio_last_ms, audio_carry;
 static s32 ui_result;
@@ -1594,6 +1595,38 @@ static void host_sync_gamepad(void)
     }
 }
 
+/* SetCursor from the guest. The host is between frames when it reads
+ * this, or still finishing the previous frame's known-size payload. */
+static void host_cursor(const struct pe32_cursor_desc *cursor)
+{
+    u32 header[3], extra[3];
+    if (frame_fd < 0 || !cursor) {
+        return;
+    }
+    header[0] = 0xa10f0003u;
+    if (cursor->hidden || (!cursor->system && !cursor->argb)) {
+        header[1] = 0;
+        header[2] = 0;
+        write_all(frame_fd, header, sizeof header);
+        return;
+    }
+    if (cursor->system) {
+        header[1] = 1;
+        header[2] = (u32)cursor->system;
+        write_all(frame_fd, header, sizeof header);
+        return;
+    }
+    header[1] = 2;
+    header[2] = (u32)cursor->width;
+    extra[0] = (u32)cursor->height;
+    extra[1] = (u32)cursor->hot_x;
+    extra[2] = (u32)cursor->hot_y;
+    write_all(frame_fd, header, sizeof header);
+    write_all(frame_fd, extra, sizeof extra);
+    write_all(frame_fd, cursor->argb,
+              (u32)cursor->width * (u32)cursor->height * 4u);
+}
+
 static void host_present(const struct pe32_ddraw_frame *frame)
 {
     u32 header[3], y;
@@ -1702,6 +1735,7 @@ int pe32_main(int argc, char **argv)
         } else if (strings_equal(argv[i], "--frame-fd") && i + 1 < argc) {
             frame_fd = (s32)parse_number(argv[++i]);
             pe32_ddraw_set_present(host_present);
+            pe32_user_set_cursor_notify(host_cursor);
         } else if (strings_equal(argv[i], "--vr-fd") && i + 1 < argc) {
             u32 fd = parse_number(argv[++i]), low, high;
             if (size_game_fd(fd, &low, &high) < 0 || high || low != sizeof *vr) {
