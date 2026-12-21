@@ -19,7 +19,7 @@ target_compile_options(a10-db-mesh PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(a10-db-mesh PUBLIC src)
 target_link_libraries(a10-db-mesh PUBLIC m)
 
-add_executable(a10-model-viewer src/model_viewer.c)
+add_executable(a10-model-viewer src/model_viewer.c src/model_gl.c)
 target_compile_features(a10-model-viewer PRIVATE c_std_11)
 target_compile_options(a10-model-viewer PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-model-viewer PRIVATE SDL3::SDL3 a10-db-mesh)

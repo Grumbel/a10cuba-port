@@ -532,7 +532,8 @@ effects need more flight testing.
   control-surface vertex classes and the landing-gear parts are decoded
   (see [mission-format.md](mission-format.md)); `a10-model-viewer` draws
   one mesh at a time from the database or from an OBJ written by
-  `tools/a10mesh.py`. Still open: the live
+  `tools/a10mesh.py`, with OpenGL ES 2 or desktop OpenGL 3.3.
+  Still open: the live
   aircraft record (position, velocity, which damage mesh is installed) and
   the 2D cockpit resources.
 - [ ] Rebuild the entire renderer in OpenGL, from terrain and aircraft

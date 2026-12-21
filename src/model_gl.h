@@ -1,0 +1,30 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#ifndef A10_MODEL_GL_H
+#define A10_MODEL_GL_H
+
+#include "db_mesh.h"
+
+#include <SDL3/SDL.h>
+
+/* Hardware path for the model viewer. The context is OpenGL ES 2 when the
+   driver can create one, otherwise desktop OpenGL 3.3 core. Shaders stay
+   inside the ES 2 subset either way. */
+
+typedef struct GlView GlView;
+
+GlView *gl_view_open(const char *title, int width, int height, int hidden);
+void gl_view_destroy(GlView *view);
+SDL_Window *gl_view_window(const GlView *view);
+const char *gl_view_name(const GlView *view);
+const char *gl_view_detail(const GlView *view);
+
+/* epoch changes when the mesh data changes. mvp is column-major. */
+int gl_view_draw(GlView *view, const Mesh *mesh, int epoch, const float mvp[16],
+                 Vec3 right, Vec3 up, Vec3 forward, int width, int height,
+                 bool cull);
+int gl_view_read(const GlView *view, unsigned char *pix, int width, int height);
+int gl_view_present(GlView *view, const char *status, const char *help);
+
+#endif

@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "db_mesh.h"
+#include "model_gl.h"
 
 #include <SDL3/SDL.h>
 
@@ -337,6 +338,7 @@ static void shade(const Tri *tri, Vec3 right, Vec3 up, Vec3 forward,
     rgb[2] = (unsigned char)(fminf(tri->color.b * light, 1.0f) * 255.0f + 0.5f);
 }
 
+/* CPU backup. The projection matches mvp_for() so snapshots agree with GL. */
 static void raster(const Mesh *mesh, const Camera *cam, unsigned char *pix,
                    float *zbuf, int width, int height, bool cull)
 {
@@ -532,8 +534,10 @@ static int parse_size(const char *text, int *width, int *height)
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "Usage: %s FILE.obj [--size WxH] [--snapshot OUT.bmp]\n"
-            "       %s FILE.db [NAME] [--lod 0|1|2] [--size WxH] [--snapshot OUT.bmp]\n"
+            "Usage: %s FILE.obj [--size WxH] [--snapshot OUT.bmp] [--software]\n"
+            "       %s FILE.db [NAME] [--lod 0|1|2] [--size WxH] [--snapshot OUT.bmp] [--software]\n"
+            "Draws with OpenGL ES 2, or OpenGL 3.3 when ES is unavailable.\n"
+            "--software keeps the CPU rasterizer.\n"
             "Drag with the left button to orbit, scroll to zoom, C toggles culling, R resets.\n"
             "The window can be resized.\n"
             "In a database, left/right changes mesh, up/down changes LOD, / or Tab finds a name.\n"
@@ -652,7 +656,7 @@ static int first_match(const DbFile *db, const char *query, int dir)
 }
 
 static int select_mesh(DbFile *db, int index, int lod, Mesh *mesh, Camera *cam,
-                       Camera *home, int width, int height)
+                       Camera *home, int width, int height, int *epoch)
 {
     Mesh next;
     memset(&next, 0, sizeof next);
@@ -663,6 +667,9 @@ static int select_mesh(DbFile *db, int index, int lod, Mesh *mesh, Camera *cam,
     *mesh = next;
     *cam = camera_fit(mesh, width, height);
     *home = *cam;
+    if (epoch) {
+        *epoch += 1;
+    }
     printf("%s lod %d: %d vertices, %d triangles, radius %.2f\n",
            db->meshes[index].name, lod, mesh->nverts, mesh->ntris, mesh->radius);
     return 0;
@@ -692,6 +699,7 @@ typedef struct {
     bool *cull;
     bool *dirty;
     bool *hud;
+    int *epoch;
     bool *running;
 } Browse;
 
@@ -703,7 +711,7 @@ static void show_index(Browse *b, int index)
     int lod = lod_on(&b->db->meshes[index], *b->prefer);
     if (lod < 0 ||
         select_mesh(b->db, index, lod, b->mesh, b->cam, b->home, b->width,
-                    b->height) != 0) {
+                    b->height, b->epoch) != 0) {
         return;
     }
     *b->index = index;
@@ -843,7 +851,7 @@ static void db_key(Browse *b, const SDL_KeyboardEvent *ev)
             return;
         }
         if (select_mesh(b->db, *b->index, lod, b->mesh, b->cam, b->home, b->width,
-                        b->height) != 0) {
+                        b->height, b->epoch) != 0) {
             return;
         }
         *b->lod = lod;
@@ -889,6 +897,243 @@ static void overlay(const DbFile *db, int index, int lod, const Mesh *mesh,
     }
 }
 
+typedef struct {
+    bool software;
+    int epoch;
+    int width;
+    int height;
+    GlView *gl;
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    unsigned char *pix;
+    float *zbuf;
+} View;
+
+static void mat_mul(const float a[16], const float b[16], float out[16])
+{
+    float r[16];
+    int c;
+    int row;
+    for (c = 0; c < 4; ++c) {
+        for (row = 0; row < 4; ++row) {
+            r[c * 4 + row] = a[0 * 4 + row] * b[c * 4 + 0] +
+                             a[1 * 4 + row] * b[c * 4 + 1] +
+                             a[2 * 4 + row] * b[c * 4 + 2] +
+                             a[3 * 4 + row] * b[c * 4 + 3];
+        }
+    }
+    memcpy(out, r, sizeof r);
+}
+
+/* Column-major projection * view. focal is 0.9 * width, matching raster().
+   Camera +Z is forward and +Y is up. Near is 0.05, the CPU reject distance. */
+static void mvp_for(const Camera *cam, float radius, int width, int height,
+                    float out[16], Vec3 *right, Vec3 *up, Vec3 *forward)
+{
+    Vec3 eye;
+    float view[16];
+    float proj[16];
+    float near = 0.05f;
+    float far;
+    float span;
+    float A;
+    float B;
+    camera_basis(cam, &eye, right, up, forward);
+    view[0] = right->x;
+    view[1] = up->x;
+    view[2] = forward->x;
+    view[3] = 0.0f;
+    view[4] = right->y;
+    view[5] = up->y;
+    view[6] = forward->y;
+    view[7] = 0.0f;
+    view[8] = right->z;
+    view[9] = up->z;
+    view[10] = forward->z;
+    view[11] = 0.0f;
+    view[12] = -vdot(*right, eye);
+    view[13] = -vdot(*up, eye);
+    view[14] = -vdot(*forward, eye);
+    view[15] = 1.0f;
+    far = cam->distance + radius * 4.0f + 1.0f;
+    if (far < near + 1.0f) {
+        far = near + 1.0f;
+    }
+    span = 1.8f * (float)width / (float)height;
+    A = (far + near) / (far - near);
+    B = (-2.0f * near * far) / (far - near);
+    memset(proj, 0, sizeof proj);
+    proj[0] = 1.8f;
+    proj[5] = span;
+    proj[10] = A;
+    proj[11] = 1.0f;
+    proj[14] = B;
+    mat_mul(proj, view, out);
+}
+
+static void view_close(View *view)
+{
+    if (view->gl) {
+        gl_view_destroy(view->gl);
+        view->gl = NULL;
+        view->window = NULL;
+    } else {
+        if (view->texture) {
+            SDL_DestroyTexture(view->texture);
+        }
+        if (view->renderer) {
+            SDL_DestroyRenderer(view->renderer);
+        }
+        if (view->window) {
+            SDL_DestroyWindow(view->window);
+        }
+    }
+    free(view->pix);
+    free(view->zbuf);
+    view->pix = NULL;
+    view->zbuf = NULL;
+    view->texture = NULL;
+    view->renderer = NULL;
+    view->window = NULL;
+}
+
+static int software_window(View *view, const char *title)
+{
+    int min_w = view->width < 64 ? view->width : 64;
+    int min_h = view->height < 48 ? view->height : 48;
+    view->window = SDL_CreateWindow(title, view->width, view->height, SDL_WINDOW_RESIZABLE);
+    view->renderer = view->window ? SDL_CreateRenderer(view->window, NULL) : NULL;
+    if (view->window) {
+        SDL_SetWindowMinimumSize(view->window, min_w, min_h);
+    }
+    view->pix = calloc((size_t)view->width * (size_t)view->height, 3);
+    view->zbuf = calloc((size_t)view->width * (size_t)view->height, sizeof(float));
+    if (!view->pix || !view->zbuf) {
+        fprintf(stderr, "out of memory\n");
+        return -1;
+    }
+    view->texture = view->renderer
+        ? SDL_CreateTexture(view->renderer, SDL_PIXELFORMAT_RGB24,
+                            SDL_TEXTUREACCESS_STREAMING, view->width, view->height)
+        : NULL;
+    if (!view->window || !view->renderer || !view->texture) {
+        fprintf(stderr, "SDL setup: %s\n", SDL_GetError());
+        return -1;
+    }
+    return 0;
+}
+
+static int adopt_pixel_size(View *view)
+{
+    int pixel_w = 0;
+    int pixel_h = 0;
+    if (!view->window || !SDL_GetWindowSizeInPixels(view->window, &pixel_w, &pixel_h)) {
+        return 0;
+    }
+    if (view->software) {
+        return frame_resize(view->renderer, &view->texture, &view->pix, &view->zbuf,
+                            &view->width, &view->height, pixel_w, pixel_h);
+    }
+    if (pixel_w <= 0 || pixel_h <= 0 ||
+        (pixel_w == view->width && pixel_h == view->height)) {
+        return 0;
+    }
+    if (pixel_w > 16384 || pixel_h > 16384) {
+        return 0;
+    }
+    view->width = pixel_w;
+    view->height = pixel_h;
+    return 1;
+}
+
+static int redraw(View *view, const Mesh *mesh, const Camera *cam, bool cull,
+                  const char *status, const char *help, int show)
+{
+    if (view->software) {
+        raster(mesh, cam, view->pix, view->zbuf, view->width, view->height, cull);
+        if (!show) {
+            return 0;
+        }
+        return present(view->renderer, view->texture, view->pix, view->width, status, help);
+    }
+    {
+        Vec3 right;
+        Vec3 up;
+        Vec3 forward;
+        float mvp[16];
+        mvp_for(cam, mesh->radius, view->width, view->height, mvp, &right, &up, &forward);
+        if (gl_view_draw(view->gl, mesh, view->epoch, mvp, right, up, forward,
+                         view->width, view->height, cull) != 0) {
+            fprintf(stderr, "OpenGL: %s\n", SDL_GetError());
+            return -1;
+        }
+        if (!show) {
+            return 0;
+        }
+        if (gl_view_present(view->gl, status, help) != 0) {
+            fprintf(stderr, "OpenGL: %s\n", SDL_GetError());
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int show_frame(View *view, const char *status, const char *help)
+{
+    if (view->software) {
+        return present(view->renderer, view->texture, view->pix, view->width, status, help);
+    }
+    if (gl_view_present(view->gl, status, help) != 0) {
+        fprintf(stderr, "OpenGL: %s\n", SDL_GetError());
+        return -1;
+    }
+    return 0;
+}
+
+static int save_view(View *view, const char *path)
+{
+    unsigned char *pix;
+    int rc;
+    if (view->software) {
+        return write_bmp(path, view->pix, view->width, view->height);
+    }
+    pix = malloc((size_t)view->width * (size_t)view->height * 3u);
+    if (!pix) {
+        fprintf(stderr, "out of memory\n");
+        return -1;
+    }
+    rc = gl_view_read(view->gl, pix, view->width, view->height);
+    if (rc == 0) {
+        rc = write_bmp(path, pix, view->width, view->height);
+    } else {
+        fprintf(stderr, "OpenGL read: %s\n", SDL_GetError());
+    }
+    free(pix);
+    return rc;
+}
+
+static int software_snapshot(const Mesh *mesh, const Camera *cam, int width,
+                             int height, bool cull, const char *path)
+{
+    unsigned char *pix = calloc((size_t)width * (size_t)height, 3);
+    float *zbuf = calloc((size_t)width * (size_t)height, sizeof(float));
+    int rc;
+    printf("renderer: software\n");
+    fflush(stdout);
+    if (!pix || !zbuf) {
+        fprintf(stderr, "out of memory\n");
+        free(pix);
+        free(zbuf);
+        return 1;
+    }
+    raster(mesh, cam, pix, zbuf, width, height, cull);
+    rc = write_bmp(path, pix, width, height);
+    free(pix);
+    free(zbuf);
+    return rc == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *file = NULL;
@@ -899,6 +1144,7 @@ int main(int argc, char **argv)
     int resize_h = 0;
     int width = 960;
     int height = 720;
+    bool software = false;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--snapshot") == 0 && i + 1 < argc) {
             snapshot = argv[++i];
@@ -912,6 +1158,8 @@ int main(int argc, char **argv)
                 fprintf(stderr, "resize must be WxH\n");
                 return 2;
             }
+        } else if (strcmp(argv[i], "--software") == 0) {
+            software = true;
         } else if (strcmp(argv[i], "--lod") == 0 && i + 1 < argc) {
             int value = -1;
             if (sscanf(argv[++i], "%d", &value) != 1 || value < 0 || value > 2) {
@@ -949,6 +1197,7 @@ int main(int argc, char **argv)
     int index = 0;
     int lod = 0;
     int prefer = lod_arg >= 0 ? lod_arg : 0;
+    int epoch = 0;
     bool using_db = kind == 1;
     if (using_db) {
         if (db_open(file, &database) != 0) {
@@ -973,7 +1222,8 @@ int main(int argc, char **argv)
         }
         lod = lod_on(&database.meshes[index], prefer);
         if (lod < 0 ||
-            select_mesh(&database, index, lod, &mesh, &cam, &home, width, height) != 0) {
+            select_mesh(&database, index, lod, &mesh, &cam, &home, width, height,
+                        &epoch) != 0) {
             db_close(&database);
             mesh_free(&mesh);
             return 1;
@@ -987,221 +1237,207 @@ int main(int argc, char **argv)
             mesh_free(&mesh);
             return 1;
         }
+        epoch = 1;
         printf("%s: %d vertices, %d triangles, radius %.2f\n", file, mesh.nverts,
                mesh.ntris, mesh.radius);
         cam = camera_fit(&mesh, width, height);
         home = cam;
     }
 
-    unsigned char *pix = calloc((size_t)width * (size_t)height, 3);
-    float *zbuf = calloc((size_t)width * (size_t)height, sizeof(float));
-    if (!pix || !zbuf) {
-        fprintf(stderr, "out of memory\n");
-        free(pix);
-        free(zbuf);
-        mesh_free(&mesh);
-        db_close(&database);
-        return 1;
-    }
+    int sdl = 0;
+    int rc = 0;
     bool cull = true;
-    raster(&mesh, &cam, pix, zbuf, width, height, cull);
-    if (snapshot && resize_w == 0) {
-        int rc = write_bmp(snapshot, pix, width, height);
-        free(pix);
-        free(zbuf);
-        mesh_free(&mesh);
-        db_close(&database);
-        return rc == 0 ? 0 : 1;
-    }
-    if (using_db) {
-        printf("%d meshes. Left/right steps, page up/down jumps 10, Home and End\n"
-               "jump to the ends, and up/down changes LOD.\n",
-               database.nmeshes);
-        printf("/ or Tab finds a name, ignoring case. C toggles culling, R resets the camera.\n");
-    }
-
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
-        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
-        free(pix);
-        free(zbuf);
-        mesh_free(&mesh);
-        db_close(&database);
-        return 1;
-    }
+    bool searching = false;
+    View view;
     char title[160];
+    char status[256];
+    char help[256];
+    const char *status_line = NULL;
+    const char *help_line = NULL;
+    memset(&view, 0, sizeof view);
+    view.width = width;
+    view.height = height;
+    view.epoch = epoch;
+    if (software && snapshot && resize_w == 0) {
+        rc = software_snapshot(&mesh, &cam, width, height, cull, snapshot);
+        goto done;
+    }
     if (using_db) {
         snprintf(title, sizeof title, "%s  LOD %d", database.meshes[index].name, lod);
     } else {
         snprintf(title, sizeof title, "A-10 Cuba! model viewer");
     }
-    SDL_Window *window = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE);
-    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
-    if (window) {
-        int min_w = width < 64 ? width : 64;
-        int min_h = height < 48 ? height : 48;
-        SDL_SetWindowMinimumSize(window, min_w, min_h);
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        if (snapshot && resize_w == 0) {
+            fprintf(stderr, "OpenGL unavailable (%s); using the software renderer\n",
+                    SDL_GetError());
+            rc = software_snapshot(&mesh, &cam, width, height, cull, snapshot);
+            goto done;
+        }
+        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+        rc = 1;
+        goto done;
     }
-    SDL_Texture *texture = renderer
-        ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24,
-                            SDL_TEXTUREACCESS_STREAMING, width, height)
-        : NULL;
-    if (texture) {
-        int pixel_w = 0;
-        int pixel_h = 0;
-        if (SDL_GetWindowSizeInPixels(window, &pixel_w, &pixel_h) &&
-            frame_resize(renderer, &texture, &pix, &zbuf, &width, &height,
-                         pixel_w, pixel_h) == 1) {
-            raster(&mesh, &cam, pix, zbuf, width, height, cull);
+    sdl = 1;
+    if (!software) {
+        view.gl = gl_view_open(title, width, height, snapshot != NULL && resize_w == 0);
+        if (!view.gl) {
+            fprintf(stderr, "OpenGL unavailable (%s); using the software renderer\n",
+                    SDL_GetError());
+            software = true;
         }
     }
-    char status[256];
-    char help[256];
-    const char *status_line = NULL;
-    const char *help_line = NULL;
-    if (using_db) {
+    view.software = software;
+    if (view.gl) {
+        view.window = gl_view_window(view.gl);
+        printf("renderer: %s (%s)\n", gl_view_name(view.gl), gl_view_detail(view.gl));
+        fflush(stdout);
+    } else if (snapshot && resize_w == 0) {
+        rc = software_snapshot(&mesh, &cam, width, height, cull, snapshot);
+        goto done;
+    } else {
+        printf("renderer: software\n");
+        fflush(stdout);
+        if (software_window(&view, title) != 0) {
+            rc = 1;
+            goto done;
+        }
+    }
+    if (resize_w > 0) {
+        SDL_Event pump;
+        SDL_SetWindowSize(view.window, resize_w, resize_h);
+        SDL_SyncWindow(view.window);
+        while (SDL_PollEvent(&pump)) {
+            /* Drop the resize events. The pixel size is read below. */
+        }
+    }
+    if (!(snapshot && resize_w == 0)) {
+        if (adopt_pixel_size(&view) < 0) {
+            rc = 1;
+            goto done;
+        }
+    }
+    if (using_db && !snapshot) {
+        printf("%d meshes. Left/right steps, page up/down jumps 10, Home and End\n"
+               "jump to the ends, and up/down changes LOD.\n",
+               database.nmeshes);
+        printf("/ or Tab finds a name, ignoring case. C toggles culling, R resets the camera.\n");
         overlay(&database, index, lod, &mesh, "", false, status, sizeof status,
                 help, sizeof help);
         status_line = status;
         help_line = help;
     }
-    if (!texture || present(renderer, texture, pix, width, status_line, help_line) != 0) {
-        fprintf(stderr, "SDL setup: %s\n", SDL_GetError());
-        free(pix);
-        free(zbuf);
-        mesh_free(&mesh);
-        db_close(&database);
-        SDL_Quit();
-        return 1;
+    if (redraw(&view, &mesh, &cam, cull, status_line, help_line, snapshot ? 0 : 1) != 0) {
+        rc = 1;
+        goto done;
     }
-    if (resize_w > 0) {
-        SDL_SetWindowSize(window, resize_w, resize_h);
-        SDL_Event pump;
-        while (SDL_PollEvent(&pump)) {
-            /* Drop the resize events. The pixel size is read below. */
-        }
-        int pixel_w = resize_w;
-        int pixel_h = resize_h;
-        SDL_GetWindowSizeInPixels(window, &pixel_w, &pixel_h);
-        if (frame_resize(renderer, &texture, &pix, &zbuf, &width, &height,
-                         pixel_w, pixel_h) == 1) {
-            raster(&mesh, &cam, pix, zbuf, width, height, cull);
-        }
-        if (snapshot) {
-            int rc = write_bmp(snapshot, pix, width, height);
-            SDL_DestroyTexture(texture);
-            SDL_DestroyRenderer(renderer);
-            SDL_DestroyWindow(window);
-            SDL_Quit();
-            free(pix);
-            free(zbuf);
-            mesh_free(&mesh);
-            db_close(&database);
-            return rc == 0 ? 0 : 1;
-        }
+    if (snapshot) {
+        rc = save_view(&view, snapshot) == 0 ? 0 : 1;
+        goto done;
     }
-    char query[64];
-    query[0] = '\0';
-    int qlen = 0;
-    bool searching = false;
-    bool dragging = false;
-    bool running = true;
-    Browse browse = {
-        &database, &index, &lod, &prefer, &mesh, &cam, &home, width, height,
-        window, query, &qlen, &searching, &cull, NULL, NULL, &running
-    };
-    while (running) {
-        SDL_Event event;
-        bool dirty = false;
-        bool hud = false;
-        browse.dirty = &dirty;
-        browse.hud = &hud;
-        int pending_w = 0;
-        int pending_h = 0;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT) {
-                running = false;
-            } else if (event.type == SDL_EVENT_WINDOW_RESIZED ||
-                       event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-                int pixel_w = 0;
-                int pixel_h = 0;
-                if (SDL_GetWindowSizeInPixels(window, &pixel_w, &pixel_h)) {
-                    pending_w = pixel_w;
-                    pending_h = pixel_h;
-                }
-            } else if (event.type == SDL_EVENT_KEY_DOWN && using_db) {
-                db_key(&browse, &event.key);
-            } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-                if (event.key.key == SDLK_ESCAPE) {
+    {
+        char query[64];
+        int qlen = 0;
+        bool dragging = false;
+        bool running = true;
+        Browse browse = {
+            &database, &index, &lod, &prefer, &mesh, &cam, &home, view.width, view.height,
+            view.window, query, &qlen, &searching, &cull, NULL, NULL, &view.epoch, &running
+        };
+        query[0] = '\0';
+        while (running) {
+            SDL_Event event;
+            bool dirty = false;
+            bool hud = false;
+            int resized = 0;
+            browse.dirty = &dirty;
+            browse.hud = &hud;
+            while (SDL_PollEvent(&event)) {
+                if (event.type == SDL_EVENT_QUIT) {
                     running = false;
-                } else if (event.key.key == SDLK_R) {
-                    cam = home;
+                } else if (event.type == SDL_EVENT_WINDOW_RESIZED ||
+                           event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+                    resized = 1;
+                } else if (event.type == SDL_EVENT_KEY_DOWN && using_db) {
+                    db_key(&browse, &event.key);
+                } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                    if (event.key.key == SDLK_ESCAPE) {
+                        running = false;
+                    } else if (event.key.key == SDLK_R) {
+                        cam = home;
+                        dirty = true;
+                    } else if (event.key.key == SDLK_C) {
+                        cull = !cull;
+                        dirty = true;
+                    }
+                } else if (event.type == SDL_EVENT_TEXT_INPUT && using_db && searching) {
+                    int before = qlen;
+                    query_append(query, &qlen, event.text.text);
+                    if (qlen != before) {
+                        retarget(&browse);
+                    }
+                } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                           event.button.button == SDL_BUTTON_LEFT) {
+                    dragging = true;
+                } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP &&
+                           event.button.button == SDL_BUTTON_LEFT) {
+                    dragging = false;
+                } else if (event.type == SDL_EVENT_MOUSE_MOTION && dragging) {
+                    cam.yaw += event.motion.xrel * 0.01f;
+                    cam.pitch -= event.motion.yrel * 0.01f;
+                    if (cam.pitch > 1.45f) cam.pitch = 1.45f;
+                    if (cam.pitch < -1.45f) cam.pitch = -1.45f;
                     dirty = true;
-                } else if (event.key.key == SDLK_C) {
-                    cull = !cull;
+                } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                    float step = event.wheel.y < 0 ? 1.1f : 0.9f;
+                    cam.distance *= step;
+                    if (cam.distance < mesh.radius * 0.2f) {
+                        cam.distance = mesh.radius * 0.2f;
+                    }
                     dirty = true;
                 }
-            } else if (event.type == SDL_EVENT_TEXT_INPUT && using_db && searching) {
-                int before = qlen;
-                query_append(query, &qlen, event.text.text);
-                if (qlen != before) {
-                    retarget(&browse);
+            }
+            if (resized) {
+                int changed = adopt_pixel_size(&view);
+                if (changed < 0) {
+                    rc = 1;
+                    break;
                 }
-            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-                       event.button.button == SDL_BUTTON_LEFT) {
-                dragging = true;
-            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP &&
-                       event.button.button == SDL_BUTTON_LEFT) {
-                dragging = false;
-            } else if (event.type == SDL_EVENT_MOUSE_MOTION && dragging) {
-                cam.yaw += event.motion.xrel * 0.01f;
-                cam.pitch -= event.motion.yrel * 0.01f;
-                if (cam.pitch > 1.45f) cam.pitch = 1.45f;
-                if (cam.pitch < -1.45f) cam.pitch = -1.45f;
-                dirty = true;
-            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
-                float step = event.wheel.y < 0 ? 1.1f : 0.9f;
-                cam.distance *= step;
-                if (cam.distance < mesh.radius * 0.2f) {
-                    cam.distance = mesh.radius * 0.2f;
+                if (changed == 1) {
+                    browse.width = view.width;
+                    browse.height = view.height;
+                    dirty = true;
                 }
-                dirty = true;
             }
-        }
-        if (pending_w > 0 &&
-            frame_resize(renderer, &texture, &pix, &zbuf, &width, &height,
-                         pending_w, pending_h) == 1) {
-            browse.width = width;
-            browse.height = height;
-            dirty = true;
-        }
-        if (using_db && (dirty || hud)) {
-            overlay(&database, index, lod, &mesh, query, searching, status,
-                    sizeof status, help, sizeof help);
-            status_line = status;
-            help_line = help;
-        }
-        if (dirty) {
-            raster(&mesh, &cam, pix, zbuf, width, height, cull);
-            if (present(renderer, texture, pix, width, status_line, help_line) != 0) {
-                break;
+            if (using_db && (dirty || hud)) {
+                overlay(&database, index, lod, &mesh, query, searching, status,
+                        sizeof status, help, sizeof help);
+                status_line = status;
+                help_line = help;
             }
-        } else if (hud) {
-            if (present(renderer, texture, pix, width, status_line, help_line) != 0) {
-                break;
+            if (dirty) {
+                if (redraw(&view, &mesh, &cam, cull, status_line, help_line, 1) != 0) {
+                    rc = 1;
+                    break;
+                }
+            } else if (hud) {
+                if (show_frame(&view, status_line, help_line) != 0) {
+                    rc = 1;
+                    break;
+                }
             }
+            SDL_Delay(10);
         }
-        SDL_Delay(10);
     }
-    if (searching) {
-        SDL_StopTextInput(window);
+done:
+    if (searching && view.window) {
+        SDL_StopTextInput(view.window);
     }
-    SDL_DestroyTexture(texture);
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
-    free(pix);
-    free(zbuf);
+    view_close(&view);
+    if (sdl) {
+        SDL_Quit();
+    }
     mesh_free(&mesh);
     db_close(&database);
-    return 0;
+    return rc;
 }

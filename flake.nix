@@ -136,14 +136,14 @@
           runHook postInstall
         '';
         meta = {
-          description = "Browse A-10 Cuba! meshes from a mission database or an OBJ";
+          description = "Browse A-10 Cuba! meshes with OpenGL ES 2 or OpenGL 3.3";
           mainProgram = "a10-model-viewer";
         };
       };
       apps.x86_64-linux.a10-model-viewer = {
         type = "app";
         program = "${self.packages.x86_64-linux.a10-model-viewer}/bin/a10-model-viewer";
-        meta.description = "Browse A-10 Cuba! meshes from a mission database or an OBJ";
+        meta.description = "Browse A-10 Cuba! meshes with OpenGL ES 2 or OpenGL 3.3";
       };
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {

@@ -1,0 +1,1059 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#include "model_gl.h"
+
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* GLES 2 enums. Desktop GL 3.3 uses the same values for this subset. */
+enum {
+    GL_DEPTH_BUFFER_BIT = 0x00000100,
+    GL_COLOR_BUFFER_BIT = 0x00004000,
+    GL_LESS = 0x0201,
+    GL_SRC_ALPHA = 0x0302,
+    GL_ONE_MINUS_SRC_ALPHA = 0x0303,
+    GL_BACK = 0x0405,
+    GL_CCW = 0x0901,
+    GL_CULL_FACE = 0x0B44,
+    GL_DEPTH_TEST = 0x0B71,
+    GL_BLEND = 0x0BE2,
+    GL_DITHER = 0x0BD0,
+    GL_UNPACK_ALIGNMENT = 0x0CF5,
+    GL_PACK_ALIGNMENT = 0x0D05,
+    GL_TEXTURE_2D = 0x0DE1,
+    GL_UNSIGNED_BYTE = 0x1401,
+    GL_FLOAT = 0x1406,
+    GL_RGBA = 0x1908,
+    GL_NEAREST = 0x2600,
+    GL_TEXTURE_MAG_FILTER = 0x2800,
+    GL_TEXTURE_MIN_FILTER = 0x2801,
+    GL_TEXTURE_WRAP_S = 0x2802,
+    GL_TEXTURE_WRAP_T = 0x2803,
+    GL_CLAMP_TO_EDGE = 0x812F,
+    GL_TEXTURE0 = 0x84C0,
+    GL_RGBA8 = 0x8058,
+    GL_DEPTH_COMPONENT16 = 0x81A5,
+    GL_ARRAY_BUFFER = 0x8892,
+    GL_STATIC_DRAW = 0x88E4,
+    GL_STREAM_DRAW = 0x88E0,
+    GL_FRAGMENT_SHADER = 0x8B30,
+    GL_VERTEX_SHADER = 0x8B31,
+    GL_COMPILE_STATUS = 0x8B81,
+    GL_LINK_STATUS = 0x8B82,
+    GL_INFO_LOG_LENGTH = 0x8B84,
+    GL_FRAMEBUFFER = 0x8D40,
+    GL_RENDERBUFFER = 0x8D41,
+    GL_COLOR_ATTACHMENT0 = 0x8CE0,
+    GL_DEPTH_ATTACHMENT = 0x8D00,
+    GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
+    GL_VERSION = 0x1F02,
+    GL_RENDERER = 0x1F01,
+    GL_TRIANGLES = 0x0004,
+    GL_TRIANGLE_STRIP = 0x0005
+};
+
+#define LIGHT_MAIN \
+    "void main() {\n" \
+    "  gl_Position = u_mvp * vec4(a_pos, 1.0);\n" \
+    "  float light = 1.0;\n" \
+    "  if (a_lit > 0.5) {\n" \
+    "    vec3 n = vec3(dot(a_n, u_right), dot(a_n, u_up), dot(a_n, u_fwd));\n" \
+    "    float len2 = dot(n, n);\n" \
+    "    if (len2 > 0.0) n *= inversesqrt(len2);\n" \
+    "    float nd = dot(n, u_lamp);\n" \
+    "    if (nd < 0.0) nd = 0.0;\n" \
+    "    light = 0.32 + 0.68 * nd;\n" \
+    "  }\n" \
+    "  v_color = min(a_color * light, vec3(1.0));\n" \
+    "}\n"
+
+/* Lighting matches shade() in model_viewer.c. The lamp is the same
+   normalized headlight, fixed in camera space. */
+static const char *MESH_VS_ES =
+    "#version 100\n"
+    "attribute vec3 a_pos;\n"
+    "attribute vec3 a_n;\n"
+    "attribute vec3 a_color;\n"
+    "attribute float a_lit;\n"
+    "uniform mat4 u_mvp;\n"
+    "uniform vec3 u_right;\n"
+    "uniform vec3 u_up;\n"
+    "uniform vec3 u_fwd;\n"
+    "uniform vec3 u_lamp;\n"
+    "varying mediump vec3 v_color;\n"
+    LIGHT_MAIN;
+
+static const char *MESH_FS_ES =
+    "#version 100\n"
+    "precision mediump float;\n"
+    "varying mediump vec3 v_color;\n"
+    "void main() {\n"
+    "  gl_FragColor = vec4(v_color, 1.0);\n"
+    "}\n";
+
+static const char *MESH_VS_GL =
+    "#version 330 core\n"
+    "in vec3 a_pos;\n"
+    "in vec3 a_n;\n"
+    "in vec3 a_color;\n"
+    "in float a_lit;\n"
+    "uniform mat4 u_mvp;\n"
+    "uniform vec3 u_right;\n"
+    "uniform vec3 u_up;\n"
+    "uniform vec3 u_fwd;\n"
+    "uniform vec3 u_lamp;\n"
+    "out vec3 v_color;\n"
+    LIGHT_MAIN;
+
+static const char *MESH_FS_GL =
+    "#version 330 core\n"
+    "in vec3 v_color;\n"
+    "out vec4 frag_color;\n"
+    "void main() {\n"
+    "  frag_color = vec4(v_color, 1.0);\n"
+    "}\n";
+
+static const char *TEX_VS_ES =
+    "#version 100\n"
+    "attribute vec2 a_pos;\n"
+    "attribute vec2 a_uv;\n"
+    "varying mediump vec2 v_uv;\n"
+    "void main() {\n"
+    "  gl_Position = vec4(a_pos, 0.0, 1.0);\n"
+    "  v_uv = a_uv;\n"
+    "}\n";
+
+static const char *TEX_FS_ES =
+    "#version 100\n"
+    "precision mediump float;\n"
+    "varying mediump vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "void main() {\n"
+    "  gl_FragColor = texture2D(u_tex, v_uv);\n"
+    "}\n";
+
+static const char *TEX_VS_GL =
+    "#version 330 core\n"
+    "in vec2 a_pos;\n"
+    "in vec2 a_uv;\n"
+    "out vec2 v_uv;\n"
+    "void main() {\n"
+    "  gl_Position = vec4(a_pos, 0.0, 1.0);\n"
+    "  v_uv = a_uv;\n"
+    "}\n";
+
+static const char *TEX_FS_GL =
+    "#version 330 core\n"
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "out vec4 frag_color;\n"
+    "void main() {\n"
+    "  frag_color = texture(u_tex, v_uv);\n"
+    "}\n";
+
+typedef struct {
+    float px, py, pz;
+    float nx, ny, nz;
+    float r, g, b;
+    float lit;
+} GpuVert;
+
+_Static_assert(sizeof(GpuVert) == 10 * sizeof(float), "gpu vertex packing");
+_Static_assert(sizeof(SDL_FunctionPointer) == sizeof(void (*)(void)),
+               "SDL function pointer");
+
+typedef struct {
+    void (*Clear)(unsigned mask);
+    void (*ClearColor)(float r, float g, float b, float a);
+    void (*Viewport)(int x, int y, int w, int h);
+    void (*Enable)(unsigned cap);
+    void (*Disable)(unsigned cap);
+    void (*DepthFunc)(unsigned func);
+    void (*CullFace)(unsigned mode);
+    void (*FrontFace)(unsigned mode);
+    void (*BlendFunc)(unsigned sfactor, unsigned dfactor);
+    void (*DrawArrays)(unsigned mode, int first, int count);
+    void (*GenBuffers)(int n, unsigned *buffers);
+    void (*BindBuffer)(unsigned target, unsigned buffer);
+    void (*BufferData)(unsigned target, ptrdiff_t size, const void *data,
+                       unsigned usage);
+    void (*DeleteBuffers)(int n, const unsigned *buffers);
+    void (*EnableVertexAttribArray)(unsigned index);
+    void (*DisableVertexAttribArray)(unsigned index);
+    void (*VertexAttribPointer)(unsigned index, int size, unsigned type,
+                                unsigned char normalized, int stride,
+                                const void *pointer);
+    unsigned (*CreateShader)(unsigned type);
+    void (*ShaderSource)(unsigned shader, int count, const char *const *string,
+                         const int *length);
+    void (*CompileShader)(unsigned shader);
+    void (*GetShaderiv)(unsigned shader, unsigned pname, int *params);
+    void (*GetShaderInfoLog)(unsigned shader, int bufSize, int *length,
+                             char *infoLog);
+    void (*DeleteShader)(unsigned shader);
+    unsigned (*CreateProgram)(void);
+    void (*AttachShader)(unsigned program, unsigned shader);
+    void (*BindAttribLocation)(unsigned program, unsigned index, const char *name);
+    void (*LinkProgram)(unsigned program);
+    void (*GetProgramiv)(unsigned program, unsigned pname, int *params);
+    void (*GetProgramInfoLog)(unsigned program, int bufSize, int *length,
+                              char *infoLog);
+    void (*UseProgram)(unsigned program);
+    void (*DeleteProgram)(unsigned program);
+    int (*GetUniformLocation)(unsigned program, const char *name);
+    void (*UniformMatrix4fv)(int location, int count, unsigned char transpose,
+                             const float *value);
+    void (*Uniform1i)(int location, int v0);
+    void (*Uniform3f)(int location, float x, float y, float z);
+    void (*GenTextures)(int n, unsigned *textures);
+    void (*BindTexture)(unsigned target, unsigned texture);
+    void (*TexImage2D)(unsigned target, int level, int internalformat, int width,
+                       int height, int border, unsigned format, unsigned type,
+                       const void *pixels);
+    void (*TexParameteri)(unsigned target, unsigned pname, int param);
+    void (*DeleteTextures)(int n, const unsigned *textures);
+    void (*ActiveTexture)(unsigned texture);
+    void (*PixelStorei)(unsigned pname, int param);
+    void (*ReadPixels)(int x, int y, int width, int height, unsigned format,
+                       unsigned type, void *pixels);
+    const unsigned char *(*GetString)(unsigned name);
+    unsigned (*GetError)(void);
+    void (*GenFramebuffers)(int n, unsigned *framebuffers);
+    void (*BindFramebuffer)(unsigned target, unsigned framebuffer);
+    void (*FramebufferTexture2D)(unsigned target, unsigned attachment,
+                                 unsigned textarget, unsigned texture, int level);
+    unsigned (*CheckFramebufferStatus)(unsigned target);
+    void (*DeleteFramebuffers)(int n, const unsigned *framebuffers);
+    void (*GenRenderbuffers)(int n, unsigned *renderbuffers);
+    void (*BindRenderbuffer)(unsigned target, unsigned renderbuffer);
+    void (*RenderbufferStorage)(unsigned target, unsigned internalformat,
+                                int width, int height);
+    void (*FramebufferRenderbuffer)(unsigned target, unsigned attachment,
+                                    unsigned renderbuffertarget,
+                                    unsigned renderbuffer);
+    void (*DeleteRenderbuffers)(int n, const unsigned *renderbuffers);
+    void (*GenVertexArrays)(int n, unsigned *arrays);
+    void (*BindVertexArray)(unsigned array);
+    void (*DeleteVertexArrays)(int n, const unsigned *arrays);
+} GlFns;
+
+struct GlView {
+    SDL_Window *window;
+    SDL_GLContext ctx;
+    GlFns gl;
+    int es;
+    int internal_rgba;
+    const char *name;
+    char detail[256];
+    unsigned mesh_prog;
+    unsigned tex_prog;
+    int u_mvp, u_right, u_up, u_fwd, u_lamp, u_tex;
+    unsigned vao;
+    unsigned vbo;
+    unsigned blit_vbo;
+    unsigned fbo;
+    unsigned color;
+    unsigned depth;
+    int fbo_w;
+    int fbo_h;
+    int uploaded;
+    int draw_count;
+    unsigned hud_tex;
+    int hud_w;
+    char hud_status[256];
+    char hud_help[256];
+    float lamp[3];
+};
+
+static int load_procs(GlView *v, int need_vao)
+{
+#define LOAD(fn, entry) \
+    do { \
+        SDL_FunctionPointer sym = SDL_GL_GetProcAddress(entry); \
+        if (!sym) { \
+            SDL_SetError("missing %s", entry); \
+            return -1; \
+        } \
+        memcpy(&v->gl.fn, &sym, sizeof v->gl.fn); \
+    } while (0)
+#define LOAD_OPT(fn, entry) \
+    do { \
+        SDL_FunctionPointer sym = SDL_GL_GetProcAddress(entry); \
+        if (sym) { \
+            memcpy(&v->gl.fn, &sym, sizeof v->gl.fn); \
+        } \
+    } while (0)
+
+    LOAD(Clear, "glClear");
+    LOAD(ClearColor, "glClearColor");
+    LOAD(Viewport, "glViewport");
+    LOAD(Enable, "glEnable");
+    LOAD(Disable, "glDisable");
+    LOAD(DepthFunc, "glDepthFunc");
+    LOAD(CullFace, "glCullFace");
+    LOAD(FrontFace, "glFrontFace");
+    LOAD(BlendFunc, "glBlendFunc");
+    LOAD(DrawArrays, "glDrawArrays");
+    LOAD(GenBuffers, "glGenBuffers");
+    LOAD(BindBuffer, "glBindBuffer");
+    LOAD(BufferData, "glBufferData");
+    LOAD(DeleteBuffers, "glDeleteBuffers");
+    LOAD(EnableVertexAttribArray, "glEnableVertexAttribArray");
+    LOAD(DisableVertexAttribArray, "glDisableVertexAttribArray");
+    LOAD(VertexAttribPointer, "glVertexAttribPointer");
+    LOAD(CreateShader, "glCreateShader");
+    LOAD(ShaderSource, "glShaderSource");
+    LOAD(CompileShader, "glCompileShader");
+    LOAD(GetShaderiv, "glGetShaderiv");
+    LOAD(GetShaderInfoLog, "glGetShaderInfoLog");
+    LOAD(DeleteShader, "glDeleteShader");
+    LOAD(CreateProgram, "glCreateProgram");
+    LOAD(AttachShader, "glAttachShader");
+    LOAD(BindAttribLocation, "glBindAttribLocation");
+    LOAD(LinkProgram, "glLinkProgram");
+    LOAD(GetProgramiv, "glGetProgramiv");
+    LOAD(GetProgramInfoLog, "glGetProgramInfoLog");
+    LOAD(UseProgram, "glUseProgram");
+    LOAD(DeleteProgram, "glDeleteProgram");
+    LOAD(GetUniformLocation, "glGetUniformLocation");
+    LOAD(UniformMatrix4fv, "glUniformMatrix4fv");
+    LOAD(Uniform1i, "glUniform1i");
+    LOAD(Uniform3f, "glUniform3f");
+    LOAD(GenTextures, "glGenTextures");
+    LOAD(BindTexture, "glBindTexture");
+    LOAD(TexImage2D, "glTexImage2D");
+    LOAD(TexParameteri, "glTexParameteri");
+    LOAD(DeleteTextures, "glDeleteTextures");
+    LOAD(ActiveTexture, "glActiveTexture");
+    LOAD(PixelStorei, "glPixelStorei");
+    LOAD(ReadPixels, "glReadPixels");
+    LOAD(GetString, "glGetString");
+    LOAD(GetError, "glGetError");
+    LOAD(GenFramebuffers, "glGenFramebuffers");
+    LOAD(BindFramebuffer, "glBindFramebuffer");
+    LOAD(FramebufferTexture2D, "glFramebufferTexture2D");
+    LOAD(CheckFramebufferStatus, "glCheckFramebufferStatus");
+    LOAD(DeleteFramebuffers, "glDeleteFramebuffers");
+    LOAD(GenRenderbuffers, "glGenRenderbuffers");
+    LOAD(BindRenderbuffer, "glBindRenderbuffer");
+    LOAD(RenderbufferStorage, "glRenderbufferStorage");
+    LOAD(FramebufferRenderbuffer, "glFramebufferRenderbuffer");
+    LOAD(DeleteRenderbuffers, "glDeleteRenderbuffers");
+    LOAD_OPT(GenVertexArrays, "glGenVertexArrays");
+    LOAD_OPT(BindVertexArray, "glBindVertexArray");
+    LOAD_OPT(DeleteVertexArrays, "glDeleteVertexArrays");
+#undef LOAD
+#undef LOAD_OPT
+    if (need_vao && (!v->gl.GenVertexArrays || !v->gl.BindVertexArray ||
+                     !v->gl.DeleteVertexArrays)) {
+        SDL_SetError("missing glGenVertexArrays");
+        return -1;
+    }
+    return 0;
+}
+
+static void forget_error(GlView *v)
+{
+    if (v->gl.GetError) {
+        while (v->gl.GetError() != 0) {
+        }
+    }
+}
+
+static int gl_ok(GlView *v, const char *what)
+{
+    unsigned err;
+    if (!v->gl.GetError) {
+        return 0;
+    }
+    err = v->gl.GetError();
+    if (err == 0) {
+        return 0;
+    }
+    SDL_SetError("%s failed (0x%x)", what, err);
+    return -1;
+}
+
+static void fail_view(GlView *v)
+{
+    char saved[320];
+    snprintf(saved, sizeof saved, "%s", SDL_GetError());
+    gl_view_destroy(v);
+    SDL_SetError("%s", saved);
+}
+
+static int compile_one(GlView *v, unsigned type, const char *src, unsigned *out)
+{
+    const char *const lines = src;
+    unsigned shader = v->gl.CreateShader(type);
+    int ok = 0;
+    v->gl.ShaderSource(shader, 1, &lines, NULL);
+    v->gl.CompileShader(shader);
+    v->gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        log[0] = '\0';
+        v->gl.GetShaderInfoLog(shader, (int)sizeof log, NULL, log);
+        fprintf(stderr, "shader:\n%s\n", log);
+        v->gl.DeleteShader(shader);
+        SDL_SetError("shader compile failed");
+        return -1;
+    }
+    *out = shader;
+    return 0;
+}
+
+static int link_program(GlView *v, const char *vs_src, const char *fs_src,
+                        const char *const *attribs, int nattribs, unsigned *out)
+{
+    unsigned vs = 0;
+    unsigned fs = 0;
+    unsigned prog;
+    int ok = 0;
+    int i;
+    if (compile_one(v, GL_VERTEX_SHADER, vs_src, &vs) != 0) {
+        return -1;
+    }
+    if (compile_one(v, GL_FRAGMENT_SHADER, fs_src, &fs) != 0) {
+        v->gl.DeleteShader(vs);
+        return -1;
+    }
+    prog = v->gl.CreateProgram();
+    v->gl.AttachShader(prog, vs);
+    v->gl.AttachShader(prog, fs);
+    for (i = 0; i < nattribs; ++i) {
+        v->gl.BindAttribLocation(prog, (unsigned)i, attribs[i]);
+    }
+    v->gl.LinkProgram(prog);
+    v->gl.DeleteShader(vs);
+    v->gl.DeleteShader(fs);
+    v->gl.GetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        log[0] = '\0';
+        v->gl.GetProgramInfoLog(prog, (int)sizeof log, NULL, log);
+        fprintf(stderr, "link:\n%s\n", log);
+        v->gl.DeleteProgram(prog);
+        SDL_SetError("shader link failed");
+        return -1;
+    }
+    *out = prog;
+    return 0;
+}
+
+static int uniform_of(GlView *v, unsigned prog, const char *name)
+{
+    int loc = v->gl.GetUniformLocation(prog, name);
+    if (loc < 0) {
+        SDL_SetError("missing uniform %s", name);
+        return -1;
+    }
+    return loc;
+}
+
+static void bind_vao(GlView *v)
+{
+    if (v->gl.BindVertexArray && v->vao) {
+        v->gl.BindVertexArray(v->vao);
+    }
+}
+
+static void tex_params(GlView *v)
+{
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+static int ensure_fbo(GlView *v, int width, int height)
+{
+    unsigned status;
+    if (v->fbo && v->fbo_w == width && v->fbo_h == height) {
+        return 0;
+    }
+    if (!v->fbo) {
+        v->gl.GenFramebuffers(1, &v->fbo);
+        v->gl.GenTextures(1, &v->color);
+        v->gl.GenRenderbuffers(1, &v->depth);
+    }
+    v->gl.BindTexture(GL_TEXTURE_2D, v->color);
+    v->gl.TexImage2D(GL_TEXTURE_2D, 0, v->internal_rgba, width, height, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, NULL);
+    tex_params(v);
+    v->gl.BindRenderbuffer(GL_RENDERBUFFER, v->depth);
+    v->gl.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height);
+    v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
+    v->gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               v->color, 0);
+    v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                  GL_RENDERBUFFER, v->depth);
+    status = v->gl.CheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        SDL_SetError("framebuffer incomplete (0x%x)", status);
+        return -1;
+    }
+    v->fbo_w = width;
+    v->fbo_h = height;
+    return gl_ok(v, "framebuffer");
+}
+
+static void bind_mesh_attribs(GlView *v)
+{
+    const int stride = (int)sizeof(GpuVert);
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, v->vbo);
+    v->gl.EnableVertexAttribArray(0);
+    v->gl.EnableVertexAttribArray(1);
+    v->gl.EnableVertexAttribArray(2);
+    v->gl.EnableVertexAttribArray(3);
+    v->gl.VertexAttribPointer(0, 3, GL_FLOAT, 0, stride,
+                              (const void *)(uintptr_t)offsetof(GpuVert, px));
+    v->gl.VertexAttribPointer(1, 3, GL_FLOAT, 0, stride,
+                              (const void *)(uintptr_t)offsetof(GpuVert, nx));
+    v->gl.VertexAttribPointer(2, 3, GL_FLOAT, 0, stride,
+                              (const void *)(uintptr_t)offsetof(GpuVert, r));
+    v->gl.VertexAttribPointer(3, 1, GL_FLOAT, 0, stride,
+                              (const void *)(uintptr_t)offsetof(GpuVert, lit));
+}
+
+static int upload_mesh(GlView *v, const Mesh *mesh)
+{
+    GpuVert *data;
+    size_t count;
+    int t;
+    if (mesh->ntris <= 0) {
+        v->draw_count = 0;
+        return 0;
+    }
+    count = (size_t)mesh->ntris * 3u;
+    data = malloc(count * sizeof *data);
+    if (!data) {
+        SDL_SetError("out of memory");
+        return -1;
+    }
+    for (t = 0; t < mesh->ntris; ++t) {
+        const Tri *tri = &mesh->tris[t];
+        int idx[3];
+        int k;
+        idx[0] = tri->i0;
+        idx[1] = tri->i1;
+        idx[2] = tri->i2;
+        for (k = 0; k < 3; ++k) {
+            GpuVert *vert;
+            Vec3 p;
+            if (idx[k] < 0 || idx[k] >= mesh->nverts) {
+                free(data);
+                SDL_SetError("triangle index out of range");
+                return -1;
+            }
+            p = mesh->verts[idx[k]];
+            vert = &data[(size_t)t * 3u + (size_t)k];
+            vert->px = p.x;
+            vert->py = p.y;
+            vert->pz = p.z;
+            vert->nx = tri->normal.x;
+            vert->ny = tri->normal.y;
+            vert->nz = tri->normal.z;
+            vert->r = tri->color.r;
+            vert->g = tri->color.g;
+            vert->b = tri->color.b;
+            vert->lit = tri->lit ? 1.0f : 0.0f;
+        }
+    }
+    if (!v->vbo) {
+        v->gl.GenBuffers(1, &v->vbo);
+    }
+    bind_vao(v);
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, v->vbo);
+    v->gl.BufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(count * sizeof *data), data,
+                     GL_STATIC_DRAW);
+    free(data);
+    v->draw_count = (int)count;
+    return gl_ok(v, "mesh upload");
+}
+
+static void draw_quad(GlView *v, float x0, float y0, float x1, float y1,
+                      float u0, float v0, float u1, float v1)
+{
+    float data[16] = {
+        x0, y0, u0, v0,
+        x1, y0, u1, v0,
+        x0, y1, u0, v1,
+        x1, y1, u1, v1
+    };
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, v->blit_vbo);
+    v->gl.BufferData(GL_ARRAY_BUFFER, (ptrdiff_t)sizeof data, data, GL_STREAM_DRAW);
+    v->gl.EnableVertexAttribArray(0);
+    v->gl.EnableVertexAttribArray(1);
+    v->gl.DisableVertexAttribArray(2);
+    v->gl.DisableVertexAttribArray(3);
+    v->gl.VertexAttribPointer(0, 2, GL_FLOAT, 0, (int)(4 * sizeof(float)),
+                              (const void *)0);
+    v->gl.VertexAttribPointer(1, 2, GL_FLOAT, 0, (int)(4 * sizeof(float)),
+                              (const void *)(uintptr_t)(2 * sizeof(float)));
+    v->gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static int upload_hud(GlView *v, const char *status, const char *help, int width)
+{
+    SDL_Surface *surface;
+    SDL_Renderer *renderer;
+    unsigned char *packed;
+    const char *help_text = help ? help : "";
+    int y;
+    if (!status || !status[0] || width <= 0) {
+        return 0;
+    }
+    if (v->hud_w == width && strcmp(v->hud_status, status) == 0 &&
+        strcmp(v->hud_help, help_text) == 0 && v->hud_tex) {
+        return 1;
+    }
+    surface = SDL_CreateSurface(width, 30, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) {
+        return -1;
+    }
+    renderer = SDL_CreateSoftwareRenderer(surface);
+    if (!renderer) {
+        SDL_DestroySurface(surface);
+        return -1;
+    }
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 190);
+    SDL_RenderClear(renderer);
+    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    SDL_RenderDebugText(renderer, 8, 6, status);
+    if (help_text[0]) {
+        SDL_RenderDebugText(renderer, 8, 16, help_text);
+    }
+    SDL_RenderPresent(renderer);
+    SDL_DestroyRenderer(renderer);
+    packed = malloc((size_t)width * 30u * 4u);
+    if (!packed) {
+        SDL_DestroySurface(surface);
+        SDL_SetError("out of memory");
+        return -1;
+    }
+    for (y = 0; y < 30; ++y) {
+        const unsigned char *src = (const unsigned char *)surface->pixels +
+                                   (size_t)(29 - y) * (size_t)surface->pitch;
+        memcpy(packed + (size_t)y * (size_t)width * 4u, src, (size_t)width * 4u);
+    }
+    SDL_DestroySurface(surface);
+    if (!v->hud_tex) {
+        v->gl.GenTextures(1, &v->hud_tex);
+    }
+    v->gl.ActiveTexture(GL_TEXTURE0);
+    v->gl.BindTexture(GL_TEXTURE_2D, v->hud_tex);
+    v->gl.TexImage2D(GL_TEXTURE_2D, 0, v->internal_rgba, width, 30, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, packed);
+    tex_params(v);
+    free(packed);
+    v->hud_w = width;
+    snprintf(v->hud_status, sizeof v->hud_status, "%s", status);
+    snprintf(v->hud_help, sizeof v->hud_help, "%s", help_text);
+    return gl_ok(v, "hud") == 0 ? 1 : -1;
+}
+
+static void set_attrs(int es)
+{
+    SDL_GL_ResetAttributes();
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
+                        es ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, es ? 2 : 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, es ? 0 : 3);
+}
+
+static int version_ok(const char *text, int es, int *es_major)
+{
+    int major = 0;
+    int minor = 0;
+    if (!text) {
+        return 0;
+    }
+    if (strncmp(text, "OpenGL ES", 9) == 0) {
+        if (!es || text[9] == '-') {
+            return 0;
+        }
+        if (sscanf(text + 9, "%d.%d", &major, &minor) != 2 || major < 2) {
+            return 0;
+        }
+        *es_major = major;
+        return 1;
+    }
+    if (es) {
+        return 0;
+    }
+    if (sscanf(text, "%d.%d", &major, &minor) != 2) {
+        return 0;
+    }
+    return major > 3 || (major == 3 && minor >= 3);
+}
+
+static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
+{
+    static const char *mesh_attrib[] = {"a_pos", "a_n", "a_color", "a_lit"};
+    static const char *tex_attrib[] = {"a_pos", "a_uv"};
+    GlView *v = calloc(1, sizeof *v);
+    const unsigned char *version;
+    const unsigned char *device;
+    const char *vs;
+    const char *fs;
+    const char *tvs;
+    const char *tfs;
+    int es_major = 2;
+    float lx = 0.35f;
+    float ly = 0.75f;
+    float lz = 0.45f;
+    float llen;
+    int min_w;
+    int min_h;
+    if (!v) {
+        SDL_GL_DestroyContext(ctx);
+        SDL_DestroyWindow(window);
+        SDL_SetError("out of memory");
+        return NULL;
+    }
+    v->window = window;
+    v->ctx = ctx;
+    if (!SDL_GL_MakeCurrent(window, ctx)) {
+        fail_view(v);
+        return NULL;
+    }
+    if (load_procs(v, !es) != 0) {
+        fail_view(v);
+        return NULL;
+    }
+    forget_error(v);
+    version = v->gl.GetString(GL_VERSION);
+    device = v->gl.GetString(GL_RENDERER);
+    if (!version_ok(version ? (const char *)version : NULL, es, &es_major)) {
+        SDL_SetError("unexpected GL version %s", version ? (const char *)version : "(null)");
+        fail_view(v);
+        return NULL;
+    }
+    v->es = es;
+    v->internal_rgba = es ? GL_RGBA : GL_RGBA8;
+    v->name = es ? (es_major == 2 ? "gles2" : "gles3") : "opengl3.3";
+    snprintf(v->detail, sizeof v->detail, "%s; %s",
+             device ? (const char *)device : "unknown",
+             version ? (const char *)version : "unknown");
+    vs = es ? MESH_VS_ES : MESH_VS_GL;
+    fs = es ? MESH_FS_ES : MESH_FS_GL;
+    tvs = es ? TEX_VS_ES : TEX_VS_GL;
+    tfs = es ? TEX_FS_ES : TEX_FS_GL;
+    if (link_program(v, vs, fs, mesh_attrib, 4, &v->mesh_prog) != 0 ||
+        link_program(v, tvs, tfs, tex_attrib, 2, &v->tex_prog) != 0) {
+        fail_view(v);
+        return NULL;
+    }
+    v->u_mvp = uniform_of(v, v->mesh_prog, "u_mvp");
+    v->u_right = uniform_of(v, v->mesh_prog, "u_right");
+    v->u_up = uniform_of(v, v->mesh_prog, "u_up");
+    v->u_fwd = uniform_of(v, v->mesh_prog, "u_fwd");
+    v->u_lamp = uniform_of(v, v->mesh_prog, "u_lamp");
+    v->u_tex = uniform_of(v, v->tex_prog, "u_tex");
+    if (v->u_mvp < 0 || v->u_right < 0 || v->u_up < 0 || v->u_fwd < 0 ||
+        v->u_lamp < 0 || v->u_tex < 0) {
+        fail_view(v);
+        return NULL;
+    }
+    llen = sqrtf(lx * lx + ly * ly + lz * lz);
+    v->lamp[0] = lx / llen;
+    v->lamp[1] = ly / llen;
+    v->lamp[2] = lz / llen;
+    v->gl.UseProgram(v->mesh_prog);
+    v->gl.Uniform3f(v->u_lamp, v->lamp[0], v->lamp[1], v->lamp[2]);
+    v->gl.UseProgram(v->tex_prog);
+    v->gl.Uniform1i(v->u_tex, 0);
+    if (!es) {
+        v->gl.GenVertexArrays(1, &v->vao);
+        v->gl.BindVertexArray(v->vao);
+    }
+    v->gl.GenBuffers(1, &v->blit_vbo);
+    v->gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    v->gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
+    v->gl.Disable(GL_DITHER);
+    v->gl.FrontFace(GL_CCW);
+    v->gl.CullFace(GL_BACK);
+    v->gl.DepthFunc(GL_LESS);
+    if (gl_ok(v, "context setup") != 0) {
+        fail_view(v);
+        return NULL;
+    }
+    SDL_GetWindowSize(window, &min_w, &min_h);
+    if (min_w > 64) {
+        min_w = 64;
+    }
+    if (min_h > 48) {
+        min_h = 48;
+    }
+    SDL_SetWindowMinimumSize(window, min_w, min_h);
+    SDL_GL_SetSwapInterval(1);
+    return v;
+}
+
+static GlView *try_open(int es, int hidden, const char *title, int width,
+                        int height, char *err, size_t err_n)
+{
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+    SDL_Window *window;
+    SDL_GLContext ctx;
+    GlView *view;
+    snprintf(err, err_n, "failed");
+    set_attrs(es);
+    if (hidden) {
+        flags |= SDL_WINDOW_HIDDEN;
+    }
+    window = SDL_CreateWindow(title, width, height, flags);
+    if (!window) {
+        snprintf(err, err_n, "%s", SDL_GetError());
+        return NULL;
+    }
+    ctx = SDL_GL_CreateContext(window);
+    if (!ctx) {
+        snprintf(err, err_n, "%s", SDL_GetError());
+        SDL_DestroyWindow(window);
+        return NULL;
+    }
+    view = finish_view(window, ctx, es);
+    if (!view) {
+        snprintf(err, err_n, "%s", SDL_GetError());
+        return NULL;
+    }
+    return view;
+}
+
+GlView *gl_view_open(const char *title, int width, int height, int hidden)
+{
+    char es_err[256];
+    char gl_err[256];
+    int pass;
+    int passes = hidden ? 2 : 1;
+    snprintf(es_err, sizeof es_err, "not tried");
+    snprintf(gl_err, sizeof gl_err, "not tried");
+    for (pass = 0; pass < passes; ++pass) {
+        int hide = hidden && pass == 0;
+        GlView *view = try_open(1, hide, title, width, height, es_err, sizeof es_err);
+        if (view) {
+            return view;
+        }
+        view = try_open(0, hide, title, width, height, gl_err, sizeof gl_err);
+        if (view) {
+            return view;
+        }
+    }
+    SDL_GL_ResetAttributes();
+    SDL_SetError("GLES2 (%s); OpenGL 3.3 (%s)", es_err, gl_err);
+    return NULL;
+}
+
+void gl_view_destroy(GlView *view)
+{
+    if (!view) {
+        return;
+    }
+    if (view->ctx && view->window) {
+        SDL_GL_MakeCurrent(view->window, view->ctx);
+    }
+    if (view->gl.DeleteProgram) {
+        if (view->mesh_prog) {
+            view->gl.DeleteProgram(view->mesh_prog);
+        }
+        if (view->tex_prog) {
+            view->gl.DeleteProgram(view->tex_prog);
+        }
+    }
+    if (view->gl.DeleteBuffers) {
+        unsigned buffers[2];
+        int n = 0;
+        if (view->vbo) {
+            buffers[n++] = view->vbo;
+        }
+        if (view->blit_vbo) {
+            buffers[n++] = view->blit_vbo;
+        }
+        if (n) {
+            view->gl.DeleteBuffers(n, buffers);
+        }
+    }
+    if (view->gl.DeleteTextures) {
+        unsigned textures[2];
+        int n = 0;
+        if (view->color) {
+            textures[n++] = view->color;
+        }
+        if (view->hud_tex) {
+            textures[n++] = view->hud_tex;
+        }
+        if (n) {
+            view->gl.DeleteTextures(n, textures);
+        }
+    }
+    if (view->depth && view->gl.DeleteRenderbuffers) {
+        view->gl.DeleteRenderbuffers(1, &view->depth);
+    }
+    if (view->fbo && view->gl.DeleteFramebuffers) {
+        view->gl.DeleteFramebuffers(1, &view->fbo);
+    }
+    if (view->vao && view->gl.DeleteVertexArrays) {
+        view->gl.DeleteVertexArrays(1, &view->vao);
+    }
+    if (view->ctx) {
+        SDL_GL_DestroyContext(view->ctx);
+    }
+    if (view->window) {
+        SDL_DestroyWindow(view->window);
+    }
+    free(view);
+}
+
+SDL_Window *gl_view_window(const GlView *view)
+{
+    return view->window;
+}
+
+const char *gl_view_name(const GlView *view)
+{
+    return view->name;
+}
+
+const char *gl_view_detail(const GlView *view)
+{
+    return view->detail;
+}
+
+int gl_view_draw(GlView *view, const Mesh *mesh, int epoch, const float mvp[16],
+                 Vec3 right, Vec3 up, Vec3 forward, int width, int height,
+                 bool cull)
+{
+    if (width <= 0 || height <= 0) {
+        SDL_SetError("bad viewport");
+        return -1;
+    }
+    if (!SDL_GL_MakeCurrent(view->window, view->ctx)) {
+        return -1;
+    }
+    bind_vao(view);
+    if (view->uploaded != epoch) {
+        if (upload_mesh(view, mesh) != 0) {
+            return -1;
+        }
+        view->uploaded = epoch;
+    }
+    if (ensure_fbo(view, width, height) != 0) {
+        return -1;
+    }
+    view->gl.BindFramebuffer(GL_FRAMEBUFFER, view->fbo);
+    view->gl.Viewport(0, 0, width, height);
+    view->gl.Disable(GL_BLEND);
+    view->gl.Enable(GL_DEPTH_TEST);
+    if (cull) {
+        view->gl.Enable(GL_CULL_FACE);
+    } else {
+        view->gl.Disable(GL_CULL_FACE);
+    }
+    view->gl.ClearColor(28.0f / 255.0f, 34.0f / 255.0f, 42.0f / 255.0f, 1.0f);
+    view->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    view->gl.UseProgram(view->mesh_prog);
+    view->gl.UniformMatrix4fv(view->u_mvp, 1, 0, mvp);
+    view->gl.Uniform3f(view->u_right, right.x, right.y, right.z);
+    view->gl.Uniform3f(view->u_up, up.x, up.y, up.z);
+    view->gl.Uniform3f(view->u_fwd, forward.x, forward.y, forward.z);
+    view->gl.Uniform3f(view->u_lamp, view->lamp[0], view->lamp[1], view->lamp[2]);
+    if (view->draw_count > 0) {
+        bind_mesh_attribs(view);
+        view->gl.DrawArrays(GL_TRIANGLES, 0, view->draw_count);
+    }
+    return gl_ok(view, "draw");
+}
+
+int gl_view_read(const GlView *view, unsigned char *pix, int width, int height)
+{
+    GlView *v = (GlView *)view;
+    unsigned char *rgba;
+    int y;
+    if (v->fbo_w != width || v->fbo_h != height) {
+        SDL_SetError("snapshot size does not match the framebuffer");
+        return -1;
+    }
+    if (!SDL_GL_MakeCurrent(v->window, v->ctx)) {
+        return -1;
+    }
+    rgba = malloc((size_t)width * (size_t)height * 4u);
+    if (!rgba) {
+        SDL_SetError("out of memory");
+        return -1;
+    }
+    v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
+    v->gl.ReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (gl_ok(v, "read") != 0) {
+        free(rgba);
+        return -1;
+    }
+    for (y = 0; y < height; ++y) {
+        const unsigned char *src = rgba + (size_t)(height - 1 - y) * (size_t)width * 4u;
+        unsigned char *dst = pix + (size_t)y * (size_t)width * 3u;
+        int x;
+        for (x = 0; x < width; ++x) {
+            dst[x * 3] = src[x * 4];
+            dst[x * 3 + 1] = src[x * 4 + 1];
+            dst[x * 3 + 2] = src[x * 4 + 2];
+        }
+    }
+    free(rgba);
+    return 0;
+}
+
+int gl_view_present(GlView *view, const char *status, const char *help)
+{
+    int win_w = 0;
+    int win_h = 0;
+    int hud;
+    if (!SDL_GetWindowSizeInPixels(view->window, &win_w, &win_h) ||
+        win_w <= 0 || win_h <= 0) {
+        SDL_SetError("window has no pixels");
+        return -1;
+    }
+    if (!SDL_GL_MakeCurrent(view->window, view->ctx)) {
+        return -1;
+    }
+    bind_vao(view);
+    view->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    view->gl.Viewport(0, 0, win_w, win_h);
+    view->gl.Disable(GL_DEPTH_TEST);
+    view->gl.Disable(GL_CULL_FACE);
+    view->gl.Disable(GL_BLEND);
+    view->gl.ClearColor(28.0f / 255.0f, 34.0f / 255.0f, 42.0f / 255.0f, 1.0f);
+    view->gl.Clear(GL_COLOR_BUFFER_BIT);
+    view->gl.UseProgram(view->tex_prog);
+    view->gl.ActiveTexture(GL_TEXTURE0);
+    view->gl.BindTexture(GL_TEXTURE_2D, view->color);
+    draw_quad(view, -1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+    hud = upload_hud(view, status, help, win_w);
+    if (hud < 0) {
+        return -1;
+    }
+    if (hud > 0) {
+        float y_bottom = 1.0f - (30.0f / (float)win_h) * 2.0f;
+        view->gl.Enable(GL_BLEND);
+        view->gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        view->gl.BindTexture(GL_TEXTURE_2D, view->hud_tex);
+        draw_quad(view, -1.0f, y_bottom, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+    }
+    if (!SDL_GL_SwapWindow(view->window)) {
+        return -1;
+    }
+    return gl_ok(view, "present");
+}

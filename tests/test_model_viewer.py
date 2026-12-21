@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Rasterize a synthetic quad and check the snapshot."""
+"""Draw a synthetic quad and check the snapshot.
+
+The default path uses OpenGL ES 2 or OpenGL 3.3 and falls back to the CPU
+rasterizer when no context is available. ``--software`` forces the CPU path.
+"""
 import os
 import struct
 import subprocess
@@ -99,9 +103,17 @@ f 1 2 3 4
         (root / 'quad.obj').write_text(obj)
         (root / 'quad.mtl').write_text(mtl)
         snapshot = root / 'quad.bmp'
-        subprocess.run([viewer, str(root / 'quad.obj'), '--size', '64x48',
-                        '--snapshot', str(snapshot)], check=True)
+        obj_proc = run_viewer([viewer, str(root / 'quad.obj'), '--size', '64x48',
+                               '--snapshot', str(snapshot)])
+        if 'renderer: ' not in obj_proc.stdout:
+            raise AssertionError('no renderer line\n%s' % obj_proc.stdout)
         rows = read_bmp(snapshot)
+        soft = root / 'soft.bmp'
+        soft_proc = run_viewer([viewer, str(root / 'quad.obj'), '--software',
+                                '--size', '64x48', '--snapshot', str(soft)])
+        if 'renderer: software\n' not in soft_proc.stdout:
+            raise AssertionError(soft_proc.stdout)
+        soft_rows = read_bmp(soft)
         db_path = root / 'quad.db'
         db_path.write_bytes(build_quad_db())
         red = root / 'red.bmp'
@@ -109,6 +121,8 @@ f 1 2 3 4
                            '--snapshot', str(red)])
         if 'red lod 0: 4 vertices, 2 triangles' not in proc.stdout:
             raise AssertionError(proc.stdout)
+        if 'renderer: ' not in proc.stdout:
+            raise AssertionError('no renderer line\n%s' % proc.stdout)
         red_rows = read_bmp(red)
         green = root / 'green.bmp'
         run_viewer([viewer, str(db_path), 'red', '--lod', '1', '--size', '64x48',
@@ -135,7 +149,10 @@ f 1 2 3 4
         raise AssertionError('corner pixel %s is not the background' % (rows[0][0],))
     cx, cy = 32, 24
     if rows[cy][cx] != RED:
-        raise AssertionError('centre pixel %s is not red' % (rows[cy][cx],))
+        raise AssertionError('centre pixel %s is not red (%s)' %
+                             (rows[cy][cx], obj_proc.stdout.strip()))
+    assert_pixel(soft_rows, (0, 0), BACKGROUND, 'software corner')
+    assert_pixel(soft_rows, (cx, cy), RED, 'software centre')
     assert_pixel(red_rows, (0, 0), BACKGROUND, 'database corner')
     assert_pixel(red_rows, (cx, cy), RED, 'database red')
     assert_pixel(green_rows, (cx, cy), (0, 255, 0), 'database lod 1')
