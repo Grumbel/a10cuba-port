@@ -338,20 +338,31 @@ static placements.
   32-bit coordinates at `0x100b8248`. Both paths also write the game's
   projected pairs at `0x100b49e8`.
 * Calls at `0x1001c7ad`, `0x1001c999` and `0x1003075e` submit clipped
-  faces and backgrounds to `FUN_1001c9b0`. After it returns, each
-  accepted record has a signed priority at +2 and the mapped colour at
-  +4. The runner copies the corresponding camera coordinates while the
-  arrays are current. Faces without a supported source use the final
-  quarter-pixel pairs. The calls at `0x1001ccf0` and `0x1001cdba` submit
-  fixed and variable size point squares. The panel mask at `0x1007cf66`
-  only participates in software composition.
-* The runner sends the stream with the corresponding DirectDraw picture
-  and palette in a single pipe message (`src/live_frame.h`). The original
-  edge and span processing still runs. As in VR, the host needs a mask
-  distinguishing the panel, HUD glass, other overlays and clear pixels.
-  The runner compares the completed spans with the final indexed picture
-  to obtain it. Frames without a supported view or exceeding the stream
-  capacity use the regular indexed presentation.
+  faces and backgrounds to `FUN_1001c9b0`. Calls at `0x1001ccf0` and
+  `0x1001cdba` submit fixed and variable size point squares. All three
+  builders accept a zero vertex count. They still update the palette,
+  assign a signed priority at +2 and write the mapped colour at +4,
+  then return before building edges. The runner uses this path and
+  copies camera coordinates while the arrays are current. Point squares
+  and faces without a supported source use quarter-pixel pairs.
+* `live_fill` wraps the call at `0x1001d468`. The game still submits the
+  panel mask at `0x1007cf66` with priority 32000. One rectangle at
+  priority 1 underneath it provides a uniform background for the HUD.
+  This also lets the span resolver recycle the polygon records in
+  chase view, where there may be no panel. The original filler handles
+  dirty rows and the HUD band. The completed spans and final DirectDraw
+  pixels distinguish the background, tinted glass, panel and remaining
+  overlays. The runner sends this mask, indexed picture, palette and
+  geometry together (`src/live_frame.h`).
+* On wide screens `live_view` clears the cached panel height limit at
+  panel +0x30. Otherwise `FUN_1007ce20` shortens the viewport on the
+  second frame, assuming the opaque panel covers the full width. The
+  side margins need live scenery all the way to the bottom.
+* A second bounded buffer keeps the clipped pairs, point sizes and
+  record pointers locally until fill. If either buffer fills, the
+  runner rebuilds the deferred edges at their original priorities and
+  finishes that frame in software. Other pixmaps, multiple windows and
+  views with an extra clipping region use software from the start.
 * `gl_flight_present` triangulates faces in camera space. The vertex
   shader projects with the full depth, keeping the view's focal lengths
   and off-centre origin. For example the 640×480 training cockpit has
@@ -365,8 +376,9 @@ static placements.
   This preserves the game's ordering even when a later submission
   belongs behind an earlier one. The framebuffer
   holds palette indices and a coverage flag. A full-screen pass keeps the
-  original panel, overlays and uncovered pixels, applies the glass bit
-  to the GL image and looks up the current palette. Flight snapshots
+  panel and overlays, applies the glass bit to the GL image and looks
+  up the current palette. Areas without geometry show the flat
+  background index. Flight snapshots
   capture the composited window including letterboxing.
 * The game still culls geometry and rejects faces before capture. The
   stream only covers the current view and can differ from the original
@@ -376,7 +388,8 @@ static placements.
 CTest's `flight-gl` checks perspective, near clipping, mixed screen and
 camera priorities, and overlay masks using synthetic frames.
 With local game files, `python3 -m unittest discover -s tests -v` also
-checks the camera stream and a live mission above the cockpit art resolution.
+checks the camera stream, uniform background and HUD tint in the runner
+and verifies that terrain fills the lower corners of a widescreen window.
 
 ## Side-by-side prototype
 

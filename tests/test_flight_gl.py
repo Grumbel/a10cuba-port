@@ -143,15 +143,32 @@ class FlightTests(unittest.TestCase):
                                 frames.read(h * rows * 4)
                             continue
                         self.assertIn(tag, (0xa10f0001, 0xa10f0005))
-                        frames.read(1024 + w * h)
+                        frames.read(1024)
+                        pixels = frames.read(w * h)
                         if tag == 0xa10f0005:
-                            words, _ = struct.unpack('<II', frames.read(8))
+                            words, tint = struct.unpack('<II', frames.read(8))
                             stream = frames.read(4 * words)
-                            break
+                            mask = frames.read(w * h)
+                            # The first panel setup frame has no glass.
+                            if 2 in mask:
+                                break
                     else:
-                        self.fail("no OpenGL flight frame")
+                        self.fail("no OpenGL cockpit with HUD glass")
                 finally:
                     game.terminate()
+
+        # Software draws the instruments over a single flat backdrop.
+        # Only the glass bit should distinguish its two exposed regions.
+        self.assertEqual(len(mask), w * h)
+        layers = [set() for _ in range(4)]
+        for layer, pixel in zip(mask, pixels):
+            layers[layer].add(pixel)
+        world, panel, glass, overlay = layers
+        self.assertEqual(len(world), 1)
+        self.assertGreater(len(panel), 15)
+        self.assertTrue(overlay)
+        self.assertNotEqual(world, glass)
+        self.assertEqual(glass, {pixel | tint for pixel in world})
 
         # Off-centre cockpit projection, before the game rounds depth.
         self.assertEqual(struct.unpack_from('<hhhhI', stream), (-1280, -424, 188, -188, 16))
@@ -180,15 +197,15 @@ class FlightTests(unittest.TestCase):
             path = Path(directory) / "cockpit.bmp"
             result = subprocess.run(
                 [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1",
-                 "--opengl", "--screen", "1280x960", "--max-frames", "24", "--snapshot", path],
+                 "--opengl", "--screen", "1920x1080", "--max-frames", "24", "--snapshot", path],
                 env=dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy"),
                 capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             data = path.read_bytes()
         start, = struct.unpack_from("<I", data, 10)
         width, height, _, bits = struct.unpack_from("<iiHH", data, 18)
-        # An indexed fallback snapshot would have the 1152x870 art size.
-        self.assertEqual((width, abs(height), bits), (1280, 960, 32))
+        # An indexed fallback snapshot would have the 1544x870 game size.
+        self.assertEqual((width, abs(height), bits), (1920, 1080, 32))
 
         def colours(y):
             row = height - 1 - y if height > 0 else y
@@ -198,6 +215,17 @@ class FlightTests(unittest.TestCase):
         # Hangar and sky above the instruments, populated panel below.
         self.assertTrue(any(b > 240 and g > 210 and r < 200 for b, g, r in colours(10)))
         self.assertGreater(len(colours(750)), 15)
+        # The panel only covers the centre of a wide window. Both lower
+        # corners should still show the same tarmac as beside the panel.
+        def sample(x, y):
+            row = height - 1 - y if height > 0 else y
+            offset = start + 4 * (width * row + x)
+            return data[offset:offset+3]
+
+        for x in (100, width - 100):
+            tarmac = sample(x, 550)
+            self.assertGreater(min(tarmac), 30)
+            self.assertEqual(sample(x, 990), tarmac)
 
 
 if __name__ == '__main__':

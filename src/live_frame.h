@@ -4,7 +4,8 @@
 #ifndef A10_LIVE_FRAME_H
 #define A10_LIVE_FRAME_H
 
-/* An extended frame carries the regular palette and indexed picture,
+/* An extended frame carries the palette and indexed overlay picture
+ * (a uniform backdrop replaces the software world),
  * followed by two 32-bit words (stream length in words and glass tint
  * mask), the polygon stream and a layer byte per pixel.
  * The stream starts with three projection words: signed (left, top)

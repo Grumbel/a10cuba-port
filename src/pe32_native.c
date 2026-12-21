@@ -1352,7 +1352,8 @@ static struct {
     const u8 *face;
     int wide_coords;
     u32 count, words[LIVE_WORDS];
-    int overflow;
+    u32 saved, clipped[LIVE_WORDS];
+    u32 width, height;
 } live;
 
 static u32 live_header(const u8 *record, u16 count)
@@ -1384,20 +1385,79 @@ static int live_camera_polygon(const u8 *record)
     return 1;
 }
 
-static void live_polygon(const u8 *record, u16 count, const short *xy)
+static int live_polygon(const u8 *record, u16 count, const short *xy)
 {
-    if (count < 3 || live.overflow) return;
-    if (count > LIVE_CORNERS || count + 1u > LIVE_WORDS - live.count) {
-        live.overflow = 1;
-        return;
-    }
+    if (count < 3 || count > LIVE_CORNERS || count + 1u > LIVE_WORDS - live.count)
+        return 0;
     live.words[live.count++] = live_header(record, count);
     copy_bytes((u8 *)(live.words + live.count), (const u8 *)xy, count * 4u);
     live.count += count;
+    return 1;
 }
 
 typedef u8 *(__attribute__((fastcall)) *sim_polygon)(u8 *, u32, u8 *, u32, u32,
                                                     const short *);
+typedef u8 *(__attribute__((fastcall)) *sim_points)(u8 *, u32, u8 *, u32, u32,
+                                                   const short *, u32);
+
+/* A zero count runs the game's palette lookup and record initialization,
+ * then returns before allocating edges. Keep the original clipped calls
+ * locally until fill so a full buffer can still produce an indexed frame.
+ * The pixmap owns the records until then, but xy and sizes are temporary. */
+/* The third word is zero for polygons, a positive 16-bit side length
+ * for fixed points, or a flag for sizes following the point pairs. */
+enum { LIVE_FACE = 0, LIVE_VARIABLE_POINTS = 0x10000 };
+
+static void live_fallback(void)
+{
+    u8 *p = live.target;
+    live.target = 0;
+    u16 priority = read16(p + 6);
+    for (u32 i = 0; i < live.saved;) {
+        u8 *record = (u8 *)live.clipped[i++];
+        u32 args = live.clipped[i++], size = live.clipped[i++];
+        u16 colour = args >> 16, count = (u16)args;
+        const short *xy = (const short *)(live.clipped + i);
+        i += count;
+        u32 mapped = read32(record + 4);
+        *(u16 *)(p + 6) = read16(record + 2);
+        if (size == LIVE_FACE) {
+            ((sim_polygon)(live.image + 0x1c9b0))(p, 0, record, colour, count, xy);
+        } else {
+            int variable = size == LIVE_VARIABLE_POINTS;
+            if (variable) {
+                size = (u32)(live.clipped + i);
+                i += (count + 1u) / 2;
+            }
+            sim_points draw = (sim_points)(live.image + (variable ? 0x1d1e0 : 0x1cfe0));
+            draw(p, 0, record, colour, count, xy, size);
+        }
+        write32(record + 4, mapped);
+    }
+    *(u16 *)(p + 6) = priority;
+}
+
+static int live_defer(u8 *p, u8 *record, u16 colour, u16 count, const short *xy,
+                      u32 size, int variable)
+{
+    if (p != live.target) return 0;
+    u32 sizes = variable ? (count + 1u) / 2 : 0;
+    if (3u + count + sizes > LIVE_WORDS - live.saved) {
+        live_fallback();
+        return 0;
+    }
+    live.clipped[live.saved++] = (u32)record;
+    live.clipped[live.saved++] = ((u32)colour << 16) | count;
+    live.clipped[live.saved++] = variable ? LIVE_VARIABLE_POINTS : (u16)size;
+    copy_bytes((u8 *)(live.clipped + live.saved), (const u8 *)xy, 4u * count);
+    live.saved += count;
+    if (variable) {
+        copy_bytes((u8 *)(live.clipped + live.saved), (const u8 *)size, 2u * count);
+        live.saved += sizes;
+    }
+    return 1;
+}
+
 enum {
     MODEL16 = 0x33eeb, MODEL32 = 0x3502b,
     SPECIAL16 = 0x33a6e, SPECIAL32 = 0x34bae
@@ -1431,27 +1491,38 @@ static u8 *__attribute__((fastcall))
 live_face(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy)
 {
     sim_polygon draw = (sim_polygon)(live.image + 0x1c9b0);
-    u8 *result = draw(p, unused, record, colour, count, xy);
-    if (result && p == live.target && !live.overflow) {
-        if (!live.face || !live_camera_polygon(record))
-            live_polygon(record, (u16)count, xy);
+    u32 saved = live.saved;
+    if (!live_defer(p, record, colour, count, xy, LIVE_FACE, 0))
+        return draw(p, unused, record, colour, count, xy);
+    u8 *result = draw(p, unused, record, colour, 0, xy);
+    if (!result) {
+        live.saved = saved;
+    } else if ((!live.face || !live_camera_polygon(record)) &&
+               !live_polygon(record, (u16)count, xy)) {
+        live_fallback();
     }
     return result;
 }
 
-typedef u8 *(__attribute__((fastcall)) *sim_points)(u8 *, u32, u8 *, u32, u32,
-                                                   const short *, u32);
 static u8 *live_points(u8 *p, u8 *record, u32 colour, u32 count, const short *xy,
                        u32 size, int variable)
 {
     sim_points draw = (sim_points)(live.image + (variable ? 0x1d1e0 : 0x1cfe0));
-    u8 *result = draw(p, 0, record, colour, count, xy, size);
-    if (result && p == live.target) {
-        for (u32 i = 0; i < (u16)count; ++i) {
-            int side = 4 * (variable ? ((const u16 *)size)[i] : (u16)size);
-            short x = xy[2*i], y = xy[2*i+1];
-            short square[] = {x,y, x+side,y, x+side,y+side, x,y+side};
-            live_polygon(record, 4, square);
+    u32 saved = live.saved;
+    if (!live_defer(p, record, colour, count, xy, size, variable))
+        return draw(p, 0, record, colour, count, xy, size);
+    u8 *result = draw(p, 0, record, colour, 0, xy, size);
+    if (!result) {
+        live.saved = saved;
+        return 0;
+    }
+    for (u32 i = 0; i < (u16)count; ++i) {
+        int side = 4 * (variable ? ((const u16 *)size)[i] : (u16)size);
+        short x = xy[2*i], y = xy[2*i+1];
+        short square[] = {x,y, x+side,y, x+side,y+side, x,y+side};
+        if (!live_polygon(record, 4, square)) {
+            live_fallback();
+            break;
         }
     }
     return result;
@@ -1483,20 +1554,61 @@ static void __attribute__((fastcall)) live_view(u8 *view, u32 unused, u8 *camera
         live.words[1] = (u16)((short)read16(view + 0x3c) >> 2) |
                         ((u32)((short)read16(view + 0x3e) >> 2) << 16);
         live.words[2] = 1u << ((read16(view + 0x44) + 4) & 31);
-        live.overflow = 0;
-        live.target = read16(view + 0x178) == 1 && read32(p + 8) &&
+        live.saved = 0;
+        live.target = read16(view + 0x178) == 1 && !read32(view + 0x17e) &&
+                      read32(p + 8) && read16(p + 0xc) == live.width &&
+                      read16(p + 0xe) <= live.height &&
                       live.words[2] <= 32767 ? p : 0;
+        /* FUN_1007ce20 normally shortens the viewport once it knows
+         * where the opaque panel starts. A centred panel leaves both
+         * margins exposed all the way to the bottom of a wide window. */
+        u8 *panel = (u8 *)read32(view + 0x4c);
+        if (live.target && wide_margin && panel) *(u16 *)(panel + 0x30) = 0;
     }
     ((sim_draw_view)(live.image + 0x39b90))(view, unused, camera);
 }
 
-static int install_live(struct pe32_module *dll)
+static u16 panel_key(const u8 *image, const u8 *p)
+{
+    return read16((u8 *)read32(p + 0x64) + 2 * read16(image + 0xc3778));
+}
+
+static void __attribute__((fastcall)) live_fill(u8 *p)
+{
+    /* A single flat span behind the panel keeps the dirty-span history
+     * and clears old HUD marks. The resolver needs a positive priority
+     * across every row, even in chase view with no panel edges. Use an
+     * already accepted colour to build the edges, then set the marker
+     * before resolution. Span colours contain two copies of the index. */
+    u8 backdrop[12];
+    if (p == live.target && live.saved) {
+        short w = read16(p + 0xc) * 4 - 1, h = read16(p + 0xe) * 4 - 1;
+        short quad[] = {0,0, w,0, w,h, 0,h};
+        sim_polygon draw = (sim_polygon)(live.image + 0x1c9b0);
+        u16 colour = live.clipped[1] >> 16;
+        /* Leave the glass bit clear and avoid both the panel key
+         * and zero (the untouched DirectDraw border). */
+        u32 marker = 1;
+        u16 key = panel_key(live.image, p);
+        while (marker < 256 && ((marker & p[0x92]) || marker * 257 == key)) ++marker;
+        if (marker < 256 && draw(p, 0, backdrop, colour, 4, quad)) {
+            *(u16 *)(backdrop + 2) = 1;
+            write32(backdrop + 4, marker * 257);
+        } else {
+            live_fallback();
+        }
+    }
+    ((sim_method)(live.image + 0x1c510))(p);
+}
+
+static int install_live(struct pe32_module *dll, u32 width, u32 height)
 {
     /* Leave the panel mask at 0x7cf66 to the span resolver. Rasterizing
      * it again would put key-coloured fringes around the instruments.
      * Verify every call before changing the loaded image. */
     static const struct { u32 site, original, hook; } calls[] = {
         {0x4a503, 0x39b90, (u32)live_view},
+        {0x1d468, 0x1c510, (u32)live_fill},
         {MODEL16, 0x1c6d0, (u32)live_model},
         {MODEL32, 0x1c6d0, (u32)live_model},
         {SPECIAL16, 0x1c6d0, (u32)live_model},
@@ -1514,6 +1626,8 @@ static int install_live(struct pe32_module *dll)
             return -1;
     }
     live.image = dll->image;
+    live.width = width ? width : 640;
+    live.height = height ? height : 480;
     for (unsigned i = 0; i < sizeof calls / sizeof *calls; ++i) {
         u8 *site = live.image + calls[i].site;
         write32(site + 1, calls[i].hook - (u32)(site + 5));
@@ -1529,7 +1643,7 @@ static void capture_mask(u8 *image, u8 *p, const u8 *pixels, u32 pitch,
 {
     u32 *span = (u32 *)read32(p + 0x1c);
     u32 rows = read16(p + 0xe);
-    u32 key = read16((u8 *)read32(p + 0x64) + 2 * read16(image + 0xc3778));
+    u32 key = panel_key(image, p);
     for (u32 y = 0; y < height; ++y) {
         u32 x = 0;
         if (y < rows) {
@@ -1826,7 +1940,7 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     }
     if (vr_desktop) vr_finish(palette);
     static u8 mask[A10_SCREEN_MAX_WIDTH * 870];
-    if (live.target && live.count > LIVE_PROJECTION && !live.overflow &&
+    if (live.target && live.count > LIVE_PROJECTION &&
         frame->width == read16(live.target + 0xc) &&
         frame->height >= read16(live.target + 0xe) &&
         frame->width <= A10_SCREEN_MAX_WIDTH && frame->height <= 870) {
@@ -1996,7 +2110,7 @@ int pe32_main(int argc, char **argv)
             print_error("PE32: --opengl requires the game and a mono desktop frame pipe\n");
             return 2;
         }
-        if (install_live(&modules[1]) < 0) {
+        if (install_live(&modules[1], screen_width, screen_height) < 0) {
             print_error("PE32: unexpected A10Sim.dll, cannot install OpenGL hooks\n");
             return 1;
         }
