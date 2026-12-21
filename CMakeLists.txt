@@ -13,10 +13,16 @@ target_compile_features(a10-bitmap-viewer PRIVATE c_std_11)
 target_compile_options(a10-bitmap-viewer PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-bitmap-viewer PRIVATE a10-indexed-surface)
 
+add_library(a10-db-mesh STATIC src/db_mesh.c)
+target_compile_features(a10-db-mesh PRIVATE c_std_11)
+target_compile_options(a10-db-mesh PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(a10-db-mesh PUBLIC src)
+target_link_libraries(a10-db-mesh PUBLIC m)
+
 add_executable(a10-model-viewer src/model_viewer.c)
 target_compile_features(a10-model-viewer PRIVATE c_std_11)
 target_compile_options(a10-model-viewer PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(a10-model-viewer PRIVATE SDL3::SDL3 m)
+target_link_libraries(a10-model-viewer PRIVATE SDL3::SDL3 a10-db-mesh)
 
 add_executable(a10-sdl-host src/sdl_host.c src/ui_layout.c src/ui_screens.c)
 target_compile_features(a10-sdl-host PRIVATE c_std_11)
@@ -106,4 +112,9 @@ if(BUILD_TESTING)
     add_test(NAME model-viewer
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_viewer.py"
                 "$<TARGET_FILE:a10-model-viewer>")
+    add_executable(test-db-mesh tests/test_db_mesh.c)
+    target_compile_features(test-db-mesh PRIVATE c_std_11)
+    target_compile_options(test-db-mesh PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(test-db-mesh PRIVATE a10-db-mesh)
+    add_test(NAME db-mesh COMMAND test-db-mesh)
 endif()

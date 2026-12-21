@@ -530,8 +530,9 @@ effects need more flight testing.
 - [ ] Fully reverse engineer and document the game's data formats.
   Mesh LODs, face lists, footer colours, the A-10 damage meshes, the
   control-surface vertex classes and the landing-gear parts are decoded
-  (see [mission-format.md](mission-format.md)); `tools/a10mesh.py` writes
-  OBJ and `a10-model-viewer` draws one mesh at a time. Still open: the live
+  (see [mission-format.md](mission-format.md)); `a10-model-viewer` draws
+  one mesh at a time from the database or from an OBJ written by
+  `tools/a10mesh.py`. Still open: the live
   aircraft record (position, velocity, which damage mesh is installed) and
   the 2D cockpit resources.
 - [ ] Rebuild the entire renderer in OpenGL, from terrain and aircraft

@@ -6,6 +6,8 @@ The geometry layout is documented in docs/mission-format.md. Examples:
     python3 -I tools/a10mesh.py FILE.db list
     python3 -I tools/a10mesh.py FILE.db extract a10 -o a10.obj
     python3 -I tools/a10mesh.py FILE.db extract-all -o out/ --lod 0
+
+View a mesh without writing OBJ: ``nix run .#a10-model-viewer -- FILE.db a10``.
 """
 import argparse
 import os

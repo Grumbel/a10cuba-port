@@ -86,9 +86,11 @@ length. `a10db.path_script` stops at the next file structure. On the
 A-10 that structure is LOD 2, which is filed before LOD 0.
 
 Extractor: `nix run .#a10mesh` (`tools/a10mesh.py`). It writes Wavefront
-OBJ/MTL in file position units. `nix run .#a10-model-viewer` draws an OBJ
-(orbit with the left button, wheel to zoom, `C` toggles back-face culling,
-`R` resets the camera).
+OBJ/MTL in file position units. `nix run .#a10-model-viewer` reads a `.db`
+directly (`FILE.db [NAME]`, left/right to change mesh, up/down to change
+LOD, `/` or Tab to find a name) and still draws an OBJ. Each leaf is shown
+in model space. Orbit with the left button, wheel to zoom, `C` toggles
+back-face culling, `R` resets the camera.
 
 ### LOD record (0x1c bytes, then payloads)
 

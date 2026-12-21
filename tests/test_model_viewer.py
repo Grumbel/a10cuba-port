@@ -27,6 +27,61 @@ def read_bmp(path):
     return rows
 
 
+def build_quad_db():
+    """Two leaves. ``red`` has an unlit red LOD 0 and a green LOD 1."""
+    magic = 0x1A4F92ED
+    one = 0x40000000
+    syms = b'root\0red\0green\0'
+    buf = bytearray(0xBC)
+    payloads = bytearray()
+
+    def add(blob):
+        off = 0xBC + len(payloads)
+        payloads.extend(blob)
+        return off
+
+    def add_lod(color):
+        hdr = add(bytes(0x1C))
+        verts = add(struct.pack('<12h', -1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0) +
+                    struct.pack('<3h', 0, 0, 0))
+        indices = add(struct.pack('<4H', 0, 1, 2, 3))
+        face = add(struct.pack('<HHIHHHHH', 0x80, color, indices, 4, 0, 0, 0, 0))
+        struct.pack_into('<BBHiihhIhhI', payloads, hdr - 0xBC, 3, 0, 0, 0, 1000,
+                         4, 0, verts, 1, 1, face)
+        return hdr
+
+    red0 = add_lod(0)
+    red1 = add_lod(1)
+    green0 = add_lod(2)
+    struct.pack_into('<IIHIHI', buf, 0, magic, 0x14, len(syms), 0, 2, 0)
+    struct.pack_into('<BBHHHIIIII', buf, 0x14, 1, 0, 0, 2, 0, 2, 0x34, 0, 0, 0)
+    struct.pack_into('<9i', buf, 0x34, one, 0, one, 0, one, 0, 0, 0, 0x7C)
+    struct.pack_into('<9i', buf, 0x58, one, 0, one, 0, one, 0, 0, 0, 0x9C)
+    struct.pack_into('<BBHHH', buf, 0x7C, 2, 0, syms.index(b'red\0'), 0, 0)
+    struct.pack_into('<III', buf, 0x7C + 0x14, red0, red1, 0)
+    struct.pack_into('<BBHHH', buf, 0x9C, 2, 0, syms.index(b'green\0'), 0, 0)
+    struct.pack_into('<III', buf, 0x9C + 0x14, green0, 0, 0)
+    footer = add(struct.pack('<BBBBH', 255, 0, 0, 0, 0))
+    add(struct.pack('<BBBBH', 0, 255, 0, 0, 0))
+    add(struct.pack('<BBBBH', 0, 0, 255, 0, 0))
+    symoff = add(syms)
+    struct.pack_into('<IIHIHI', buf, 0, magic, 0x14, len(syms), symoff, 3, footer)
+    return bytes(buf) + bytes(payloads)
+
+
+def run_viewer(args):
+    proc = subprocess.run(args, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise AssertionError('exit %s\n%s%s' % (proc.returncode, proc.stdout, proc.stderr))
+    return proc
+
+
+def assert_pixel(rows, xy, color, label):
+    x, y = xy
+    if rows[y][x] != color:
+        raise AssertionError('%s pixel %s is not %s' % (label, rows[y][x], color))
+
+
 def main():
     viewer = sys.argv[1]
     obj = """v -1 -1 0
@@ -46,11 +101,41 @@ f 1 2 3 4
         subprocess.run([viewer, str(root / 'quad.obj'), '--size', '64x48',
                         '--snapshot', str(snapshot)], check=True)
         rows = read_bmp(snapshot)
+        db_path = root / 'quad.db'
+        db_path.write_bytes(build_quad_db())
+        red = root / 'red.bmp'
+        proc = run_viewer([viewer, str(db_path), 'red', '--size', '64x48',
+                           '--snapshot', str(red)])
+        if 'red lod 0: 4 vertices, 2 triangles' not in proc.stdout:
+            raise AssertionError(proc.stdout)
+        red_rows = read_bmp(red)
+        green = root / 'green.bmp'
+        run_viewer([viewer, str(db_path), 'red', '--lod', '1', '--size', '64x48',
+                    '--snapshot', str(green)])
+        green_rows = read_bmp(green)
+        blue = root / 'blue.bmp'
+        run_viewer([viewer, str(db_path), 'green', '--size', '64x48',
+                    '--snapshot', str(blue)])
+        blue_rows = read_bmp(blue)
+        missing = subprocess.run([viewer, str(db_path), 'nope', '--snapshot',
+                                  str(root / 'missing.bmp')],
+                                 capture_output=True, text=True)
+        absent = subprocess.run([viewer, str(db_path), 'green', '--lod', '1',
+                                 '--snapshot', str(root / 'absent.bmp')],
+                                capture_output=True, text=True)
     if rows[0][0] != BACKGROUND:
         raise AssertionError('corner pixel %s is not the background' % (rows[0][0],))
     cx, cy = 32, 24
     if rows[cy][cx] != RED:
         raise AssertionError('centre pixel %s is not red' % (rows[cy][cx],))
+    assert_pixel(red_rows, (0, 0), BACKGROUND, 'database corner')
+    assert_pixel(red_rows, (cx, cy), RED, 'database red')
+    assert_pixel(green_rows, (cx, cy), (0, 255, 0), 'database lod 1')
+    assert_pixel(blue_rows, (cx, cy), (0, 0, 255), 'database green mesh')
+    if missing.returncode == 0 or 'no mesh named nope' not in missing.stderr:
+        raise AssertionError('missing mesh was accepted: %s' % missing.stderr)
+    if absent.returncode == 0 or 'LOD 1 is not present' not in absent.stderr:
+        raise AssertionError('missing lod was accepted: %s' % absent.stderr)
 
 
 if __name__ == '__main__':

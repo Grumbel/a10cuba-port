@@ -1,47 +1,22 @@
 /* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
+#include "db_mesh.h"
+
 #include <SDL3/SDL.h>
 
 #include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct {
-    float x, y, z;
-} Vec3;
-
-typedef struct {
-    float r, g, b;
-} Rgb;
-
-typedef struct {
     char *name;
     Rgb kd;
 } Material;
-
-typedef struct {
-    int i0, i1, i2;
-    Vec3 normal;
-    bool lit;
-    Rgb color;
-} Tri;
-
-typedef struct {
-    Vec3 *verts;
-    int nverts;
-    Vec3 *norms;
-    int nnorms;
-    Material *mats;
-    int nmats;
-    Tri *tris;
-    int ntris;
-    Vec3 center;
-    float radius;
-} Mesh;
 
 typedef struct {
     float yaw;
@@ -99,17 +74,6 @@ static void *grow(void *ptr, int count, int *cap, size_t elem)
     return out;
 }
 
-static void mesh_free(Mesh *mesh)
-{
-    for (int i = 0; i < mesh->nmats; ++i) {
-        free(mesh->mats[i].name);
-    }
-    free(mesh->verts);
-    free(mesh->norms);
-    free(mesh->mats);
-    free(mesh->tris);
-}
-
 static char *trim(char *s)
 {
     while (*s && isspace((unsigned char)*s)) {
@@ -152,17 +116,25 @@ static char *dup_text(const char *text)
     return out;
 }
 
-static Material *find_mat(Mesh *mesh, const char *name)
+static Material *find_mat(Material *mats, int nmats, const char *name)
 {
-    for (int i = 0; i < mesh->nmats; ++i) {
-        if (strcmp(mesh->mats[i].name, name) == 0) {
-            return &mesh->mats[i];
+    for (int i = 0; i < nmats; ++i) {
+        if (strcmp(mats[i].name, name) == 0) {
+            return &mats[i];
         }
     }
     return NULL;
 }
 
-static void load_mtl(Mesh *mesh, const char *path)
+static void free_mats(Material *mats, int nmats)
+{
+    for (int i = 0; i < nmats; ++i) {
+        free(mats[i].name);
+    }
+    free(mats);
+}
+
+static void load_mtl(Material **mats, int *nmats, int *cap, const char *path)
 {
     FILE *fp = fopen(path, "r");
     if (!fp) {
@@ -171,7 +143,6 @@ static void load_mtl(Mesh *mesh, const char *path)
     }
     char line[512];
     Material *cur = NULL;
-    int cap = 0;
     while (fgets(line, sizeof line, fp)) {
         char *s = trim(line);
         char *hash = strchr(s, '#');
@@ -180,8 +151,8 @@ static void load_mtl(Mesh *mesh, const char *path)
             s = trim(s);
         }
         if (strncmp(s, "newmtl ", 7) == 0) {
-            mesh->mats = grow(mesh->mats, mesh->nmats, &cap, sizeof(Material));
-            cur = &mesh->mats[mesh->nmats++];
+            *mats = grow(*mats, *nmats, cap, sizeof(Material));
+            cur = &(*mats)[(*nmats)++];
             cur->name = dup_text(s + 7);
             cur->kd = (Rgb){0.7f, 0.7f, 0.7f};
         } else if (cur && strncmp(s, "Kd ", 3) == 0) {
@@ -221,6 +192,11 @@ static int load_obj(Mesh *mesh, const char *path)
         return -1;
     }
     int vcap = 0, ncap = 0, tcap = 0;
+    Vec3 *norms = NULL;
+    int nnorms = 0;
+    Material *mats = NULL;
+    int nmats = 0, mcap = 0;
+    int rc = -1;
     Rgb color = {0.75f, 0.75f, 0.75f};
     char line[1024];
     char directory[1024];
@@ -233,19 +209,17 @@ static int load_obj(Mesh *mesh, const char *path)
         if (strncmp(s, "v ", 2) == 0) {
             Vec3 v;
             if (sscanf(s + 2, "%f %f %f", &v.x, &v.y, &v.z) != 3) {
-                fclose(fp);
-                return -1;
+                goto done;
             }
             mesh->verts = grow(mesh->verts, mesh->nverts, &vcap, sizeof(Vec3));
             mesh->verts[mesh->nverts++] = v;
         } else if (strncmp(s, "vn ", 3) == 0) {
             Vec3 v;
             if (sscanf(s + 3, "%f %f %f", &v.x, &v.y, &v.z) != 3) {
-                fclose(fp);
-                return -1;
+                goto done;
             }
-            mesh->norms = grow(mesh->norms, mesh->nnorms, &ncap, sizeof(Vec3));
-            mesh->norms[mesh->nnorms++] = vnorm(v);
+            norms = grow(norms, nnorms, &ncap, sizeof(Vec3));
+            norms[nnorms++] = vnorm(v);
         } else if (strncmp(s, "mtllib ", 7) == 0) {
             const char *name = trim(s + 7);
             size_t dlen = strlen(directory);
@@ -253,27 +227,24 @@ static int load_obj(Mesh *mesh, const char *path)
             char mtl[1024];
             if (dlen + 1 + nlen + 1 > sizeof mtl) {
                 fprintf(stderr, "material path is too long\n");
-                fclose(fp);
-                return -1;
+                goto done;
             }
             memcpy(mtl, directory, dlen);
             mtl[dlen] = '/';
             memcpy(mtl + dlen + 1, name, nlen + 1);
-            load_mtl(mesh, mtl);
+            load_mtl(&mats, &nmats, &mcap, mtl);
         } else if (strncmp(s, "usemtl ", 7) == 0) {
-            Material *mat = find_mat(mesh, trim(s + 7));
+            Material *mat = find_mat(mats, nmats, trim(s + 7));
             color = mat ? mat->kd : (Rgb){0.75f, 0.75f, 0.75f};
         } else if (strncmp(s, "f ", 2) == 0) {
             int idx[64], nidx[64], n = 0;
             char *tok = strtok(s + 2, " \t");
             while (tok && n < 64) {
                 if (parse_index(tok, &idx[n], &nidx[n]) != 0) {
-                    fclose(fp);
-                    return -1;
+                    goto done;
                 }
-                if (idx[n] > mesh->nverts || (nidx[n] && nidx[n] > mesh->nnorms)) {
-                    fclose(fp);
-                    return -1;
+                if (idx[n] > mesh->nverts || (nidx[n] && nidx[n] > nnorms)) {
+                    goto done;
                 }
                 ++n;
                 tok = strtok(NULL, " \t");
@@ -284,7 +255,7 @@ static int load_obj(Mesh *mesh, const char *path)
             Vec3 normal = vec3(0, 0, 0);
             bool lit = nidx[0] > 0;
             if (lit) {
-                normal = mesh->norms[nidx[0] - 1];
+                normal = norms[nidx[0] - 1];
             }
             for (int k = 1; k + 1 < n; ++k) {
                 mesh->tris = grow(mesh->tris, mesh->ntris, &tcap, sizeof(Tri));
@@ -298,32 +269,17 @@ static int load_obj(Mesh *mesh, const char *path)
             }
         }
     }
-    fclose(fp);
     if (!mesh->nverts || !mesh->ntris) {
         fprintf(stderr, "%s has no triangles\n", path);
-        return -1;
+        goto done;
     }
-    Vec3 lo = mesh->verts[0], hi = mesh->verts[0];
-    for (int i = 1; i < mesh->nverts; ++i) {
-        Vec3 v = mesh->verts[i];
-        if (v.x < lo.x) lo.x = v.x;
-        if (v.y < lo.y) lo.y = v.y;
-        if (v.z < lo.z) lo.z = v.z;
-        if (v.x > hi.x) hi.x = v.x;
-        if (v.y > hi.y) hi.y = v.y;
-        if (v.z > hi.z) hi.z = v.z;
-    }
-    mesh->center = vec3((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f,
-                        (lo.z + hi.z) * 0.5f);
-    mesh->radius = 1.0f;
-    for (int i = 0; i < mesh->nverts; ++i) {
-        float d = sqrtf(vdot(vsub(mesh->verts[i], mesh->center),
-                             vsub(mesh->verts[i], mesh->center)));
-        if (d > mesh->radius) {
-            mesh->radius = d;
-        }
-    }
-    return 0;
+    mesh_finish(mesh);
+    rc = 0;
+done:
+    free(norms);
+    free_mats(mats, nmats);
+    fclose(fp);
+    return rc;
 }
 
 static Camera camera_fit(const Mesh *mesh, int width, int height)
@@ -499,12 +455,28 @@ static int write_bmp(const char *path, const unsigned char *pix, int width, int 
 }
 
 static int present(SDL_Renderer *renderer, SDL_Texture *texture,
-                   const unsigned char *pix, int width)
+                   const unsigned char *pix, int width,
+                   const char *status, const char *help)
 {
     if (!SDL_UpdateTexture(texture, NULL, pix, width * 3) ||
         !SDL_RenderClear(renderer) ||
-        !SDL_RenderTexture(renderer, texture, NULL, NULL) ||
-        !SDL_RenderPresent(renderer)) {
+        !SDL_RenderTexture(renderer, texture, NULL, NULL)) {
+        fprintf(stderr, "SDL render: %s\n", SDL_GetError());
+        return -1;
+    }
+    if (status && status[0]) {
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 190);
+        SDL_FRect bar = {0, 0, (float)width, 30};
+        SDL_RenderFillRect(renderer, &bar);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        SDL_RenderDebugText(renderer, 8, 6, status);
+        if (help && help[0]) {
+            SDL_RenderDebugText(renderer, 8, 16, help);
+        }
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+    }
+    if (!SDL_RenderPresent(renderer)) {
         fprintf(stderr, "SDL render: %s\n", SDL_GetError());
         return -1;
     }
@@ -516,10 +488,371 @@ static int parse_size(const char *text, int *width, int *height)
     return sscanf(text, "%dx%d", width, height) == 2 && *width > 0 && *height > 0;
 }
 
+static void usage(const char *argv0)
+{
+    fprintf(stderr,
+            "Usage: %s FILE.obj [--size WxH] [--snapshot OUT.bmp]\n"
+            "       %s FILE.db [NAME] [--lod 0|1|2] [--size WxH] [--snapshot OUT.bmp]\n"
+            "Drag with the left button to orbit, scroll to zoom, C toggles culling, R resets.\n"
+            "In a database, left/right changes mesh, up/down changes LOD, / or Tab finds a name.\n"
+            "With no NAME, the viewer opens a10 when that mesh is present.\n",
+            argv0, argv0);
+}
+
+static int file_is_db(const char *path)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        return -1;
+    }
+    unsigned char magic[4];
+    size_t n = fread(magic, 1, 4, fp);
+    fclose(fp);
+    if (n < 4) {
+        return 0;
+    }
+    uint32_t value = (uint32_t)magic[0] | ((uint32_t)magic[1] << 8) |
+                     ((uint32_t)magic[2] << 16) | ((uint32_t)magic[3] << 24);
+    return value == A10_DB_MAGIC ? 1 : 0;
+}
+
+static int name_match(const char *name, const char *query)
+{
+    size_t n = strlen(query);
+    if (n == 0) {
+        return 1;
+    }
+    for (const char *p = name; *p; ++p) {
+        size_t i = 0;
+        while (i < n && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)query[i])) {
+            ++i;
+        }
+        if (i == n) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int first_lod(const DbMeshInfo *info)
+{
+    for (int i = 0; i < 3; ++i) {
+        if (info->lod_off[i]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int lod_on(const DbMeshInfo *info, int prefer)
+{
+    if (prefer >= 0 && prefer < 3 && info->lod_off[prefer]) {
+        return prefer;
+    }
+    return first_lod(info);
+}
+
+static int step_lod(const DbMeshInfo *info, int lod, int dir)
+{
+    for (int n = 1; n <= 3; ++n) {
+        int cand = lod + dir * n;
+        cand %= 3;
+        if (cand < 0) {
+            cand += 3;
+        }
+        if (info->lod_off[cand]) {
+            return cand;
+        }
+    }
+    return lod;
+}
+
+static int step_wrap(const DbFile *db, int index, int dir, const char *query)
+{
+    int i = index;
+    for (int n = 0; n < db->nmeshes; ++n) {
+        i += dir;
+        if (i < 0) {
+            i = db->nmeshes - 1;
+        } else if (i >= db->nmeshes) {
+            i = 0;
+        }
+        if (name_match(db->meshes[i].name, query)) {
+            return i;
+        }
+    }
+    return index;
+}
+
+static int step_stop(const DbFile *db, int index, int dir, const char *query)
+{
+    int i = index + dir;
+    while (i >= 0 && i < db->nmeshes) {
+        if (name_match(db->meshes[i].name, query)) {
+            return i;
+        }
+        i += dir;
+    }
+    return index;
+}
+
+static int first_match(const DbFile *db, const char *query, int dir)
+{
+    int begin = dir > 0 ? 0 : db->nmeshes - 1;
+    for (int n = 0; n < db->nmeshes; ++n) {
+        int i = begin + dir * n;
+        if (name_match(db->meshes[i].name, query)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int select_mesh(DbFile *db, int index, int lod, Mesh *mesh, Camera *cam,
+                       Camera *home, int width, int height)
+{
+    Mesh next;
+    memset(&next, 0, sizeof next);
+    if (db_load(db, index, lod, &next) != 0) {
+        return -1;
+    }
+    mesh_free(mesh);
+    *mesh = next;
+    *cam = camera_fit(mesh, width, height);
+    *home = *cam;
+    printf("%s lod %d: %d vertices, %d triangles, radius %.2f\n",
+           db->meshes[index].name, lod, mesh->nverts, mesh->ntris, mesh->radius);
+    return 0;
+}
+
+static void set_title(SDL_Window *window, const DbFile *db, int index, int lod)
+{
+    char title[160];
+    snprintf(title, sizeof title, "%s  LOD %d", db->meshes[index].name, lod);
+    SDL_SetWindowTitle(window, title);
+}
+
+typedef struct {
+    DbFile *db;
+    int *index;
+    int *lod;
+    int *prefer;
+    Mesh *mesh;
+    Camera *cam;
+    Camera *home;
+    int width;
+    int height;
+    SDL_Window *window;
+    char *query;
+    int *qlen;
+    bool *searching;
+    bool *cull;
+    bool *dirty;
+    bool *hud;
+    bool *running;
+} Browse;
+
+static void show_index(Browse *b, int index)
+{
+    if (index < 0 || index == *b->index) {
+        return;
+    }
+    int lod = lod_on(&b->db->meshes[index], *b->prefer);
+    if (lod < 0 ||
+        select_mesh(b->db, index, lod, b->mesh, b->cam, b->home, b->width,
+                    b->height) != 0) {
+        return;
+    }
+    *b->index = index;
+    *b->lod = lod;
+    *b->dirty = true;
+    set_title(b->window, b->db, index, lod);
+}
+
+static void go_steps(Browse *b, int dir, int steps, int wrap)
+{
+    int index = *b->index;
+    for (int s = 0; s < steps; ++s) {
+        int next = wrap ? step_wrap(b->db, index, dir, b->query)
+                        : step_stop(b->db, index, dir, b->query);
+        if (next == index) {
+            break;
+        }
+        index = next;
+    }
+    show_index(b, index);
+}
+
+static void retarget(Browse *b)
+{
+    if (name_match(b->db->meshes[*b->index].name, b->query)) {
+        *b->hud = true;
+        return;
+    }
+    int found = first_match(b->db, b->query, 1);
+    if (found < 0) {
+        *b->hud = true;
+        return;
+    }
+    show_index(b, found);
+    if (!*b->dirty) {
+        *b->hud = true;
+    }
+}
+
+static int query_char(unsigned char c)
+{
+    return isalnum(c) || c == '_' || c == '.' || c == '-' || c == '~';
+}
+
+static void query_append(char *query, int *qlen, const char *text)
+{
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        if (*qlen + 1 >= 64) {
+            break;
+        }
+        if (!query_char(*p)) {
+            continue;
+        }
+        query[(*qlen)++] = (char)*p;
+    }
+    query[*qlen] = '\0';
+}
+
+static int nav_key(SDL_Keycode key)
+{
+    return key == SDLK_LEFT || key == SDLK_RIGHT || key == SDLK_UP ||
+           key == SDLK_DOWN || key == SDLK_PAGEUP || key == SDLK_PAGEDOWN ||
+           key == SDLK_HOME || key == SDLK_END || key == SDLK_BACKSPACE;
+}
+
+static void db_key(Browse *b, const SDL_KeyboardEvent *ev)
+{
+    SDL_Keycode key = ev->key;
+    if (ev->repeat && !nav_key(key)) {
+        return;
+    }
+    if (*b->searching) {
+        if (key == SDLK_BACKSPACE) {
+            if (*b->qlen > 0) {
+                b->query[--(*b->qlen)] = '\0';
+                retarget(b);
+            }
+            return;
+        }
+        if (key == SDLK_ESCAPE) {
+            b->query[0] = '\0';
+            *b->qlen = 0;
+            *b->searching = false;
+            SDL_StopTextInput(b->window);
+            retarget(b);
+            return;
+        }
+        if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_TAB) {
+            *b->searching = false;
+            SDL_StopTextInput(b->window);
+            *b->hud = true;
+            return;
+        }
+    } else {
+        if (key == SDLK_ESCAPE) {
+            *b->running = false;
+            return;
+        }
+        if (!ev->repeat && key == SDLK_C) {
+            *b->cull = !*b->cull;
+            *b->dirty = true;
+            return;
+        }
+        if (!ev->repeat && key == SDLK_R) {
+            *b->cam = *b->home;
+            *b->dirty = true;
+            return;
+        }
+        if (!ev->repeat && (key == SDLK_SLASH || key == SDLK_TAB ||
+                            (key == SDLK_F && (ev->mod & SDL_KMOD_CTRL)))) {
+            *b->searching = true;
+            SDL_StartTextInput(b->window);
+            *b->hud = true;
+            return;
+        }
+        if (key == SDLK_BACKSPACE && *b->qlen > 0) {
+            b->query[--(*b->qlen)] = '\0';
+            retarget(b);
+            return;
+        }
+    }
+    if (key == SDLK_LEFT) {
+        go_steps(b, -1, 1, 1);
+    } else if (key == SDLK_RIGHT) {
+        go_steps(b, 1, 1, 1);
+    } else if (key == SDLK_PAGEUP) {
+        go_steps(b, -1, 10, 0);
+    } else if (key == SDLK_PAGEDOWN) {
+        go_steps(b, 1, 10, 0);
+    } else if (key == SDLK_HOME) {
+        show_index(b, first_match(b->db, b->query, 1));
+    } else if (key == SDLK_END) {
+        show_index(b, first_match(b->db, b->query, -1));
+    } else if (key == SDLK_UP || key == SDLK_DOWN) {
+        int lod = step_lod(&b->db->meshes[*b->index], *b->lod, key == SDLK_UP ? -1 : 1);
+        if (lod == *b->lod) {
+            return;
+        }
+        if (select_mesh(b->db, *b->index, lod, b->mesh, b->cam, b->home, b->width,
+                        b->height) != 0) {
+            return;
+        }
+        *b->lod = lod;
+        *b->prefer = lod;
+        *b->dirty = true;
+        set_title(b->window, b->db, *b->index, lod);
+    }
+}
+
+static void overlay(const DbFile *db, int index, int lod, const Mesh *mesh,
+                    const char *query, bool searching, char *status, size_t status_n,
+                    char *help, size_t help_n)
+{
+    int which = 0;
+    int total = 0;
+    for (int i = 0; i < db->nmeshes; ++i) {
+        if (!name_match(db->meshes[i].name, query)) {
+            continue;
+        }
+        ++total;
+        if (i == index) {
+            which = total;
+        }
+    }
+    const char *name = db->meshes[index].name;
+    if (which > 0) {
+        snprintf(status, status_n, "%s  LOD %d (%d..%d)  %d verts  %d tris  %d/%d",
+                 name, lod, mesh->min_dist, mesh->max_dist, mesh->nverts,
+                 mesh->ntris, which, total);
+    } else {
+        snprintf(status, status_n, "%s  LOD %d (%d..%d)  %d verts  %d tris",
+                 name, lod, mesh->min_dist, mesh->max_dist, mesh->nverts, mesh->ntris);
+    }
+    if (searching) {
+        snprintf(help, help_n, which ? "find: %s" : "find: %s  (no match)", query);
+    } else if (query[0]) {
+        snprintf(help, help_n,
+                 "\"%s\"  left/right  up/down LOD  / find  Bksp  C cull  R reset",
+                 query);
+    } else {
+        snprintf(help, help_n,
+                 "left/right mesh  up/down LOD  / or Tab find  C cull  R reset");
+    }
+}
+
 int main(int argc, char **argv)
 {
-    const char *obj = NULL;
+    const char *file = NULL;
+    const char *mesh_name = NULL;
     const char *snapshot = NULL;
+    int lod_arg = -1;
     int width = 960;
     int height = 720;
     for (int i = 1; i < argc; ++i) {
@@ -530,31 +863,95 @@ int main(int argc, char **argv)
                 fprintf(stderr, "size must be WxH\n");
                 return 2;
             }
-        } else if (!obj) {
-            obj = argv[i];
+        } else if (strcmp(argv[i], "--lod") == 0 && i + 1 < argc) {
+            int value = -1;
+            if (sscanf(argv[++i], "%d", &value) != 1 || value < 0 || value > 2) {
+                fprintf(stderr, "lod must be 0, 1 or 2\n");
+                return 2;
+            }
+            lod_arg = value;
+        } else if (!file) {
+            file = argv[i];
+        } else if (!mesh_name) {
+            mesh_name = argv[i];
         } else {
-            obj = NULL;
+            file = NULL;
             break;
         }
     }
-    if (!obj) {
-        fprintf(stderr, "Usage: %s FILE.obj [--size WxH] [--snapshot OUT.bmp]\n",
-                argv[0]);
+    if (!file) {
+        usage(argv[0]);
         return 2;
     }
 
-    Mesh mesh;
-    if (load_obj(&mesh, obj) != 0) {
-        mesh_free(&mesh);
+    int kind = file_is_db(file);
+    if (kind < 0) {
+        fprintf(stderr, "cannot open %s\n", file);
         return 1;
     }
-    printf("%s: %d vertices, %d triangles, radius %.2f\n", obj, mesh.nverts,
-           mesh.ntris, mesh.radius);
-    Camera cam = camera_fit(&mesh, width, height);
+    DbFile database;
+    memset(&database, 0, sizeof database);
+    Mesh mesh;
+    memset(&mesh, 0, sizeof mesh);
+    Camera cam;
+    Camera home;
+    memset(&cam, 0, sizeof cam);
+    memset(&home, 0, sizeof home);
+    int index = 0;
+    int lod = 0;
+    int prefer = lod_arg >= 0 ? lod_arg : 0;
+    bool using_db = kind == 1;
+    if (using_db) {
+        if (db_open(file, &database) != 0) {
+            return 1;
+        }
+        if (mesh_name) {
+            index = db_find(&database, mesh_name);
+            if (index < 0) {
+                fprintf(stderr, "no mesh named %s\n", mesh_name);
+                db_close(&database);
+                return 1;
+            }
+        } else {
+            int a10 = db_find(&database, "a10");
+            index = a10 >= 0 ? a10 : 0;
+        }
+        if (lod_arg >= 0 && !database.meshes[index].lod_off[lod_arg]) {
+            fprintf(stderr, "LOD %d is not present on %s\n", lod_arg,
+                    database.meshes[index].name);
+            db_close(&database);
+            return 1;
+        }
+        lod = lod_on(&database.meshes[index], prefer);
+        if (lod < 0 ||
+            select_mesh(&database, index, lod, &mesh, &cam, &home, width, height) != 0) {
+            db_close(&database);
+            mesh_free(&mesh);
+            return 1;
+        }
+    } else {
+        if (mesh_name || lod_arg >= 0) {
+            usage(argv[0]);
+            return 2;
+        }
+        if (load_obj(&mesh, file) != 0) {
+            mesh_free(&mesh);
+            return 1;
+        }
+        printf("%s: %d vertices, %d triangles, radius %.2f\n", file, mesh.nverts,
+               mesh.ntris, mesh.radius);
+        cam = camera_fit(&mesh, width, height);
+        home = cam;
+    }
+
     unsigned char *pix = calloc((size_t)width * (size_t)height, 3);
     float *zbuf = calloc((size_t)width * (size_t)height, sizeof(float));
     if (!pix || !zbuf) {
         fprintf(stderr, "out of memory\n");
+        free(pix);
+        free(zbuf);
+        mesh_free(&mesh);
+        db_close(&database);
         return 1;
     }
     bool cull = true;
@@ -564,7 +961,14 @@ int main(int argc, char **argv)
         free(pix);
         free(zbuf);
         mesh_free(&mesh);
+        db_close(&database);
         return rc == 0 ? 0 : 1;
+    }
+    if (using_db) {
+        printf("%d meshes. Left/right steps, page up/down jumps 10, Home and End\n"
+               "jump to the ends, and up/down changes LOD.\n",
+               database.nmeshes);
+        printf("/ or Tab finds a name, ignoring case. C toggles culling, R resets the camera.\n");
     }
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -572,36 +976,76 @@ int main(int argc, char **argv)
         free(pix);
         free(zbuf);
         mesh_free(&mesh);
+        db_close(&database);
         return 1;
     }
-    SDL_Window *window = SDL_CreateWindow("A-10 Cuba! model viewer", width, height, 0);
+    char title[160];
+    if (using_db) {
+        snprintf(title, sizeof title, "%s  LOD %d", database.meshes[index].name, lod);
+    } else {
+        snprintf(title, sizeof title, "A-10 Cuba! model viewer");
+    }
+    SDL_Window *window = SDL_CreateWindow(title, width, height, 0);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
     SDL_Texture *texture = renderer
         ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24,
                             SDL_TEXTUREACCESS_STREAMING, width, height)
         : NULL;
-    if (!texture || present(renderer, texture, pix, width) != 0) {
+    char status[256];
+    char help[256];
+    const char *status_line = NULL;
+    const char *help_line = NULL;
+    if (using_db) {
+        overlay(&database, index, lod, &mesh, "", false, status, sizeof status,
+                help, sizeof help);
+        status_line = status;
+        help_line = help;
+    }
+    if (!texture || present(renderer, texture, pix, width, status_line, help_line) != 0) {
         fprintf(stderr, "SDL setup: %s\n", SDL_GetError());
+        free(pix);
+        free(zbuf);
+        mesh_free(&mesh);
+        db_close(&database);
         SDL_Quit();
         return 1;
     }
-    Camera home = cam;
+    char query[64];
+    query[0] = '\0';
+    int qlen = 0;
+    bool searching = false;
     bool dragging = false;
     bool running = true;
+    Browse browse = {
+        &database, &index, &lod, &prefer, &mesh, &cam, &home, width, height,
+        window, query, &qlen, &searching, &cull, NULL, NULL, &running
+    };
     while (running) {
         SDL_Event event;
         bool dirty = false;
+        bool hud = false;
+        browse.dirty = &dirty;
+        browse.hud = &hud;
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT ||
-                (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE)) {
+            if (event.type == SDL_EVENT_QUIT) {
                 running = false;
+            } else if (event.type == SDL_EVENT_KEY_DOWN && using_db) {
+                db_key(&browse, &event.key);
             } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-                if (event.key.key == SDLK_R) {
+                if (event.key.key == SDLK_ESCAPE) {
+                    running = false;
+                } else if (event.key.key == SDLK_R) {
                     cam = home;
                     dirty = true;
                 } else if (event.key.key == SDLK_C) {
                     cull = !cull;
                     dirty = true;
+                }
+            } else if (event.type == SDL_EVENT_TEXT_INPUT && using_db && searching) {
+                int before = qlen;
+                query_append(query, &qlen, event.text.text);
+                if (qlen != before) {
+                    retarget(&browse);
                 }
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                        event.button.button == SDL_BUTTON_LEFT) {
@@ -624,13 +1068,26 @@ int main(int argc, char **argv)
                 dirty = true;
             }
         }
+        if (using_db && (dirty || hud)) {
+            overlay(&database, index, lod, &mesh, query, searching, status,
+                    sizeof status, help, sizeof help);
+            status_line = status;
+            help_line = help;
+        }
         if (dirty) {
             raster(&mesh, &cam, pix, zbuf, width, height, cull);
-            if (present(renderer, texture, pix, width) != 0) {
+            if (present(renderer, texture, pix, width, status_line, help_line) != 0) {
+                break;
+            }
+        } else if (hud) {
+            if (present(renderer, texture, pix, width, status_line, help_line) != 0) {
                 break;
             }
         }
         SDL_Delay(10);
+    }
+    if (searching) {
+        SDL_StopTextInput(window);
     }
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);
@@ -639,5 +1096,6 @@ int main(int argc, char **argv)
     free(pix);
     free(zbuf);
     mesh_free(&mesh);
+    db_close(&database);
     return 0;
 }

@@ -14,7 +14,7 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 - Mapping the EXE and simulation DLL with the freestanding i386 loader (inspection only).
 - Displaying extracted indexed bitmaps with the SDL3 probe (`a10-bitmap-viewer`).
 - Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`: scene tree, unit placement, per-unit property/loadout tokens and path waypoint scripts. The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
-- Extracting 3D meshes from those databases with `nix run .#a10mesh` (OBJ/MTL) and inspecting them with `nix run .#a10-model-viewer`.
+- Inspecting 3D meshes in those databases with `nix run .#a10-model-viewer` (open a `.db` and a mesh name directly) and extracting OBJ/MTL with `nix run .#a10mesh`.
 - Unit tests for the Python tools and launcher (`python3 -m unittest discover -s tests -v`). They use synthetic data, not game files.
 
 **Incomplete or untested**
