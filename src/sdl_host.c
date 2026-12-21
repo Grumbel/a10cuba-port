@@ -9,6 +9,8 @@
 #include <SDL3/SDL.h>
 
 #include "gamepad_map.h"
+#include "live_frame.h"
+#include "model_gl.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
 #include "screen_tiers.h"
@@ -342,6 +344,7 @@ static int usage(const char *program, int status)
             "                     (default 2d with --vr, both with --vr-sim)\n"
             "  --vr-sim Y,P,R[,WxH]  preview yaw,pitch,roll in degrees without a headset\n"
             "                     optional size per eye, default 864x864, maximum 4096x4096\n"
+            "  --opengl           experimental desktop flight renderer (mono)\n"
             "  --stereo           side-by-side views (default 1280x480, scale 1)\n"
             "                     --screen sets the whole window, both eyes together\n"
             "  --eye-offset N     enable stereo with -128 to 128 camera units per eye\n"
@@ -383,6 +386,10 @@ int main(int argc, char **argv)
     char screen_arg[24];
     int win_w, win_h;
     int mission = 0, use_qemu = 1, max_frames = 0, scale = 0, frames = 0, status = 1;
+    bool opengl = false;
+    GlView *flight = NULL;
+    uint32_t *words = NULL;
+    uint8_t *mask = NULL;
     int stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
     char offset_arg[12];
     int vr_enabled = 0, vr_fd = -1;
@@ -423,6 +430,7 @@ int main(int argc, char **argv)
             simulation = argv[++i];
         }
         else if (!strcmp(argv[i], "--vr-mirror") && i + 1 < argc) mirror_arg = argv[++i];
+        else if (!strcmp(argv[i], "--opengl")) opengl = true;
         else if (!strcmp(argv[i], "--stereo")) {
             stereo_enabled = 1;
         }
@@ -441,6 +449,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) return usage(argv[0], 0);
         else return usage(argv[0], 2);
+    }
+    if (opengl && (vr_enabled || stereo_enabled)) {
+        fprintf(stderr, "--opengl requires a mono desktop view. Omit stereo and VR options.\n");
+        return 2;
     }
     if (vr_enabled && stereo_enabled) {
         fprintf(stderr, "OpenXR supplies both eye poses. Omit --stereo and --eye-offset in VR.\n");
@@ -588,6 +600,7 @@ int main(int argc, char **argv)
             argv_out[n++] = "--audio-fd"; argv_out[n++] = fd_audio;
             if (mission > 0) { argv_out[n++] = "--mission"; argv_out[n++] = mission_arg; }
             argv_out[n++] = "--screen"; argv_out[n++] = screen_arg;
+            if (opengl) argv_out[n++] = "--opengl";
             if (vr_enabled) {
                 argv_out[n++] = "--vr-fd"; argv_out[n++] = "6";
             } else if (eyes == 2) {
@@ -609,11 +622,23 @@ int main(int argc, char **argv)
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         goto done;
     }
-    if (vr_enabled) {
-        /* SDL draws menus and the flat cockpit with its own GL context.
-         * OpenXR can then blit the eyes to the same window without readback. */
+    if (opengl || vr_enabled) {
+        /* Menus use SDL's context. Flight rendering and the VR mirror
+         * each use their own context on the same window. */
         window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h, window_flags | SDL_WINDOW_OPENGL);
         renderer = window ? SDL_CreateRenderer(window, "opengl") : NULL;
+    }
+    if (opengl) {
+        flight = renderer ? gl_flight_open(window) : NULL;
+        if (!flight) {
+            fprintf(stderr, "OpenGL flight startup: %s\n", SDL_GetError());
+            goto done;
+        }
+        words = malloc(LIVE_WORDS * sizeof *words);
+        if (!words) goto done;
+        fprintf(stderr, "OpenGL flight: %s\n", gl_view_detail(flight));
+    }
+    if (vr_enabled) {
         if (!renderer || !vr_open(window, mailbox, simulation)) {
             fprintf(stderr, "VR startup: %s\n", SDL_GetError());
             goto done;
@@ -786,7 +811,8 @@ int main(int argc, char **argv)
             send_input(input_pipe[1], INPUT_UI_RESULT, header[1], (uint32_t)value);
             continue;
         }
-        if (header[0] != 0xa10f0001u || header[1] == 0 || header[2] == 0 ||
+        bool live = flight && header[0] == A10_LIVE_FRAME;
+        if ((!live && header[0] != 0xa10f0001u) || header[1] == 0 || header[2] == 0 ||
             header[1] > MAX_FRAME || header[2] > MAX_FRAME) {
             fprintf(stderr, "sdl_host: bad frame header\n");
             break;
@@ -796,6 +822,11 @@ int main(int argc, char **argv)
             height = (int)header[2];
             free(pixels); free(rgba);
             pixels = malloc((size_t)width * height);
+            if (flight) {
+                free(mask);
+                mask = malloc((size_t)width * height);
+                if (!mask) break;
+            }
             rgba = malloc((size_t)width * height * 4);
             if (texture) SDL_DestroyTexture(texture);
             texture = NULL;
@@ -819,7 +850,24 @@ int main(int argc, char **argv)
             !read_full(frame_pipe[0], pixels, (size_t)width * height)) {
             break;
         }
-        if (mirror == VR_MIRROR_2D) {
+        if (live) {
+            uint32_t info[2];
+            SDL_FRect dest;
+            if (!read_full(frame_pipe[0], info, sizeof info) ||
+                !info[0] || info[0] > LIVE_WORDS || info[1] > 255 ||
+                !read_full(frame_pipe[0], words, info[0] * sizeof *words) ||
+                !read_full(frame_pipe[0], mask, (size_t)width * height)) {
+                fprintf(stderr, "sdl_host: invalid OpenGL frame\n");
+                break;
+            }
+            const char *save = frames + 1 == max_frames ? snapshot : NULL;
+            if (!SDL_GetRenderLogicalPresentationRect(renderer, &dest) ||
+                gl_flight_present(flight, &dest, width, height, palette, pixels,
+                                  mask, info[1], words, info[0], save) != 0) {
+                fprintf(stderr, "OpenGL flight frame: %s\n", SDL_GetError());
+                break;
+            }
+        } else if (mirror == VR_MIRROR_2D) {
             for (size_t i = 0; i < (size_t)width * height; i++) {
                 const unsigned char *c = palette + pixels[i] * 4;
                 rgba[i] = 0xff000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
@@ -837,7 +885,7 @@ int main(int argc, char **argv)
                     fprintf(stderr, "VR snapshot unavailable: %s\n", SDL_GetError());
                     break;
                 }
-            } else if (snapshot) {
+            } else if (snapshot && !live) {
                 SDL_Surface *s = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_ARGB8888,
                                                        rgba, width * 4);
                 if (s) { SDL_SaveBMP(s, snapshot); SDL_DestroySurface(s); }
@@ -853,6 +901,8 @@ done:
     waitpid(child, NULL, 0);
     free(pixels); free(rgba);
     if (texture) SDL_DestroyTexture(texture);
+    free(mask); free(words);
+    gl_view_destroy(flight);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (vr_enabled) {
         vr_close();

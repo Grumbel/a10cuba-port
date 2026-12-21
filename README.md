@@ -1,27 +1,28 @@
 # A-10 Cuba! Linux port
 
-This project brings A-10 Cuba! to Linux. The game already runs under Wine through an isolated launcher; a fully native port is a longer-term goal. The original game binaries are 32-bit x86 Windows PE files, so going native requires substantial reverse engineering and replacement of Windows APIs.
+Run the original 32-bit Windows game on x86-64 Linux with the
+[experimental SDL3 runner](#play-with-the-native-runner-experimental)
+or the [isolated Wine launcher](#run-the-original-game-in-wine).
+Both paths require your own game files.
 
 ## Status
-
-**The game runs on Linux.** The original Windows game plays fine under Wine through the isolated launcher (`nix run .#a10cuba-wine`). The port work is in the surrounding pieces, which are still incomplete and not much tested: the launcher and UI around the game, and the sound, gamepad and display handling. A fully native build (no Wine) is a longer-term goal and does not exist yet.
 
 **Works**
 
 - Playing the original game under Wine via the launcher; see [launcher notes](docs/launcher.md) and [Wine baseline](docs/wine-baseline.md).
 - Extracting your own disc image into ignored local data (`scripts/extract-disc.sh`).
 - Inspecting PE resources and imports (`tools/pe_resources.py`, `tools/pe32_imports.py`).
-- Mapping the EXE and simulation DLL with the freestanding i386 loader (inspection only).
+- Playing missions with the native i386 runner and SDL3, including an [experimental OpenGL flight renderer](#opengl-flight-renderer).
 - Displaying extracted indexed bitmaps with the SDL3 probe (`a10-bitmap-viewer`).
 - Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`, and dumping a whole database to text with `tools/a10export.py` (symbols, colours, every node, placements, tokens and mesh LODs). The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
 - Viewing individual meshes and [static scenes with terrain](#view-a-mission-scene) in OpenGL ES 2 or OpenGL 3.3, and extracting OBJ/MTL with `nix run .#a10mesh`.
-- Unit tests for the Python tools and launcher (`python3 -m unittest discover -s tests -v`). They use synthetic data, not game files.
+- Unit tests for the Python tools and launcher (`python3 -m unittest discover -s tests -v`). Some integration tests also run when local game files are available.
 
 **Incomplete or untested**
 
 - The launcher and surrounding UI are unfinished and have had little testing beyond basic runs.
 - Wine support is x86-64 Linux only and needs a graphical display.
-- Native execution without Wine is not there: most Windows imports are unresolved, so the native loader only inspects the binaries and `--link` is expected to fail. The SDL3 probe is not the game.
+- The native runner still uses the original EXE and simulation DLL. Some Windows APIs are stubs.
 - The mission format is only partly understood (position units and axes, mission-to-`missN` mapping, some tokens; `.dmo`/`.rec` unanalysed). Every byte of the six shipped databases is claimed by the reader. Mesh LOD geometry, footer colours, the A-10 damage meshes and the landing gear are decoded; see [docs/mission-format.md](docs/mission-format.md).
 - `tools/a10export.py` writes a text dump. There is no `.db` writer yet, so that text is not loaded back into the game.
 
@@ -36,7 +37,7 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 
 ## Development environment
 
-Install Nix with flakes enabled, then run `nix develop` from this directory. The shell supplies SDL3, C/C++ build tools, binary inspection tools, Python, and 7-Zip. Ghidra can be used separately to inspect the executable and DLL. There is no native game build yet. Run `python3 -m unittest discover -s tests -v` to run the Python tests.
+Install Nix with flakes enabled, then run `nix develop` from this directory. The shell supplies SDL3, C/C++ build tools, binary inspection tools, Python, and 7-Zip. Ghidra can be used separately to inspect the executable and DLL. Run `python3 -m unittest discover -s tests -v` to run the Python tests.
 
 ## View a mission scene
 
@@ -102,10 +103,9 @@ two names that differ only by case, an exact spelling wins; an ambiguous
 non-exact lookup fails. Symlinks, non-ASCII case folding, 8.3 aliases and
 extended DOS wildcard semantics are not emulated. Other Windows drives,
 UNC paths and process-wide current-directory changes are unsupported.
-It **does not resolve the
-remaining Windows OS imports or execute the game**. See the
-[native runtime plan](docs/native-runtime-plan.md)
-for the exact scope and remaining work.
+The game launcher supplies an SDL host for rendering, input and sound.
+The [native runtime plan](docs/native-runtime-plan.md) describes the
+bootstrap and remaining work.
 
 On x86-64 Linux, Nix can compile the freestanding i386 bootstrap and run its
 current inspection mode. It needs no 32-bit libc or SDL3, but the kernel must
@@ -116,7 +116,7 @@ support execution of 32-bit x86 ELF files. The proprietary game binaries are
 ```sh
 nix build .#a10cuba-native         # Compile the static Linux/i386 loader
 nix run .#a10cuba-native           # Map and inspect the EXE and simulation DLL
-nix run .#a10cuba-native -- --link  # Report unresolved Windows imports (expected to fail)
+nix run .#a10cuba-native -- --link  # Check import binding
 
 # Override the default extracted-data directory:
 A10_CUBA_DATA_DIR=/path/to/A-10Cuba nix run .#a10cuba-native
@@ -125,8 +125,8 @@ A10_CUBA_DATA_DIR=/path/to/A-10Cuba nix run .#a10cuba-native
 nix run .#a10cuba-native -- /path/to/A10Cuba.exe /path/to/A10Sim.dll
 ```
 
-The default command does **not** execute the game. `--run-entry` remains an
-experimental option for synthetic test images, not for the original EXE.
+The default mapping command only inspects the images. For interactive
+play, use `nix run .#a10cuba`.
 
 ```sh
 ./scripts/build-native-pe32.sh
@@ -137,12 +137,10 @@ python3 tools/pe32_imports.py data/disc/A-10Cuba/A10Cuba.exe
 python3 tools/pe32_imports.py data/disc/A-10Cuba/A10Sim.dll --json
 python3 tools/pe32_imports.py data/disc/A-10Cuba/A10Sim.dll --exports
 ./build/a10-pe32-native data/disc/A-10Cuba/A10Cuba.exe data/disc/A-10Cuba/A10Sim.dll
-# Attempt to bind imports, expected to fail until Win32 services are ported:
+# Bind imports without running the entry point
 ./build/a10-pe32-native data/disc/A-10Cuba/A10Cuba.exe data/disc/A-10Cuba/A10Sim.dll --link
 ```
 
-The mapping command (without `--link`) is **inspection only**. `--run-entry`
-is an experimental option intended for synthetic PE fixtures, **not** the game.
 Executing original 32-bit code requires Linux i386 ELF support; `qemu-i386`
 can run its tests if the local kernel does not support that mode. The import
 scanner is host-Python and needs neither 32-bit support nor Wine.
@@ -164,6 +162,21 @@ The game renders at the largest cockpit-art size that fits (640×480,
 it keeps that height and widens the 3D view to the screen's aspect, with the
 cockpit centred (1920×1080 renders at 1544×870). In a window, resizing takes
 effect when the next mission starts. See [docs/renderer-vr.md](docs/renderer-vr.md).
+
+### OpenGL flight renderer
+
+```sh
+nix run .#a10cuba -- --opengl --mission 1 --screen 1920x1080
+```
+
+Press **3** for chase view and **1** to return to the cockpit. OpenGL 3.3
+draws the live scenery and aircraft at the window's pixel resolution.
+The game still projects and clips polygons, chooses colours and draws
+the instruments and HUD at the cockpit tier. Its software renderer also
+runs to identify those overlays. See the [rendering notes](docs/renderer-vr.md#desktop-opengl-flight).
+
+This experiment supports a single desktop view. Omit `--opengl` for the
+original software renderer, side-by-side stereo or VR.
 
 ### Experimental side-by-side stereo
 

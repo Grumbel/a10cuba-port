@@ -750,6 +750,17 @@ static int triangulate(Mesh *mesh, int *vcap, int *tcap, const int *poly, int n,
     return 0;
 }
 
+int mesh_append_face(Mesh *mesh, int *vcap, int *tcap, const Vec3 *vertices,
+                     int count, Rgb color)
+{
+    int poly[150];
+    if (count < 3 || count > (int)(sizeof poly / sizeof *poly)) return -1;
+    for (int i = 0; i < count; ++i) {
+        if (add_vert(mesh, vcap, vertices[i], &poly[i]) != 0) return -1;
+    }
+    return triangulate(mesh, vcap, tcap, poly, count, (Vec3){0}, false, true, color);
+}
+
 static float dist3(Vec3 a, Vec3 b)
 {
     float dx = a.x - b.x;

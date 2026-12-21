@@ -4,11 +4,12 @@
 #ifndef A10_VR_PROTOCOL_H
 #define A10_VR_PROTOCOL_H
 
+#include "live_frame.h"
+
 /* Shared by the SDL host and the i386 renderer. Either can claim a
  * pending REQUEST. The host can refresh it with a newer pose until
  * the runner claims it and publishes both views together as READY. */
 enum { VR_IDLE, VR_REQUEST, VR_BUSY, VR_READY };
-enum { VR_CLEAR, VR_PANEL, VR_GLASS, VR_OVERLAY };
 /* The private VR pixmap uses quarter-pixel coordinates in signed shorts.
  * Reserve space for the DLL's 1000-entry active edge list per scanline,
  * including the count and terminal span. Only written pages are backed. */

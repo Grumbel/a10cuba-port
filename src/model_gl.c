@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "model_gl.h"
+#include "live_frame.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -27,6 +28,8 @@ enum {
     GL_TEXTURE_2D = 0x0DE1,
     GL_UNSIGNED_BYTE = 0x1401,
     GL_FLOAT = 0x1406,
+    GL_RED = 0x1903,
+    GL_R8 = 0x8229,
     GL_RGBA = 0x1908,
     GL_NEAREST = 0x2600,
     GL_TEXTURE_MAG_FILTER = 0x2800,
@@ -280,6 +283,12 @@ typedef struct {
 struct GlView {
     SDL_Window *window;
     SDL_GLContext ctx;
+    bool owns_window;
+    unsigned flight_prog, flight_tex[3];
+    int u_tint;
+    GlMesh stream;
+    Mesh frame;
+    int vcap, tcap;
     GlFns gl;
     int es;
     int internal_rgba;
@@ -581,7 +590,7 @@ static void write_vert(GpuVert *vert, Vec3 p, const Tri *tri)
     vert->two_sided = tri->two_sided;
 }
 
-static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh)
+static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh, bool stream)
 {
     GpuVert *data;
     size_t tri_verts;
@@ -591,7 +600,7 @@ static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh)
         return 0;
     }
     tri_verts = (size_t)mesh->ntris * 3u;
-    line_verts = (size_t)mesh->ntris * 6u;
+    line_verts = stream ? 0 : (size_t)mesh->ntris * 6u;
     size_t count = tri_verts + line_verts + (size_t)mesh->npoints;
     data = malloc(count * sizeof *data);
     if (!data) {
@@ -617,6 +626,7 @@ static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh)
             write_vert(&corner[k], mesh->verts[idx[k]], tri);
         }
         memcpy(data + (size_t)t * 3, corner, sizeof corner);
+        if (stream) continue;
         GpuVert *lines = data + tri_verts + (size_t)t * 6;
         for (k = 0; k < 3; ++k) {
             lines[k * 2] = corner[k];
@@ -639,7 +649,7 @@ static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh)
     v->gl.BindBuffer(GL_ARRAY_BUFFER, gpu->vbo);
     v->gl.BufferData(GL_ARRAY_BUFFER,
                      (ptrdiff_t)(count * sizeof *data), data,
-                     GL_STATIC_DRAW);
+                     stream ? GL_STREAM_DRAW : GL_STATIC_DRAW);
     free(data);
     gpu->triangle_verts = mesh->ntris * 3;
     return gl_ok(v, "mesh upload");
@@ -771,7 +781,7 @@ static int version_ok(const char *text, int es, int *es_major)
     return major > 3 || (major == 3 && minor >= 3);
 }
 
-static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
+static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es, bool owns_window)
 {
     static const char *mesh_attrib[] = {"a_pos", "a_n", "a_color", "a_lit", "a_pixels",
                                         "a_two_sided"};
@@ -788,10 +798,11 @@ static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
     int min_h;
     if (!v) {
         SDL_GL_DestroyContext(ctx);
-        SDL_DestroyWindow(window);
+        if (owns_window) SDL_DestroyWindow(window);
         SDL_SetError("out of memory");
         return NULL;
     }
+    v->owns_window = owns_window;
     v->window = window;
     v->ctx = ctx;
     if (!SDL_GL_MakeCurrent(window, ctx)) {
@@ -868,7 +879,7 @@ static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
     if (min_h > 48) {
         min_h = 48;
     }
-    SDL_SetWindowMinimumSize(window, min_w, min_h);
+    if (owns_window) SDL_SetWindowMinimumSize(window, min_w, min_h);
     SDL_GL_SetSwapInterval(1);
     return v;
 }
@@ -896,7 +907,7 @@ static GlView *try_open(int es, int hidden, const char *title, int width,
         SDL_DestroyWindow(window);
         return NULL;
     }
-    view = finish_view(window, ctx, es);
+    view = finish_view(window, ctx, es, true);
     if (!view) {
         snprintf(err, err_n, "%s", SDL_GetError());
         return NULL;
@@ -956,6 +967,10 @@ void gl_view_destroy(GlView *view)
         }
     }
     free_meshes(view);
+    if (view->flight_prog) view->gl.DeleteProgram(view->flight_prog);
+    if (view->flight_tex[0]) view->gl.DeleteTextures(3, view->flight_tex);
+    if (view->stream.vbo) view->gl.DeleteBuffers(1, &view->stream.vbo);
+    mesh_free(&view->frame);
     if (view->blit_vbo) {
         view->gl.DeleteBuffers(1, &view->blit_vbo);
     }
@@ -984,7 +999,7 @@ void gl_view_destroy(GlView *view)
     if (view->ctx) {
         SDL_GL_DestroyContext(view->ctx);
     }
-    if (view->window) {
+    if (view->owns_window) {
         SDL_DestroyWindow(view->window);
     }
     free(view);
@@ -1025,7 +1040,7 @@ int gl_view_begin(GlView *view, const Scene *scene, int epoch, int width, int he
         }
         view->nmeshes = scene->nmeshes;
         for (int i = 0; i < scene->nmeshes; ++i) {
-            if (upload_mesh(view, &view->meshes[i], &scene->meshes[i]) != 0) {
+            if (upload_mesh(view, &view->meshes[i], &scene->meshes[i], false) != 0) {
                 return -1;
             }
         }
@@ -1166,4 +1181,146 @@ int gl_view_present(GlView *view, const char *status, const char *help)
         return -1;
     }
     return gl_ok(view, "present");
+}
+
+/* The mesh pass stores the index in R and coverage in G. Apply the
+ * glass bit to the newly rasterized index before looking up the colour.
+ * Preserve the indexed frame wherever the sim painted 2D artwork. */
+static const char *FLIGHT_FS =
+    "#version 330 core\n"
+    "in vec2 v_uv;\n"
+    "out vec4 frag_color;\n"
+    "uniform sampler2D world, picture, mask, palette;\n"
+    "uniform int tint;\n"
+    "void main() {\n"
+    "  vec2 p = vec2(v_uv.x, 1.0 - v_uv.y);\n"
+    "  vec2 scene = texture(world, v_uv).rg;\n"
+    "  int layer = int(round(texture(mask, p).r * 255.0));\n"
+    "  int index = int(round(texture(picture, p).r * 255.0));\n"
+    "  if (scene.g > 0.5 && (layer == 0 || layer == 2)) {\n"
+    "    index = int(round(scene.r * 255.0));\n"
+    "    if (layer == 2) index |= tint;\n"
+    "  }\n"
+    "  frag_color = vec4(texelFetch(palette, ivec2(index, 0), 0).rgb, 1.0);\n"
+    "}\n";
+
+GlView *gl_flight_open(SDL_Window *window)
+{
+    static const char *attrib[] = {"a_pos", "a_uv"};
+    static const char *samplers[] = {"world", "picture", "mask", "palette"};
+    set_attrs(0);
+    SDL_GLContext ctx = SDL_GL_CreateContext(window);
+    SDL_GL_ResetAttributes();
+    if (!ctx) return NULL;
+    GlView *v = finish_view(window, ctx, 0, false);
+    if (!v) return NULL;
+    if (link_program(v, TEX_VS_GL, FLIGHT_FS, attrib, 2, &v->flight_prog) != 0) {
+        fail_view(v);
+        return NULL;
+    }
+    v->gl.UseProgram(v->flight_prog);
+    for (int i = 0; i < 4; ++i)
+        v->gl.Uniform1i(uniform_of(v, v->flight_prog, samplers[i]), i);
+    v->u_tint = uniform_of(v, v->flight_prog, "tint");
+    v->gl.GenTextures(3, v->flight_tex);
+    if (gl_ok(v, "flight setup") != 0) {
+        fail_view(v);
+        return NULL;
+    }
+    return v;
+}
+
+static int flight_mesh(GlView *v, const uint32_t *words, unsigned count)
+{
+    Mesh *mesh = &v->frame;
+    mesh->nverts = mesh->ntris = 0;
+    for (unsigned i = 0; i < count;) {
+        uint32_t header = words[i++];
+        unsigned n = header & 255;
+        if (n < 3 || n > LIVE_CORNERS || n > count - i) {
+            SDL_SetError("bad live polygon size");
+            return -1;
+        }
+        /* The span resolver chooses the greatest signed priority.
+           It can revisit earlier layers, including inside one mesh. */
+        float z = -(float)(int16_t)(header >> 16) / 32768.0f;
+        Rgb index = {((header >> 8) & 255) / 255.0f, 1, 0};
+        Vec3 corners[LIVE_CORNERS];
+        for (unsigned k = 0; k < n; ++k) {
+            uint32_t point = words[i++];
+            corners[k] = (Vec3){(int16_t)point * 0.25f, (int16_t)(point >> 16) * 0.25f, z};
+        }
+        if (mesh_append_face(mesh, &v->vcap, &v->tcap, corners, (int)n, index) != 0) {
+            SDL_SetError("could not triangulate flight scene");
+            return -1;
+        }
+    }
+    return upload_mesh(v, &v->stream, mesh, true);
+}
+
+static int flight_snapshot(GlView *v, const char *path, int w, int h)
+{
+    SDL_Surface *surface = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) return -1;
+    v->gl.ReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, surface->pixels);
+    bool ok = gl_ok(v, "flight readback") == 0 &&
+              SDL_FlipSurface(surface, SDL_FLIP_VERTICAL) && SDL_SaveBMP(surface, path);
+    SDL_DestroySurface(surface);
+    return ok ? 0 : -1;
+}
+
+int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
+                      const unsigned char *palette, const unsigned char *pixels,
+                      const unsigned char *mask, unsigned tint,
+                      const uint32_t *words, unsigned count, const char *snapshot)
+{
+    int w, h;
+    if (!SDL_GetWindowSizeInPixels(v->window, &w, &h) ||
+        !SDL_GL_MakeCurrent(v->window, v->ctx)) return -1;
+    int dw = (int)dest->w, dh = (int)dest->h;
+    if (dw <= 0 || dh <= 0) return 0;
+    bind_vao(v);
+    v->gl.ActiveTexture(GL_TEXTURE0);
+    if (ensure_fbo(v, dw, dh) != 0 || flight_mesh(v, words, count) != 0) return -1;
+    v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
+    v->gl.Viewport(0, 0, dw, dh);
+    v->gl.Enable(GL_DEPTH_TEST);
+    v->gl.ClearColor(0, 0, 0, 1);
+    v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    v->gl.UseProgram(v->mesh_prog);
+    /* The span filler rounds x down and y up. Move its sample
+       locations onto GL pixel centres at the original resolution. */
+    const float mvp[16] = {
+        2.0f / width, 0, 0, 0,
+        0, -2.0f / height, 0, 0,
+        0, 0, 1, 0,
+        -1 - 1.0f / width, 1 - 1.0f / height, 0, 1
+    };
+    v->gl.UniformMatrix4fv(v->u_mvp, 1, 0, mvp);
+    bind_mesh_attribs(v, v->stream.vbo);
+    v->gl.DrawArrays(GL_TRIANGLES, 0, v->stream.triangle_verts);
+
+    v->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    v->gl.Disable(GL_DEPTH_TEST);
+    v->gl.Clear(GL_COLOR_BUFFER_BIT);
+    v->gl.Viewport((int)dest->x, h - dh - (int)dest->y, dw, dh);
+    v->gl.UseProgram(v->flight_prog);
+    v->gl.Uniform1i(v->u_tint, (int)tint);
+    v->gl.BindTexture(GL_TEXTURE_2D, v->color);
+    for (int i = 0; i < 3; ++i) {
+        v->gl.ActiveTexture(GL_TEXTURE0 + 1 + i);
+        v->gl.BindTexture(GL_TEXTURE_2D, v->flight_tex[i]);
+        tex_params(v);
+        if (i == 2) {
+            v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 1, 0, GL_RGBA,
+                             GL_UNSIGNED_BYTE, palette);
+        } else {
+            v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED,
+                             GL_UNSIGNED_BYTE, i == 0 ? pixels : mask);
+        }
+    }
+    draw_quad(v, -1, -1, 1, 1, 0, 0, 1, 1);
+    if (gl_ok(v, "flight composite") != 0 ||
+        (snapshot && flight_snapshot(v, snapshot, w, h) != 0)) return -1;
+    return SDL_GL_SwapWindow(v->window) ? 0 : -1;
 }

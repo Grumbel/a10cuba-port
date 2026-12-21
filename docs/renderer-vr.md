@@ -311,6 +311,52 @@ is tied to the simulation objects and to the 2D cockpit.
   several views exists, but every target gets the same projection.
 * No textured spans have been seen so far. That has not been confirmed.
 
+## Desktop OpenGL flight
+
+```sh
+nix run .#a10cuba -- --opengl --mission 1 --screen 1920x1080
+```
+
+This path shares the model viewer's triangulation, mesh upload and
+OpenGL backend. The running simulation supplies the polygons, including
+the current aircraft pose, damage, LOD, lighting and palette remaps. A
+mission needs no separate database selection or reconstruction from
+static placements.
+
+* In the i386 runner, `live_view` wraps the call at `0x1004a503` and
+  selects the main single-window pixmap. `install_live` verifies every
+  relative call before changing the loaded DLL. The files stay untouched.
+* Calls at `0x1001c7ad`, `0x1001c999` and `0x1003075e` submit clipped
+  faces and backgrounds to `FUN_1001c9b0`. After it returns, each
+  accepted record has a signed priority at +2 and the mapped colour at
+  +4. The vertex buffer holds signed x,y pairs in quarter pixels, relative
+  to the top left. The two calls at `0x1001ccf0` and `0x1001cdba` submit
+  fixed and variable size point squares. The panel mask at `0x1007cf66`
+  only participates in software composition.
+* The runner sends the stream with the corresponding DirectDraw picture
+  and palette in a single pipe message (`src/live_frame.h`). The original
+  edge and span processing still runs. As in VR, the host needs a mask
+  distinguishing the panel, HUD glass, other overlays and clear pixels.
+  The runner compares the completed spans with the final indexed picture
+  to obtain it. Frames without a supported view or exceeding the stream
+  capacity use the regular indexed presentation.
+* `gl_flight_present` draws a streamed mesh at the display resolution.
+  `FUN_10051dc0` chooses the highest priority among overlapping faces.
+  Encoding that priority as GL depth preserves the game's ordering even
+  when a later submission belongs behind an earlier one. The framebuffer
+  holds palette indices and a coverage flag. A full-screen pass keeps the
+  original panel, overlays and uncovered pixels, applies the glass bit
+  to the GL image and looks up the current palette. Flight snapshots
+  capture the composited window including letterboxing.
+* Projection and clipping still use the game's fixed-point precision.
+  Edge rounding can differ by a pixel. The stream has no camera-space
+  depth for changing the viewpoint or drawing a second eye. Stereo and
+  OpenXR continue to use their existing paths.
+
+CTest's `flight-gl` feeds the host synthetic overlapping faces and masks.
+With local game files, `python3 -m unittest discover -s tests -v` also
+checks a live mission at a resolution larger than the cockpit art.
+
 ## Side-by-side prototype
 
 Run `nix run .#a10cuba -- --mission 1 --stereo` for parallel viewing.
@@ -551,7 +597,7 @@ effects need more flight testing.
   Mesh LODs, face lists, footer colours, the A-10 damage meshes, the
   control-surface vertex classes and the landing-gear parts are decoded
   (see [mission-format.md](mission-format.md)); `a10-model-viewer` draws
-  one mesh at a time from the database or from an OBJ written by
+  individual meshes and static groups from a database or a mesh from an OBJ written by
   `tools/a10mesh.py`, with OpenGL ES 2 or desktop OpenGL 3.3.
   Still open: the live
   aircraft record (position, velocity, which damage mesh is installed) and

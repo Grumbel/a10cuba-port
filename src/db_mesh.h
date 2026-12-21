@@ -90,6 +90,10 @@ typedef struct {
     int ngroups;
 } DbFile;
 
+/* Append a flat polygon of up to 150 vertices, splitting concave faces as needed. The
+   capacities track the growable vertex and triangle arrays. */
+int mesh_append_face(Mesh *mesh, int *vcap, int *tcap, const Vec3 *vertices,
+                     int count, Rgb color);
 void mesh_free(Mesh *mesh);
 void mesh_finish(Mesh *mesh);
 

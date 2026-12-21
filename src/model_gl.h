@@ -19,6 +19,12 @@ typedef enum { PASS_DEPTH, PASS_COLOUR, PASS_WIRE, PASS_POINTS } DrawPass;
 #define DEPTH_SLOPE_FACTOR 0.01f
 
 GlView *gl_view_open(const char *title, int width, int height, int hidden);
+/* Use a separate desktop GL context on the SDL host's existing window. */
+GlView *gl_flight_open(SDL_Window *window);
+int gl_flight_present(GlView *view, const SDL_FRect *dest, int width, int height,
+                      const unsigned char *palette, const unsigned char *pixels,
+                      const unsigned char *mask, unsigned tint,
+                      const uint32_t *words, unsigned count, const char *snapshot);
 void gl_view_destroy(GlView *view);
 SDL_Window *gl_view_window(const GlView *view);
 const char *gl_view_name(const GlView *view);

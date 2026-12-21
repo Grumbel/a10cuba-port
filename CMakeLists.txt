@@ -19,15 +19,20 @@ target_compile_options(a10-db-mesh PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(a10-db-mesh PUBLIC src)
 target_link_libraries(a10-db-mesh PUBLIC m)
 
-add_executable(a10-model-viewer src/model_viewer.c src/model_gl.c)
+add_library(a10-model-gl STATIC src/model_gl.c)
+target_compile_features(a10-model-gl PRIVATE c_std_11)
+target_compile_options(a10-model-gl PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(a10-model-gl PUBLIC SDL3::SDL3 a10-db-mesh)
+
+add_executable(a10-model-viewer src/model_viewer.c)
 target_compile_features(a10-model-viewer PRIVATE c_std_11)
 target_compile_options(a10-model-viewer PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(a10-model-viewer PRIVATE SDL3::SDL3 a10-db-mesh)
+target_link_libraries(a10-model-viewer PRIVATE a10-model-gl)
 
 add_executable(a10-sdl-host src/sdl_host.c src/ui_layout.c src/ui_screens.c)
 target_compile_features(a10-sdl-host PRIVATE c_std_11)
 target_compile_options(a10-sdl-host PRIVATE -Wall -Wextra)
-target_link_libraries(a10-sdl-host PRIVATE SDL3::SDL3)
+target_link_libraries(a10-sdl-host PRIVATE a10-model-gl)
 
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
@@ -112,6 +117,10 @@ if(BUILD_TESTING)
     add_test(NAME bitmap-render
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_bitmap_render.py"
                 "$<TARGET_FILE:a10-bitmap-viewer>")
+    add_test(NAME flight-gl
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_flight_gl.py"
+                "$<TARGET_FILE:a10-sdl-host>")
+    set_tests_properties(flight-gl PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME model-viewer
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_viewer.py"
                 "$<TARGET_FILE:a10-model-viewer>")

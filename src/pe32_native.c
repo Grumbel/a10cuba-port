@@ -27,6 +27,7 @@
 #include "screen_tiers.h"
 #include "stereo.h"
 #include "vr_protocol.h"
+#include "live_frame.h"
 #include "ui_layout.h"
 
 typedef unsigned char u8;
@@ -801,7 +802,8 @@ static void dump_frame(const struct pe32_ddraw_frame *frame)
 }
 
 /* SDL front end link: frames go out on frame_fd as {magic, width, height,
- * palette[256*4], pixels[width*height]}. Cursor changes are
+ * palette[256*4], pixels[width*height]}. See live_frame.h for the
+ * optional GL extension. Cursor changes are
  * {0xa10f0003, kind, a} and, for a colour cursor, {height, hot_x, hot_y}
  * plus ARGB pixels. Input records {type, a, b, 0} arrive on input_fd. */
 static s32 frame_fd = -1, input_fd = -1, audio_fd = -1;
@@ -1343,39 +1345,147 @@ static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
     stereo.draw(view, 0, camera);
 }
 
+/* Capture the primary view at the last polygon boundary, after clipping
+ * and palette allocation. The original routines must still build their
+ * edge lists for visibility bookkeeping and cockpit composition. */
+static struct {
+    u8 *image, *target;
+    u32 count, words[LIVE_WORDS];
+    int overflow;
+} live;
+
+static void live_polygon(const u8 *record, u16 count, const short *xy)
+{
+    if (count < 3 || live.overflow) return;
+    if (count > LIVE_CORNERS || count + 1u > LIVE_WORDS - live.count) {
+        live.overflow = 1;
+        return;
+    }
+    live.words[live.count++] = ((u32)read16(record + 2) << 16) |
+                               ((u32)record[4] << 8) | count;
+    copy_bytes((u8 *)(live.words + live.count), (const u8 *)xy, count * 4u);
+    live.count += count;
+}
+
+typedef u8 *(__attribute__((fastcall)) *sim_polygon)(u8 *, u32, u8 *, u32, u32,
+                                                    const short *);
+static u8 *__attribute__((fastcall))
+live_face(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy)
+{
+    sim_polygon draw = (sim_polygon)(live.image + 0x1c9b0);
+    u8 *result = draw(p, unused, record, colour, count, xy);
+    if (result && p == live.target) live_polygon(record, (u16)count, xy);
+    return result;
+}
+
+typedef u8 *(__attribute__((fastcall)) *sim_points)(u8 *, u32, u8 *, u32, u32,
+                                                   const short *, u32);
+static u8 *live_points(u8 *p, u8 *record, u32 colour, u32 count, const short *xy,
+                       u32 size, int variable)
+{
+    sim_points draw = (sim_points)(live.image + (variable ? 0x1d1e0 : 0x1cfe0));
+    u8 *result = draw(p, 0, record, colour, count, xy, size);
+    if (result && p == live.target) {
+        for (u32 i = 0; i < (u16)count; ++i) {
+            int side = 4 * (variable ? ((const u16 *)size)[i] : (u16)size);
+            short x = xy[2*i], y = xy[2*i+1];
+            short square[] = {x,y, x+side,y, x+side,y+side, x,y+side};
+            live_polygon(record, 4, square);
+        }
+    }
+    return result;
+}
+
+static u8 *__attribute__((fastcall))
+live_fixed(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy, u32 size)
+{
+    (void)unused;
+    return live_points(p, record, colour, count, xy, size, 0);
+}
+
+static u8 *__attribute__((fastcall))
+live_scaled(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy, u32 sizes)
+{
+    (void)unused;
+    return live_points(p, record, colour, count, xy, sizes, 1);
+}
+
+static void __attribute__((fastcall)) live_view(u8 *view, u32 unused, u8 *camera)
+{
+    u8 *registry = (u8 *)read32(live.image + 0xb1a4c);
+    u8 *p = (u8 *)read32(view + 0x18);
+    if (p && registry && p == (u8 *)read32(registry)) {
+        live.count = 0;
+        live.overflow = 0;
+        live.target = read16(view + 0x178) == 1 && read32(p + 8) ? p : 0;
+    }
+    ((sim_draw_view)(live.image + 0x39b90))(view, unused, camera);
+}
+
+static int install_live(struct pe32_module *dll)
+{
+    /* Leave the panel mask at 0x7cf66 to the span resolver. Rasterizing
+     * it again would put key-coloured fringes around the instruments.
+     * Verify every call before changing the loaded image. */
+    static const struct { u32 site, original, hook; } calls[] = {
+        {0x4a503, 0x39b90, (u32)live_view},
+        {0x1c7ad, 0x1c9b0, (u32)live_face},
+        {0x1c999, 0x1c9b0, (u32)live_face},
+        {0x3075e, 0x1c9b0, (u32)live_face},
+        {0x1ccf0, 0x1cfe0, (u32)live_fixed},
+        {0x1cdba, 0x1d1e0, (u32)live_scaled},
+    };
+    if (dll->size < 0xc377a) return -1;
+    for (unsigned i = 0; i < sizeof calls / sizeof *calls; ++i) {
+        u8 *site = dll->image + calls[i].site;
+        if (*site != 0xe8 || read32(site + 1) != calls[i].original - calls[i].site - 5)
+            return -1;
+    }
+    live.image = dll->image;
+    for (unsigned i = 0; i < sizeof calls / sizeof *calls; ++i) {
+        u8 *site = live.image + calls[i].site;
+        write32(site + 1, calls[i].hook - (u32)(site + 5));
+    }
+    return 0;
+}
+
 /* The desktop fill leaves the panel under mask-colour spans untouched.
  * Read that colour through the current palette remap. A tint bit at
  * pixmap+0x92 distinguishes HUD glass from the world behind it. */
-static void vr_capture_panel(u8 *p)
+static void capture_mask(u8 *image, u8 *p, const u8 *pixels, u32 pitch,
+                         u32 width, u32 height, u8 *mask)
 {
     u32 *span = (u32 *)read32(p + 0x1c);
     u32 rows = read16(p + 0xe);
-    u32 key = read16((u8 *)read32(p + 0x64) + 2 * read16(stereo.image + 0xc3778));
-    u8 *pixels = (u8 *)read32(p + 8);
-    for (u32 y = 0; y < VR_HEIGHT; ++y) {
+    u32 key = read16((u8 *)read32(p + 0x64) + 2 * read16(image + 0xc3778));
+    for (u32 y = 0; y < height; ++y) {
         u32 x = 0;
         if (y < rows) {
             u32 count = *span++;
             while (count--) {
                 u32 run = *span++;
-                while (x < (run >> 16) && x < VR_WIDTH) {
-                    u32 pos = y * VR_WIDTH + x++;
-                    if ((u16)run == key) vr->mask[pos] = VR_PANEL;
-                    else if (pixels[pos] == (u8)run) vr->mask[pos] = VR_CLEAR;
-                    else if (pixels[pos] == ((u8)run | p[0x92])) vr->mask[pos] = VR_GLASS;
-                    else vr->mask[pos] = VR_OVERLAY;
+                while (x < (run >> 16) && x < width) {
+                    u32 pos = y * width + x;
+                    u8 pixel = pixels[y * pitch + x++];
+                    if ((u16)run == key) mask[pos] = LIVE_PANEL;
+                    else if (pixel == (u8)run) mask[pos] = LIVE_WORLD;
+                    else if (pixel == ((u8)run | p[0x92])) mask[pos] = LIVE_GLASS;
+                    else mask[pos] = LIVE_OVERLAY;
                 }
             }
         }
-        while (x < VR_WIDTH) vr->mask[y * VR_WIDTH + x++] = VR_PANEL;
+        while (x < width) mask[y * width + x++] = LIVE_PANEL;
     }
-    copy_bytes(vr->panel, pixels, sizeof vr->panel);
 }
 
 static void vr_finish(const u8 *palette)
 {
     copy_bytes(vr->palette, palette, sizeof vr->palette);
-    if (vr->panel_focal) vr_capture_panel(vr_desktop);
+    if (vr->panel_focal) {
+        copy_bytes(vr->panel, (u8 *)read32(vr_desktop + 8), sizeof vr->panel);
+        capture_mask(stereo.image, vr_desktop, vr->panel, VR_WIDTH,
+                     VR_WIDTH, VR_HEIGHT, vr->mask);
+    }
     vr_desktop = 0;
     __atomic_store_n(&vr->state, VR_READY, __ATOMIC_RELEASE);
 }
@@ -1643,11 +1753,27 @@ static void host_present(const struct pe32_ddraw_frame *frame)
         palette[y] = frame->palette ? frame->palette[y] : (unsigned char)(y / 4);
     }
     if (vr_desktop) vr_finish(palette);
+    static u8 mask[A10_SCREEN_MAX_WIDTH * 870];
+    if (live.target && live.count && !live.overflow &&
+        frame->width == read16(live.target + 0xc) &&
+        frame->height >= read16(live.target + 0xe) &&
+        frame->width <= A10_SCREEN_MAX_WIDTH && frame->height <= 870) {
+        header[0] = A10_LIVE_FRAME;
+        capture_mask(live.image, live.target, frame->pixels, frame->pitch,
+                     frame->width, frame->height, mask);
+    }
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
     for (y = 0; y < frame->height; y++) {
         write_all(frame_fd, frame->pixels + y * frame->pitch, frame->width);
     }
+    if (header[0] == A10_LIVE_FRAME) {
+        u32 info[2] = {live.count, live.target[0x92]};
+        write_all(frame_fd, info, sizeof info);
+        write_all(frame_fd, live.words, live.count * sizeof *live.words);
+        write_all(frame_fd, mask, frame->width * frame->height);
+    }
+    live.target = 0;
     audio_pump();
     host_input_poll();
 }
@@ -1680,6 +1806,7 @@ static const char runner_usage[] =
     "  --link            also bind imports and report missing Win32 APIs\n"
     "  --run-entry       link and run the EXE\n"
     "  --mission N       start mission N (1-16) without the mission screen\n"
+    "  --opengl          stream live polygons to the SDL host\n"
     "  --stereo          draw side by side (--screen is per eye)\n"
     "  --vr-fd FD        shared OpenXR mailbox from the SDL host\n"
     "  --eye-offset N    stereo, -128 to 128 per eye (default 16, negative for cross-eye)\n"
@@ -1698,7 +1825,7 @@ int pe32_main(int argc, char **argv)
 {
     struct pe32_module modules[2] = { {0}, {0} };
     int module_count = 0, link = 0, execute = 0, i;
-    int stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
+    int opengl = 0, stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
     unsigned screen_width = 0, screen_height = 0;
     saved_argc = argc;
     saved_argv = argv;
@@ -1724,6 +1851,8 @@ int pe32_main(int argc, char **argv)
         if (strings_equal(argv[i], "--run-entry")) {
             execute = 1;
             link = 1;
+        } else if (strings_equal(argv[i], "--opengl")) {
+            opengl = 1;
         } else if (strings_equal(argv[i], "--stereo")) {
             stereo_enabled = 1;
         } else if (strings_equal(argv[i], "--eye-offset") && i + 1 < argc) {
@@ -1789,6 +1918,16 @@ int pe32_main(int argc, char **argv)
     if (!module_count) {
         print_error("PE32: missing IMAGE\n");
         return 2;
+    }
+    if (opengl) {
+        if (stereo_enabled || vr || module_count != 2 || frame_fd < 0) {
+            print_error("PE32: --opengl requires the game and a mono desktop frame pipe\n");
+            return 2;
+        }
+        if (install_live(&modules[1]) < 0) {
+            print_error("PE32: unexpected A10Sim.dll, cannot install OpenGL hooks\n");
+            return 1;
+        }
     }
     if (vr && (stereo_enabled || frame_fd < 0 ||
                screen_width != VR_WIDTH || screen_height != VR_HEIGHT)) {
