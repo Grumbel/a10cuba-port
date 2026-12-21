@@ -90,7 +90,7 @@ OBJ/MTL in file position units. `nix run .#a10-model-viewer` reads a `.db`
 directly (`FILE.db [NAME]`, left/right to change mesh, up/down to change
 LOD, `/` or Tab to find a name) and still draws an OBJ. Each leaf is shown
 in model space. Orbit with the left button, wheel to zoom, `C` toggles
-back-face culling, `R` resets the camera.
+back-face culling, `R` resets the camera. The window can be resized.
 
 ### LOD record (0x1c bytes, then payloads)
 

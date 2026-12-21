@@ -454,6 +454,47 @@ static int write_bmp(const char *path, const unsigned char *pix, int width, int 
     return 0;
 }
 
+/* Rebuild the software frame for a new pixel size. Returns 1 if the size
+   changed, 0 if it did not, and -1 if the new frame could not be allocated.
+   On failure the previous frame is left in place. */
+static int frame_resize(SDL_Renderer *renderer, SDL_Texture **texture,
+                        unsigned char **pix, float **zbuf, int *width, int *height,
+                        int new_w, int new_h)
+{
+    if (new_w <= 0 || new_h <= 0 || (new_w == *width && new_h == *height)) {
+        return 0;
+    }
+    if (new_w > 16384 || new_h > 16384) {
+        return 0;
+    }
+    size_t pixels = (size_t)new_w * (size_t)new_h;
+    unsigned char *next_pix = malloc(pixels * 3);
+    float *next_z = malloc(pixels * sizeof(float));
+    if (!next_pix || !next_z) {
+        free(next_pix);
+        free(next_z);
+        fprintf(stderr, "out of memory\n");
+        return -1;
+    }
+    SDL_Texture *next = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24,
+                                          SDL_TEXTUREACCESS_STREAMING, new_w, new_h);
+    if (!next) {
+        free(next_pix);
+        free(next_z);
+        fprintf(stderr, "SDL texture: %s\n", SDL_GetError());
+        return -1;
+    }
+    SDL_DestroyTexture(*texture);
+    *texture = next;
+    free(*pix);
+    free(*zbuf);
+    *pix = next_pix;
+    *zbuf = next_z;
+    *width = new_w;
+    *height = new_h;
+    return 1;
+}
+
 static int present(SDL_Renderer *renderer, SDL_Texture *texture,
                    const unsigned char *pix, int width,
                    const char *status, const char *help)
@@ -494,6 +535,7 @@ static void usage(const char *argv0)
             "Usage: %s FILE.obj [--size WxH] [--snapshot OUT.bmp]\n"
             "       %s FILE.db [NAME] [--lod 0|1|2] [--size WxH] [--snapshot OUT.bmp]\n"
             "Drag with the left button to orbit, scroll to zoom, C toggles culling, R resets.\n"
+            "The window can be resized.\n"
             "In a database, left/right changes mesh, up/down changes LOD, / or Tab finds a name.\n"
             "With no NAME, the viewer opens a10 when that mesh is present.\n",
             argv0, argv0);
@@ -853,6 +895,8 @@ int main(int argc, char **argv)
     const char *mesh_name = NULL;
     const char *snapshot = NULL;
     int lod_arg = -1;
+    int resize_w = 0;
+    int resize_h = 0;
     int width = 960;
     int height = 720;
     for (int i = 1; i < argc; ++i) {
@@ -861,6 +905,11 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
             if (!parse_size(argv[++i], &width, &height)) {
                 fprintf(stderr, "size must be WxH\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--resize") == 0 && i + 1 < argc) {
+            if (!parse_size(argv[++i], &resize_w, &resize_h)) {
+                fprintf(stderr, "resize must be WxH\n");
                 return 2;
             }
         } else if (strcmp(argv[i], "--lod") == 0 && i + 1 < argc) {
@@ -956,7 +1005,7 @@ int main(int argc, char **argv)
     }
     bool cull = true;
     raster(&mesh, &cam, pix, zbuf, width, height, cull);
-    if (snapshot) {
+    if (snapshot && resize_w == 0) {
         int rc = write_bmp(snapshot, pix, width, height);
         free(pix);
         free(zbuf);
@@ -985,12 +1034,26 @@ int main(int argc, char **argv)
     } else {
         snprintf(title, sizeof title, "A-10 Cuba! model viewer");
     }
-    SDL_Window *window = SDL_CreateWindow(title, width, height, 0);
+    SDL_Window *window = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
+    if (window) {
+        int min_w = width < 64 ? width : 64;
+        int min_h = height < 48 ? height : 48;
+        SDL_SetWindowMinimumSize(window, min_w, min_h);
+    }
     SDL_Texture *texture = renderer
         ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24,
                             SDL_TEXTUREACCESS_STREAMING, width, height)
         : NULL;
+    if (texture) {
+        int pixel_w = 0;
+        int pixel_h = 0;
+        if (SDL_GetWindowSizeInPixels(window, &pixel_w, &pixel_h) &&
+            frame_resize(renderer, &texture, &pix, &zbuf, &width, &height,
+                         pixel_w, pixel_h) == 1) {
+            raster(&mesh, &cam, pix, zbuf, width, height, cull);
+        }
+    }
     char status[256];
     char help[256];
     const char *status_line = NULL;
@@ -1010,6 +1073,32 @@ int main(int argc, char **argv)
         SDL_Quit();
         return 1;
     }
+    if (resize_w > 0) {
+        SDL_SetWindowSize(window, resize_w, resize_h);
+        SDL_Event pump;
+        while (SDL_PollEvent(&pump)) {
+            /* Drop the resize events. The pixel size is read below. */
+        }
+        int pixel_w = resize_w;
+        int pixel_h = resize_h;
+        SDL_GetWindowSizeInPixels(window, &pixel_w, &pixel_h);
+        if (frame_resize(renderer, &texture, &pix, &zbuf, &width, &height,
+                         pixel_w, pixel_h) == 1) {
+            raster(&mesh, &cam, pix, zbuf, width, height, cull);
+        }
+        if (snapshot) {
+            int rc = write_bmp(snapshot, pix, width, height);
+            SDL_DestroyTexture(texture);
+            SDL_DestroyRenderer(renderer);
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            free(pix);
+            free(zbuf);
+            mesh_free(&mesh);
+            db_close(&database);
+            return rc == 0 ? 0 : 1;
+        }
+    }
     char query[64];
     query[0] = '\0';
     int qlen = 0;
@@ -1026,9 +1115,19 @@ int main(int argc, char **argv)
         bool hud = false;
         browse.dirty = &dirty;
         browse.hud = &hud;
+        int pending_w = 0;
+        int pending_h = 0;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
+            } else if (event.type == SDL_EVENT_WINDOW_RESIZED ||
+                       event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+                int pixel_w = 0;
+                int pixel_h = 0;
+                if (SDL_GetWindowSizeInPixels(window, &pixel_w, &pixel_h)) {
+                    pending_w = pixel_w;
+                    pending_h = pixel_h;
+                }
             } else if (event.type == SDL_EVENT_KEY_DOWN && using_db) {
                 db_key(&browse, &event.key);
             } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
@@ -1067,6 +1166,13 @@ int main(int argc, char **argv)
                 }
                 dirty = true;
             }
+        }
+        if (pending_w > 0 &&
+            frame_resize(renderer, &texture, &pix, &zbuf, &width, &height,
+                         pending_w, pending_h) == 1) {
+            browse.width = width;
+            browse.height = height;
+            dirty = true;
         }
         if (using_db && (dirty || hud)) {
             overlay(&database, index, lod, &mesh, query, searching, status,

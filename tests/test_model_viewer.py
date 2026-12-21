@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Rasterize a synthetic quad and check the snapshot."""
+import os
 import struct
 import subprocess
 import sys
@@ -69,8 +70,8 @@ def build_quad_db():
     return bytes(buf) + bytes(payloads)
 
 
-def run_viewer(args):
-    proc = subprocess.run(args, capture_output=True, text=True)
+def run_viewer(args, env=None):
+    proc = subprocess.run(args, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
         raise AssertionError('exit %s\n%s%s' % (proc.returncode, proc.stdout, proc.stderr))
     return proc
@@ -117,6 +118,13 @@ f 1 2 3 4
         run_viewer([viewer, str(db_path), 'green', '--size', '64x48',
                     '--snapshot', str(blue)])
         blue_rows = read_bmp(blue)
+        resized = root / 'resized.bmp'
+        env = os.environ.copy()
+        env['SDL_VIDEODRIVER'] = 'dummy'
+        env['SDL_RENDER_DRIVER'] = 'software'
+        run_viewer([viewer, str(root / 'quad.obj'), '--size', '64x48',
+                    '--resize', '120x80', '--snapshot', str(resized)], env)
+        resized_rows = read_bmp(resized)
         missing = subprocess.run([viewer, str(db_path), 'nope', '--snapshot',
                                   str(root / 'missing.bmp')],
                                  capture_output=True, text=True)
@@ -132,6 +140,11 @@ f 1 2 3 4
     assert_pixel(red_rows, (cx, cy), RED, 'database red')
     assert_pixel(green_rows, (cx, cy), (0, 255, 0), 'database lod 1')
     assert_pixel(blue_rows, (cx, cy), (0, 0, 255), 'database green mesh')
+    if (len(resized_rows), len(resized_rows[0])) != (80, 120):
+        raise AssertionError('resized snapshot is %dx%d' %
+                             (len(resized_rows[0]), len(resized_rows)))
+    assert_pixel(resized_rows, (0, 0), BACKGROUND, 'resized corner')
+    assert_pixel(resized_rows, (60, 40), RED, 'resized centre')
     if missing.returncode == 0 or 'no mesh named nope' not in missing.stderr:
         raise AssertionError('missing mesh was accepted: %s' % missing.stderr)
     if absent.returncode == 0 or 'LOD 1 is not present' not in absent.stderr:
