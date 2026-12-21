@@ -14,6 +14,7 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 - Mapping the EXE and simulation DLL with the freestanding i386 loader (inspection only).
 - Displaying extracted indexed bitmaps with the SDL3 probe (`a10-bitmap-viewer`).
 - Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`: scene tree, unit placement, per-unit property/loadout tokens and path waypoint scripts. The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
+- Extracting 3D meshes from those databases with `tools/a10mesh.py` (OBJ/MTL) and inspecting them with `a10-model-viewer`.
 - Unit tests for the Python tools and launcher (`python3 -m unittest discover -s tests -v`). They use synthetic data, not game files.
 
 **Incomplete or untested**
@@ -21,7 +22,7 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 - The launcher and surrounding UI are unfinished and have had little testing beyond basic runs.
 - Wine support is x86-64 Linux only and needs a graphical display.
 - Native execution without Wine is not there: most Windows imports are unresolved, so the native loader only inspects the binaries and `--link` is expected to fail. The SDL3 probe is not the game.
-- The mission format is only partly understood (position units and axes, mission-to-`missN` mapping, footer, vertex scaling, some tokens; `.dmo`/`.rec` unanalysed). See "Open items" in [docs/mission-format.md](docs/mission-format.md).
+- The mission format is only partly understood (position units and axes, mission-to-`missN` mapping, some tokens; `.dmo`/`.rec` unanalysed). Mesh LOD geometry and footer colours are decoded; see [docs/mission-format.md](docs/mission-format.md).
 - There is no mission editor and no `.db` writer yet.
 
 ## Reference material

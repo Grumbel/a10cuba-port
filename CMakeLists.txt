@@ -13,6 +13,11 @@ target_compile_features(a10-bitmap-viewer PRIVATE c_std_11)
 target_compile_options(a10-bitmap-viewer PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-bitmap-viewer PRIVATE a10-indexed-surface)
 
+add_executable(a10-model-viewer src/model_viewer.c)
+target_compile_features(a10-model-viewer PRIVATE c_std_11)
+target_compile_options(a10-model-viewer PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(a10-model-viewer PRIVATE SDL3::SDL3 m)
+
 add_executable(a10-sdl-host src/sdl_host.c src/ui_layout.c src/ui_screens.c)
 target_compile_features(a10-sdl-host PRIVATE c_std_11)
 target_compile_options(a10-sdl-host PRIVATE -Wall -Wextra)
@@ -98,4 +103,7 @@ if(BUILD_TESTING)
     add_test(NAME bitmap-render
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_bitmap_render.py"
                 "$<TARGET_FILE:a10-bitmap-viewer>")
+    add_test(NAME model-viewer
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_viewer.py"
+                "$<TARGET_FILE:a10-model-viewer>")
 endif()

@@ -20,7 +20,7 @@ Game data must not be committed; the parser tests use synthetic data only.
 | 8 | u16 | symbol table size |
 | 0xa | u32 | symbol table file offset |
 | 0xe | u16 | footer entry count |
-| 0x10 | u32 | footer offset (6-byte entries, colour-like; role partial) |
+| 0x10 | u32 | footer offset (colour table; 6-byte records, see below) |
 
 All pointers in the file are absolute file offsets (the loader adds the
 mapped base, flag bit 0 of node byte 1 marks "relocated").
@@ -72,17 +72,100 @@ station concept as the `.lod` files. `AIM9L3/AIM9L4` and `Camera Pth1-3`
 appear as zero-arg tokens. Exact semantics of `side`, `targets`, `vrandom`
 are partial; compare against missions in-game to confirm.
 
+## Geometry leaves (models, terrain, paths) (verified)
+
+Every type-2 leaf can carry up to three levels of detail. The pointers at
+`+0x14`, `+0x18` and `+0x1c` are LOD 0, 1 and 2: nearest and most detailed
+first. A zero pointer means that level is absent. `+0x0c` on the leaf matches
+the far distance of the coarsest level present (the loader clamps it to
+`0x7ffffff`). `+0x20` is a token stream in the same grammar as a property
+block: model leaves store hardpoints (`sta(x, y, z)`), `class` and `gun`;
+path leaves store the waypoint script. The stream ends at the next structure.
+
+Extractor: `tools/a10mesh.py`. It writes Wavefront OBJ/MTL in file position
+units. `a10-model-viewer` draws an OBJ (orbit with the left button, wheel to
+zoom, `C` toggles back-face culling, `R` resets the camera).
+
+### LOD record (0x1c bytes, then payloads)
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0 | u8 | observed `3` |
+| 1 | u8 | flags; bit 0 is set once the loader has relocated pointers |
+| 4 | i32 | minimum display distance |
+| 8 | i32 | maximum display distance |
+| 0xc | i16 | vertex count |
+| 0xe | i16 | quantization exponent |
+| 0x10 | u32 | vertex payload |
+| 0x14 | i16 | number of root face chains |
+| 0x16 | i16 | face count |
+| 0x18 | u32 | face array |
+
+The vertex payload is `vertex count` signed 16-bit `x, y, z` triples,
+followed by `face count` signed 16-bit normals. A stored coordinate converts
+to the same units as `sta` arguments and scene-graph positions with
+`value * 2^(-exponent)`. A positive exponent means the int16 was shifted left
+to fill the 14-bit range (`FUN_1001e9c0`); a negative exponent means it was
+shifted right. Normals are Q14: a unit normal has length about 16384.
+Weapon-station coordinates on the A-10 sit inside the wing span produced by
+this scale. Whether those units are feet is still unconfirmed.
+
+When the `allLODs` symbol is not selected and LOD 2 exists, `FUN_1001e640`
+discards LOD 0 and shifts the other two down. The shipped A-10 (`a10`) is
+928/406, 327/150 and 55/25 vertices/faces, switching at 3000 and 15000.
+
+### Face record (0x12 bytes)
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0 | u16 | flags |
+| 2 | u16 | colour index into the footer |
+| 4 | u32 | index list (that many unsigned 16-bit vertex indices) |
+| 8 | u16 | index count |
+| 0xa | u16 | BSP child, or 0 |
+| 0xc | u16 | BSP child, or 0 |
+| 0xe | u16 | next face in the chain, or 0 |
+| 0x10 | u16 | low byte is a material class |
+
+Ordinary polygons repeat the first index at the end of the list. The draw
+walk in `FUN_100345c0` submits every index, so the repeat is a zero-length
+closing edge. A few outlines (shadows, some paths) are not closed; path
+leaves are often one face whose indices are `0 .. n-1` and whose `y` is 0.
+`FUN_100212f0` walks the BSP. Bit 0 of the flags draws the back side as well
+as the front. Bit 2 skips the lighting in `FUN_10020ec0` (the colour is used
+as stored). Bit 1 makes that walker skip emitting the polygon. Every face in
+the six shipped databases has in-range indices (67,451 faces checked).
+
+`FUN_10020ce0` builds the drawable kept at runtime. Vertex shorts stay in the
+mapped file. Each face is copied to a 20-byte record: flags, a back-face
+link initialised to `0x7fff` (or `0xffff` when bits `0x68` are clear), the
+colour, the index count, the index pointer, the two BSP children, the chain
+link, and the class (the low byte of the last disk field).
+
+### Footer colours (verified)
+
+The header's footer is a colour table, one 6-byte record per entry
+(`CubaModels.db` has 431). The database object copies the count to `+0x410`
+and the address to `+0x414`; `FUN_1007ac60` indexes that table.
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0 | u8 | red |
+| 1 | u8 | green |
+| 2 | u8 | blue |
+| 3 | u8 | flag (0, 1 and 3 occur; bit 0 is tested while drawing) |
+| 4 | u16 | symbol of the colour group (`mgColor`, `ground1`..`ground4`, `sky1`..`sky3`) |
+
+The A-10's main colour index 189 is `(46, 57, 27)`, an olive green, group
+`mgColor`.
+
 ## Path leaves (`cubaNoM`, type 2) (partial)
 
-Leaf header as above; `+0x14/+0x18/+0x1c` point to up to three LOD vertex
-blobs, `+0x20` points to a **waypoint script** stored just before LOD 0.
-The script is the same token stream, keyed by vertex label:
-`V1 takeOff alt(800) vel(280) V3 targets(1) V4 targets(11) V6 targets(0)
-V9 vel(200) V12 land` (taken from the A-10 wingman path). Labels `V<n>` are
-1-based indices into the LOD0 vertex list. Vertex data: signed 16-bit
-`x, 0, z` triples (12 vertices for the example), scaled by a per-LOD
-exponent (see `FUN_1001e740`); altitude comes from `alt(n)` tokens, not y.
-Geometry leaves (models, terrain) share this leaf container.
+Path leaves use the geometry container above. `+0x20` is the waypoint script,
+the same token stream, keyed by vertex label: `V1 takeOff alt(800) vel(280)
+V3 targets(1) V4 targets(11) V6 targets(0) V9 vel(200) V12 land` (taken from
+the A-10 wingman path). Labels `V<n>` are 1-based indices into the LOD 0
+vertex list. Altitude comes from `alt(n)` tokens, not from the vertex `y`.
 
 ## Mission editor implications
 
@@ -102,11 +185,10 @@ Geometry leaves (models, terrain) share this leaf container.
   terrain DB each mode uses.
 - Property-block length is not stored; the parser infers the end from the
   next known structure. The loader's real termination rule is unconfirmed.
-- Footer entries (6 bytes, colour-like, tied to `mgColor`), node `+8`
-  size/descendant count and the bounding word at `+0x1c`.
-- LOD vertex scaling for path/geometry leaves (`FUN_1001e740`), the
-  `+0x14/+0x18/+0x1c` pointer roles beyond LOD0, and leaf `+0xc/+0x10`
-  values (clamped to `0x7ffffff` by the loader).
+- Node `+8` size/descendant count, and leaf `+0x10` (a bound the loader
+  overwrites with `1000000000` for `alwaysActive` leaves).
+- What footer colour flag bit 0 changes in the palette, beyond being tested
+  at draw time.
 - Token semantics still unconfirmed in-game: `side`, `targets`, `vrandom`,
   `token`/`tok1`/`tok2`, `discovered`, `skipTo`, `time` vs `wait`.
 - Some depth-3 walks of the `WORLD` children (`qs12`, `qs13`, others) hit

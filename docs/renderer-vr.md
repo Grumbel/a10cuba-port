@@ -528,8 +528,10 @@ effects need more flight testing.
   head movements keep the canopy aligned with the panel and preserve
   eye separation.
 - [ ] Fully reverse engineer and document the game's data formats.
-  Build on the [mission format notes](mission-format.md), starting with
-  model geometry, coordinate scales, levels of detail and palette data.
+  Mesh LODs, face lists and footer colours are decoded (see
+  [mission-format.md](mission-format.md)); `tools/a10mesh.py` writes OBJ and
+  `a10-model-viewer` draws it. Still open: in-memory simulation state
+  (aircraft position, damage, moving parts) and the 2D cockpit resources.
 - [ ] Rebuild the entire renderer in OpenGL, from terrain and aircraft
   to sky, effects, cockpit instruments and HUD. Read object transforms
   from the simulation and compare reference views with the original.
