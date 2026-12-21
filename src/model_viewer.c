@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 
 #include <ctype.h>
+#include <float.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -363,7 +364,7 @@ static void plot_px(unsigned char *pix, float *zbuf, int width, int height,
         return;
     }
     at = y * width + x;
-    if (iz <= zbuf[at]) {
+    if (iz < zbuf[at]) {
         return;
     }
     zbuf[at] = iz;
@@ -445,6 +446,11 @@ static void fill_triangle(unsigned char *pix, float *zbuf, int width, int height
     if (fabsf(area) < 1e-4f) {
         return;
     }
+    /* As with glPolygonOffset, allow a fraction of a pixel along the
+       steeper projected depth gradient, plus interpolation roundoff. */
+    float dx = ((iz1 - iz0) * (s2y - s0y) - (iz2 - iz0) * (s1y - s0y)) / area;
+    float dy = ((s1x - s0x) * (iz2 - iz0) - (s2x - s0x) * (iz1 - iz0)) / area;
+    float bias = DEPTH_SLOPE_FACTOR * fmaxf(fabsf(dx), fabsf(dy));
     int minx = (int)fminf(s0x, fminf(s1x, s2x));
     int maxx = (int)fmaxf(s0x, fmaxf(s1x, s2x));
     int miny = (int)fminf(s0y, fminf(s1y, s2y));
@@ -465,8 +471,10 @@ static void fill_triangle(unsigned char *pix, float *zbuf, int width, int height
             }
             float iz = w0 * iz0 + w1 * iz1 + w2 * iz2;
             int at = y * width + x;
-            if (iz > zbuf[at]) {
-                zbuf[at] = iz;
+            /* Paint near ties in submission order, keeping the closest
+               reciprocal depth for subsequent comparisons. */
+            if (iz + bias >= zbuf[at] * (1.0f - 16 * FLT_EPSILON)) {
+                zbuf[at] = fmaxf(iz, zbuf[at]);
                 pix[at * 3] = rgb[0];
                 pix[at * 3 + 1] = rgb[1];
                 pix[at * 3 + 2] = rgb[2];
@@ -477,7 +485,7 @@ static void fill_triangle(unsigned char *pix, float *zbuf, int width, int height
 
 static void raster(const Mesh *mesh, const ModelView *v, Vec3 lamp, float near,
                    unsigned char *pix, float *zbuf, int width, int height,
-                   bool cull, bool wire)
+                   bool cull, DrawPass pass)
 {
     float focal = 0.9f * (float)width;
     float x = width * 0.5f / focal, y = height * 0.5f / focal;
@@ -509,7 +517,7 @@ static void raster(const Mesh *mesh, const ModelView *v, Vec3 lamp, float near,
                              height * 0.5f - focal * p.y / p.z, 1 / p.z);
         }
         unsigned char rgb[3];
-        if (wire) {
+        if (pass == PASS_WIRE) {
             flat_color(tri->color, rgb);
             for (int i = 0; i < count; ++i) {
                 if (poly[1][i].incoming) {
@@ -523,27 +531,6 @@ static void raster(const Mesh *mesh, const ModelView *v, Vec3 lamp, float near,
             for (int i = 2; i < count; ++i) {
                 fill_triangle(pix, zbuf, width, height, screen[0], screen[i - 1],
                               screen[i], rgb);
-            }
-        }
-    }
-    for (int i = 0; i < mesh->npoints; ++i) {
-        const MeshPoint *point = &mesh->points[i];
-        Vec3 p = to_camera(mesh->verts[point->index], v);
-        if (p.z < near || fabsf(p.x) > x * p.z || fabsf(p.y) > y * p.z) {
-            continue;
-        }
-        /* FUN_10034260 compares integer camera depth in position units. */
-        int size = point->pixels;
-        if (!size) {
-            size = p.z < 4001 ? 3 : p.z < 9001 ? 2 : 1;
-        }
-        int left = (int)floorf((width - size + 1) * 0.5f + focal * p.x / p.z);
-        int top = (int)floorf((height - size + 1) * 0.5f - focal * p.y / p.z);
-        unsigned char rgb[3];
-        flat_color(point->color, rgb);
-        for (int row = 0; row < size; ++row) {
-            for (int col = 0; col < size; ++col) {
-                plot_px(pix, zbuf, width, height, left + col, top + row, 1 / p.z, rgb);
             }
         }
     }
@@ -1117,6 +1104,95 @@ static void mat_mul(const float a[16], const float b[16], float out[16])
     memcpy(out, r, sizeof r);
 }
 
+static void raster_points(const Mesh *mesh, const ModelView *v, float near, View *view,
+                          bool grounded)
+{
+    int width = view->width, height = view->height;
+    float focal = 0.9f * width;
+    float x = width * 0.5f / focal, y = height * 0.5f / focal;
+    for (int i = 0; i < mesh->npoints; ++i) {
+        const MeshPoint *point = &mesh->points[i];
+        Vec3 p = to_camera(mesh->verts[point->index], v);
+        if (p.z < near || fabsf(p.x) > x * p.z || fabsf(p.y) > y * p.z) {
+            continue;
+        }
+        /* FUN_10034260 compares integer camera depth in position units. */
+        int size = point->pixels;
+        if (!size) {
+            size = p.z < 4001 ? 3 : p.z < 9001 ? 2 : 1;
+        }
+        int left = (int)floorf((width - size + 1) * 0.5f + focal * p.x / p.z);
+        float cy = height * 0.5f - focal * p.y / p.z;
+        int top = (int)floorf(cy + 0.5f - (grounded ? size : size * 0.5f));
+        unsigned char rgb[3];
+        flat_color(point->color, rgb);
+        for (int row = 0; row < size; ++row) {
+            for (int col = 0; col < size; ++col) {
+                plot_px(view->pix, view->zbuf, width, height, left + col, top + row,
+                        1 / p.z, rgb);
+            }
+        }
+    }
+}
+
+typedef struct {
+    Vec3 eye, right, up, forward, lamp;
+    float near, far;
+    float proj[16];
+    bool cull;
+} Frame;
+
+static void draw_pass(View *view, const Scene *scene, const Frame *frame, DrawPass pass)
+{
+    const float *proj = frame->proj;
+    if (!view->software) {
+        gl_view_pass(view->gl, pass);
+    }
+    for (int i = 0; i < scene->ninstances; ++i) {
+        int index = (scene->first_terrain + i) % scene->ninstances;
+        const Instance *inst = &scene->instances[index];
+        const Mesh *mesh = &scene->meshes[inst->mesh];
+        if (pass == PASS_POINTS ? !mesh->npoints : !mesh->ntris) {
+            continue;
+        }
+        const Placement *p = &inst->placement;
+        Vec3 d = vsub(p->pos, frame->eye);
+        ModelView v = {
+            local_axis(frame->right, p), local_axis(frame->up, p), local_axis(frame->forward, p),
+            {vdot(d, frame->right), vdot(d, frame->up), vdot(d, frame->forward)}
+        };
+        Vec3 c = to_camera(mesh->center, &v);
+        float r = mesh->radius * 1.01f;
+        if (c.z + r < frame->near || c.z - r > frame->far ||
+            fabsf(c.x) * proj[0] > c.z + r * (1 + proj[0]) ||
+            fabsf(c.y) * proj[5] > c.z + r * (1 + proj[5])) {
+            continue;
+        }
+        /* Anchor runway lights at their lower edge. Rounding the centre
+           down onto a nearer sample of the tarmac can hide a whole row. */
+        bool grounded = scene->group && mesh->level_points && !p->x.y && !p->z.y &&
+                        frame->eye.y > p->pos.y + p->y.y * mesh->center.y;
+        if (view->software) {
+            if (pass == PASS_POINTS) {
+                raster_points(mesh, &v, frame->near, view, grounded);
+            } else {
+                raster(mesh, &v, frame->lamp, frame->near, view->pix, view->zbuf,
+                       view->width, view->height, frame->cull, pass);
+            }
+        } else {
+            float modelview[16] = {
+                v.right.x, v.up.x, v.forward.x, 0,
+                v.right.y, v.up.y, v.forward.y, 0,
+                v.right.z, v.up.z, v.forward.z, 0,
+                v.origin.x, v.origin.y, v.origin.z, 1
+            };
+            float mvp[16];
+            mat_mul(proj, modelview, mvp);
+            gl_view_instance(view->gl, inst->mesh, mvp, v.right, v.up, v.forward, pass, grounded);
+        }
+    }
+}
+
 /* Use the same camera-space basis for position and lighting in both
    renderers. Subtract the eye before projecting large world coordinates. */
 static int draw_scene(View *view, const Scene *scene, const Camera *cam,
@@ -1133,7 +1209,8 @@ static int draw_scene(View *view, const Scene *scene, const Camera *cam,
     float depth = vdot(delta, forward);
     float near = fmaxf(0.05f, fmaxf(cam->distance * 0.02f, depth - scene->extent * 1.2f));
     float far = fmaxf(near + 1, depth + scene->extent * 1.2f + 1);
-    float proj[16] = {0};
+    Frame frame = {eye, right, up, forward, lamp, near, far, {0}, cull};
+    float *proj = frame.proj;
     proj[0] = 1.8f;
     proj[5] = 1.8f * (float)view->width / view->height;
     proj[10] = (far + near) / (far - near);
@@ -1143,41 +1220,14 @@ static int draw_scene(View *view, const Scene *scene, const Camera *cam,
     if (view->software) {
         clear_frame(view->pix, view->zbuf, view->width, view->height);
     } else if (gl_view_begin(view->gl, scene, view->epoch, view->width, view->height,
-                             lamp, wire) != 0) {
+                             lamp, cull, wire) != 0) {
         return -1;
     }
-    for (int i = 0; i < scene->ninstances; ++i) {
-        const Instance *inst = &scene->instances[i];
-        const Placement *p = &inst->placement;
-        Vec3 d = vsub(p->pos, eye);
-        ModelView v = {
-            local_axis(right, p), local_axis(up, p), local_axis(forward, p),
-            {vdot(d, right), vdot(d, up), vdot(d, forward)}
-        };
-        const Mesh *mesh = &scene->meshes[inst->mesh];
-        Vec3 c = to_camera(mesh->center, &v);
-        float r = mesh->radius * 1.01f;
-        if (c.z + r < near || c.z - r > far ||
-            fabsf(c.x) * proj[0] > c.z + r * (1 + proj[0]) ||
-            fabsf(c.y) * proj[5] > c.z + r * (1 + proj[5])) {
-            continue;
-        }
-        if (view->software) {
-            raster(mesh, &v, lamp, near, view->pix, view->zbuf, view->width, view->height,
-                   cull, wire);
-        } else {
-            float modelview[16] = {
-                v.right.x, v.up.x, v.forward.x, 0,
-                v.right.y, v.up.y, v.forward.y, 0,
-                v.right.z, v.up.z, v.forward.z, 0,
-                v.origin.x, v.origin.y, v.origin.z, 1
-            };
-            float mvp[16];
-            mat_mul(proj, modelview, mvp);
-            gl_view_instance(view->gl, inst->mesh, mvp, v.right, v.up, v.forward,
-                             cull, wire);
-        }
+    if (!wire && !view->software) {
+        draw_pass(view, scene, &frame, PASS_DEPTH);
     }
+    draw_pass(view, scene, &frame, wire ? PASS_WIRE : PASS_COLOUR);
+    draw_pass(view, scene, &frame, PASS_POINTS);
     return view->software ? 0 : gl_view_end(view->gl);
 }
 

@@ -141,8 +141,10 @@ horizontal quads repeated along the campaign runway. The script on
 `rtarg1u` declares a detectable class 9 target with zero hits and debris
 `rdam1u`. The adjacent `rundam1uo2` has 50 hits and kills that target.
 The viewer interprets these scripts on single flat quads as damage
-triggers. Select either leaf directly to inspect its geometry. `--lod N` requests a fixed level for each leaf. If that
-level is absent the group uses its first readable level.
+triggers. Select either leaf directly to inspect its geometry.
+
+`--lod N` requests a fixed level for each leaf. If that level is absent
+the group uses its first readable level.
 
 Without terrain the selected group is the origin. With `--terrain FILE.db`
 the viewer uses the group's first placement in depth-first order from
@@ -152,6 +154,21 @@ example, `HARBOR` has 60 instances of 14 meshes at a group origin of
 `(-278663, 409, -1500025)`. The 343 tiles from `CubaTerrain.db` bring the
 total to 403 instances. A group can occur at several locations. Select
 its parent to see all its placements together.
+
+The runway in `AIR_1` illustrates how layers work. The grass, pavement
+and runway surface form a 13-face chain in `cubao8962`. Other leaves
+place paint and lights at exactly the same world height. The viewer
+draws terrain first, then group instances in traversal order and faces
+in file order. OpenGL records depth before painting, with a small
+slope-dependent tolerance for coplanar surfaces. The software renderer
+keeps the nearest reciprocal depth while painting ties in the same order.
+This approximates the original BSP ordering. Intersecting surfaces or
+overlapping prototypes can still produce ambiguous results.
+
+Point arrays on horizontal planes in groups use the bottom edge of each
+square as the anchor when viewed from above. This keeps the pavement
+from hiding lights as they round to pixel centres. Nearer geometry still
+occludes the lights.
 
 Use one mission group for a static overview. `WORLD` includes multiple
 missions and `ORDNANCE` contains overlapping prototypes. The viewer does

@@ -39,6 +39,7 @@ typedef struct {
     int ntris;
     MeshPoint *points;
     int npoints;
+    bool level_points; /* Point-only leaf in a horizontal plane. */
     Vec3 center;
     float radius;
     int min_dist;
@@ -65,6 +66,7 @@ typedef struct {
     int nmeshes;
     Instance *instances;
     int ninstances;
+    int first_terrain; /* Start drawing here, then wrap to the selected group. */
     Vec3 center;
     float radius; /* Framing sphere for the selected group. */
     float extent; /* Radius including optional terrain. */

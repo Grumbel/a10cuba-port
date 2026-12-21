@@ -32,7 +32,7 @@ def read_bmp(path):
     return rows
 
 
-def build_quad_db():
+def build_quad_db(marking=False):
     """Two leaves. ``red`` has an unlit red LOD 0 and a green LOD 1."""
     magic = 0x1A4F92ED
     one = 0x40000000
@@ -47,12 +47,17 @@ def build_quad_db():
 
     def add_lod(color):
         hdr = add(bytes(0x1C))
+        faces = 2 if marking and color == 0 else 1
         verts = add(struct.pack('<12h', -1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0) +
-                    struct.pack('<3h', 0, 0, 0))
+                    bytes(6 * faces))
         indices = add(struct.pack('<4H', 0, 1, 2, 3))
-        face = add(struct.pack('<HHIHHHHH', 0x80, color, indices, 4, 0, 0, 0, 0))
+        if faces == 2:
+            face = add(struct.pack('<HHIHHHHH', 0x81, color, indices, 4, 0, 0, 1, 0))
+            add(struct.pack('<HHIHHHHH', 0x80, 1, indices, 4, 0, 0, 0, 0))
+        else:
+            face = add(struct.pack('<HHIHHHHH', 0x80, color, indices, 4, 0, 0, 0, 0))
         struct.pack_into('<BBHiihhIhhI', payloads, hdr - 0xBC, 3, 0, 0, 0, 1000,
-                         4, 0, verts, 1, 1, face)
+                         4, 0, verts, 1, faces, face)
         return hdr
 
     red0 = add_lod(0)
@@ -200,14 +205,37 @@ f 1 2 3 4
             assert_pixel(scene_rows, (104, 70), (0, 0, 255), 'group fallback LOD')
             assert_pixel(scene_rows, (80, 60), BACKGROUND, 'group gap')
 
-            # Terrain draws last. A closer quad from the group must occlude it.
+            # Exactly coplanar leaves paint in placement order.
+            run_viewer([viewer, str(db_path), '--group', 'root', '--size', '160x120',
+                        '--snapshot', str(snapshot)] + backend)
+            layered = read_bmp(snapshot)
+            assert_pixel(layered, (80, 60), (0, 0, 255), 'last coplanar quad')
+            if count_color(layered, RED):
+                raise AssertionError('first quad showed through its overlay')
+
+            # A two-sided base and a one-sided marking share a mesh.
+            # Grouping by sidedness would submit the red base last.
+            layered_db = root / 'layers.db'
+            layered_db.write_bytes(build_quad_db(marking=True))
+            run_viewer([viewer, str(layered_db), 'red', '--size', '160x120',
+                        '--snapshot', str(snapshot)] + backend)
+            layered = read_bmp(snapshot)
+            assert_pixel(layered, (80, 60), (0, 255, 0), 'one-sided marking')
+            if count_color(layered, RED):
+                raise AssertionError('two-sided base showed through marking')
+
+            # Isolate red as the foreground, blue as the terrain.
+            foreground = bytearray(build_quad_db())
+            struct.pack_into('<H', foreground, 0x14 + 4, 1)
+            front = root / 'front.db'
+            front.write_bytes(foreground)
             behind = bytearray(build_quad_db())
             struct.pack_into('<H', behind, 0x14 + 4, 1)
             struct.pack_into('<I', behind, 0x14 + 12, 0x58)
             struct.pack_into('<i', behind, 0x58 + 28, -1)
             terrain = root / 'terrain.db'
             terrain.write_bytes(behind)
-            run_viewer([viewer, str(db_path), '--group', 'root', '--terrain', str(terrain),
+            run_viewer([viewer, str(front), '--group', 'root', '--terrain', str(terrain),
                         '--size', '160x120', '--snapshot', str(snapshot)] + backend)
             assert_pixel(read_bmp(snapshot), (80, 60), RED, 'group depth')
 
@@ -218,11 +246,40 @@ f 1 2 3 4
             struct.pack_into('<12h', behind, verts, -64, -64, 0, 64, -64, 0,
                              64, 64, 0, -64, 64, 0)
             terrain.write_bytes(behind)
-            run_viewer([viewer, str(db_path), '--group', 'root', '--terrain', str(terrain),
+            run_viewer([viewer, str(front), '--group', 'root', '--terrain', str(terrain),
                         '--size', '160x120', '--snapshot', str(snapshot)] + backend)
             clipped = read_bmp(snapshot)
             assert_pixel(clipped, (80, 60), RED, 'foreground')
             assert_pixel(clipped, (20, 90), (0, 0, 255), 'clipped terrain')
+            # The same plane, with very different triangulation and
+            # clipping, must still show a solid red surface.
+            struct.pack_into('<i', behind, 0x58 + 28, 0)
+            terrain.write_bytes(behind)
+            run_viewer([viewer, str(front), '--group', 'root', '--terrain', str(terrain),
+                        '--size', '160x120', '--snapshot', str(snapshot)] + backend)
+            overlay = read_bmp(snapshot)
+            if count_color(overlay, RED) != count_color(clipped, RED):
+                raise AssertionError('coplanar terrain broke through the foreground')
+
+            # A horizontal point array lies exactly on a sloping screen
+            # projection of the ground. Raise the ground to hide it.
+            lights = bytearray(build_quad_db())
+            for offset, e in [(0x7C, 800), (0x9C, 100)]:
+                lod = struct.unpack_from('<I', lights, offset + 20)[0]
+                verts = struct.unpack_from('<I', lights, lod + 16)[0]
+                struct.pack_into('<12h', lights, verts, -e, 0, -e, -e, 0, e,
+                                 e, 0, e, e, 0, -e)
+            face = struct.unpack_from('<I', lights, lod + 24)[0]
+            struct.pack_into('<H', lights, face, 0xA5)
+            for ground_y, expected in [(0, 36), (40, 0)]:
+                struct.pack_into('<i', lights, 0x34 + 24, ground_y)
+                front.write_bytes(lights)
+                run_viewer([viewer, str(front), '--group', 'root', '--size', '320x240',
+                            '--snapshot', str(snapshot)] + backend)
+                blue_pixels = count_color(read_bmp(snapshot), (0, 0, 255))
+                if blue_pixels != expected:
+                    raise AssertionError('ground height %d showed %d light pixels, expected %d'
+                                         % (ground_y, blue_pixels, expected))
         # Two transforms referencing one leaf share one uploaded mesh.
         shared = bytearray(group)
         struct.pack_into('<I', shared, 0x58 + 32, 0x7C)

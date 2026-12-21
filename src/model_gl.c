@@ -13,10 +13,10 @@
 enum {
     GL_DEPTH_BUFFER_BIT = 0x00000100,
     GL_COLOR_BUFFER_BIT = 0x00004000,
-    GL_LESS = 0x0201,
+    GL_LEQUAL = 0x0203,
+    GL_POLYGON_OFFSET_FILL = 0x8037,
     GL_SRC_ALPHA = 0x0302,
     GL_ONE_MINUS_SRC_ALPHA = 0x0303,
-    GL_BACK = 0x0405,
     GL_CCW = 0x0901,
     GL_CULL_FACE = 0x0B44,
     GL_DEPTH_TEST = 0x0B71,
@@ -65,8 +65,9 @@ enum {
     "  gl_Position = u_mvp * vec4(a_pos, 1.0);\n" \
     "  gl_PointSize = a_pixels > 0.0 ? a_pixels :\n" \
     "      (gl_Position.w < 4001.0 ? 3.0 : gl_Position.w < 9001.0 ? 2.0 : 1.0);\n" \
+    "  gl_Position.y += u_anchor * gl_PointSize * gl_Position.w;\n" \
     "  vec3 n = vec3(dot(a_n, u_right), dot(a_n, u_up), dot(a_n, u_fwd));\n" \
-    "  v_face = dot(n, n) > 0.0 ? -n.z : 1.0;\n" \
+    "  v_face = vec2(a_two_sided, dot(n, n) > 0.0 ? -n.z : 1.0);\n" \
     "  float light = 1.0;\n" \
     "  if (u_wire == 0 && a_lit > 0.5) {\n" \
     "    float len2 = dot(n, n);\n" \
@@ -86,24 +87,28 @@ static const char *MESH_VS_ES =
     "attribute vec3 a_color;\n"
     "attribute float a_lit;\n"
     "attribute float a_pixels;\n"
+    "attribute float a_two_sided;\n"
     "uniform mat4 u_mvp;\n"
+    "uniform float u_anchor;\n"
     "uniform vec3 u_right;\n"
     "uniform vec3 u_up;\n"
     "uniform vec3 u_fwd;\n"
     "uniform vec3 u_lamp;\n"
-    "uniform int u_wire;\n"
+    "uniform mediump int u_wire;\n"
     "varying mediump vec3 v_color;\n"
-    "varying mediump float v_face;\n"
+    "varying mediump vec2 v_face;\n"
     LIGHT_MAIN;
 
 static const char *MESH_FS_ES =
     "#version 100\n"
     "precision mediump float;\n"
     "varying mediump vec3 v_color;\n"
-    "varying mediump float v_face;\n"
+    "varying mediump vec2 v_face;\n"
     "uniform int u_hide_back;\n"
+    "uniform mediump int u_wire;\n"
     "void main() {\n"
-    "  if (u_hide_back != 0 && v_face <= 0.0) discard;\n"
+    "  if (u_hide_back != 0 && v_face.x < 0.5 &&\n"
+    "      (u_wire != 0 ? v_face.y <= 0.0 : !gl_FrontFacing)) discard;\n"
     "  gl_FragColor = vec4(v_color, 1.0);\n"
     "}\n";
 
@@ -114,24 +119,28 @@ static const char *MESH_VS_GL =
     "in vec3 a_color;\n"
     "in float a_lit;\n"
     "in float a_pixels;\n"
+    "in float a_two_sided;\n"
     "uniform mat4 u_mvp;\n"
+    "uniform float u_anchor;\n"
     "uniform vec3 u_right;\n"
     "uniform vec3 u_up;\n"
     "uniform vec3 u_fwd;\n"
     "uniform vec3 u_lamp;\n"
     "uniform int u_wire;\n"
     "out vec3 v_color;\n"
-    "out float v_face;\n"
+    "out vec2 v_face;\n"
     LIGHT_MAIN;
 
 static const char *MESH_FS_GL =
     "#version 330 core\n"
     "in vec3 v_color;\n"
-    "in float v_face;\n"
+    "in vec2 v_face;\n"
     "uniform int u_hide_back;\n"
+    "uniform int u_wire;\n"
     "out vec4 frag_color;\n"
     "void main() {\n"
-    "  if (u_hide_back != 0 && v_face <= 0.0) discard;\n"
+    "  if (u_hide_back != 0 && v_face.x < 0.5 &&\n"
+    "      (u_wire != 0 ? v_face.y <= 0.0 : !gl_FrontFacing)) discard;\n"
     "  frag_color = vec4(v_color, 1.0);\n"
     "}\n";
 
@@ -177,10 +186,10 @@ typedef struct {
     float px, py, pz;
     float nx, ny, nz;
     float r, g, b;
-    float lit, pixels;
+    float lit, pixels, two_sided;
 } GpuVert;
 
-_Static_assert(sizeof(GpuVert) == 11 * sizeof(float), "gpu vertex packing");
+_Static_assert(sizeof(GpuVert) == 12 * sizeof(float), "gpu vertex packing");
 _Static_assert(sizeof(SDL_FunctionPointer) == sizeof(void (*)(void)),
                "SDL function pointer");
 
@@ -191,7 +200,9 @@ typedef struct {
     void (*Enable)(unsigned cap);
     void (*Disable)(unsigned cap);
     void (*DepthFunc)(unsigned func);
-    void (*CullFace)(unsigned mode);
+    void (*ColorMask)(unsigned char r, unsigned char g, unsigned char b, unsigned char a);
+    void (*DepthMask)(unsigned char enabled);
+    void (*PolygonOffset)(float factor, float units);
     void (*FrontFace)(unsigned mode);
     void (*BlendFunc)(unsigned sfactor, unsigned dfactor);
     void (*DrawArrays)(unsigned mode, int first, int count);
@@ -225,6 +236,7 @@ typedef struct {
     int (*GetUniformLocation)(unsigned program, const char *name);
     void (*UniformMatrix4fv)(int location, int count, unsigned char transpose,
                              const float *value);
+    void (*Uniform1f)(int location, float v0);
     void (*Uniform1i)(int location, int v0);
     void (*Uniform3f)(int location, float x, float y, float z);
     void (*GenTextures)(int n, unsigned *textures);
@@ -261,8 +273,7 @@ typedef struct {
 
 typedef struct {
     unsigned vbo;
-    int one_count;
-    int two_count;
+    int triangle_verts;
     int point_count;
 } GlMesh;
 
@@ -277,7 +288,7 @@ struct GlView {
     char detail[256];
     unsigned mesh_prog;
     unsigned tex_prog;
-    int u_mvp, u_right, u_up, u_fwd, u_lamp, u_wire, u_hide_back, u_tex;
+    int u_anchor, u_mvp, u_right, u_up, u_fwd, u_lamp, u_wire, u_hide_back, u_tex;
     unsigned vao;
     GlMesh *meshes;
     int nmeshes;
@@ -319,7 +330,9 @@ static int load_procs(GlView *v, int need_vao)
     LOAD(Enable, "glEnable");
     LOAD(Disable, "glDisable");
     LOAD(DepthFunc, "glDepthFunc");
-    LOAD(CullFace, "glCullFace");
+    LOAD(ColorMask, "glColorMask");
+    LOAD(DepthMask, "glDepthMask");
+    LOAD(PolygonOffset, "glPolygonOffset");
     LOAD(FrontFace, "glFrontFace");
     LOAD(BlendFunc, "glBlendFunc");
     LOAD(DrawArrays, "glDrawArrays");
@@ -346,6 +359,7 @@ static int load_procs(GlView *v, int need_vao)
     LOAD(DeleteProgram, "glDeleteProgram");
     LOAD(GetUniformLocation, "glGetUniformLocation");
     LOAD(UniformMatrix4fv, "glUniformMatrix4fv");
+    LOAD(Uniform1f, "glUniform1f");
     LOAD(Uniform1i, "glUniform1i");
     LOAD(Uniform3f, "glUniform3f");
     LOAD(GenTextures, "glGenTextures");
@@ -536,6 +550,7 @@ static void bind_mesh_attribs(GlView *v, unsigned vbo)
     v->gl.EnableVertexAttribArray(2);
     v->gl.EnableVertexAttribArray(3);
     v->gl.EnableVertexAttribArray(4);
+    v->gl.EnableVertexAttribArray(5);
     v->gl.VertexAttribPointer(0, 3, GL_FLOAT, 0, stride,
                               (const void *)(uintptr_t)offsetof(GpuVert, px));
     v->gl.VertexAttribPointer(1, 3, GL_FLOAT, 0, stride,
@@ -546,6 +561,8 @@ static void bind_mesh_attribs(GlView *v, unsigned vbo)
                               (const void *)(uintptr_t)offsetof(GpuVert, lit));
     v->gl.VertexAttribPointer(4, 1, GL_FLOAT, 0, stride,
                               (const void *)(uintptr_t)offsetof(GpuVert, pixels));
+    v->gl.VertexAttribPointer(5, 1, GL_FLOAT, 0, stride,
+                              (const void *)(uintptr_t)offsetof(GpuVert, two_sided));
 }
 
 static void write_vert(GpuVert *vert, Vec3 p, const Tri *tri)
@@ -561,6 +578,7 @@ static void write_vert(GpuVert *vert, Vec3 p, const Tri *tri)
     vert->b = tri->color.b;
     vert->lit = tri->lit ? 1.0f : 0.0f;
     vert->pixels = 1;
+    vert->two_sided = tri->two_sided;
 }
 
 static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh)
@@ -580,25 +598,12 @@ static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh)
         SDL_SetError("out of memory");
         return -1;
     }
-    int one_tris = 0;
-    int two_tris = 0;
-    for (t = 0; t < mesh->ntris; ++t) {
-        if (mesh->tris[t].two_sided) {
-            ++two_tris;
-        } else {
-            ++one_tris;
-        }
-    }
-    int one_fill = 0;
-    int two_fill = one_tris;
-    int one_line = 0;
-    int two_line = one_tris * 6;
+    /* Keep coplanar faces in database order. Splitting the buffer by
+       sidedness would move two-sided backgrounds over their decals. */
     for (t = 0; t < mesh->ntris; ++t) {
         const Tri *tri = &mesh->tris[t];
         int idx[3];
         int k;
-        int slot;
-        int line_at;
         GpuVert corner[3];
         idx[0] = tri->i0;
         idx[1] = tri->i1;
@@ -611,29 +616,19 @@ static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh)
             }
             write_vert(&corner[k], mesh->verts[idx[k]], tri);
         }
-        slot = tri->two_sided ? two_fill++ : one_fill++;
-        data[(size_t)slot * 3u] = corner[0];
-        data[(size_t)slot * 3u + 1u] = corner[1];
-        data[(size_t)slot * 3u + 2u] = corner[2];
-        line_at = tri->two_sided ? two_line : one_line;
-        if (tri->two_sided) {
-            two_line += 6;
-        } else {
-            one_line += 6;
+        memcpy(data + (size_t)t * 3, corner, sizeof corner);
+        GpuVert *lines = data + tri_verts + (size_t)t * 6;
+        for (k = 0; k < 3; ++k) {
+            lines[k * 2] = corner[k];
+            lines[k * 2 + 1] = corner[(k + 1) % 3];
         }
-        data[tri_verts + (size_t)line_at] = corner[0];
-        data[tri_verts + (size_t)line_at + 1u] = corner[1];
-        data[tri_verts + (size_t)line_at + 2u] = corner[1];
-        data[tri_verts + (size_t)line_at + 3u] = corner[2];
-        data[tri_verts + (size_t)line_at + 4u] = corner[2];
-        data[tri_verts + (size_t)line_at + 5u] = corner[0];
     }
     for (int i = 0; i < mesh->npoints; ++i) {
         const MeshPoint *point = &mesh->points[i];
         Vec3 p = mesh->verts[point->index];
         data[tri_verts + line_verts + i] = (GpuVert){
             p.x, p.y, p.z, 0, 0, 0,
-            point->color.r, point->color.g, point->color.b, 0, point->pixels
+            point->color.r, point->color.g, point->color.b, 0, point->pixels, 1
         };
     }
     gpu->point_count = mesh->npoints;
@@ -646,8 +641,7 @@ static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh)
                      (ptrdiff_t)(count * sizeof *data), data,
                      GL_STATIC_DRAW);
     free(data);
-    gpu->one_count = one_tris * 3;
-    gpu->two_count = two_tris * 3;
+    gpu->triangle_verts = mesh->ntris * 3;
     return gl_ok(v, "mesh upload");
 }
 
@@ -667,6 +661,7 @@ static void draw_quad(GlView *v, float x0, float y0, float x1, float y1,
     v->gl.DisableVertexAttribArray(2);
     v->gl.DisableVertexAttribArray(3);
     v->gl.DisableVertexAttribArray(4);
+    v->gl.DisableVertexAttribArray(5);
     v->gl.VertexAttribPointer(0, 2, GL_FLOAT, 0, (int)(4 * sizeof(float)),
                               (const void *)0);
     v->gl.VertexAttribPointer(1, 2, GL_FLOAT, 0, (int)(4 * sizeof(float)),
@@ -778,7 +773,8 @@ static int version_ok(const char *text, int es, int *es_major)
 
 static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
 {
-    static const char *mesh_attrib[] = {"a_pos", "a_n", "a_color", "a_lit", "a_pixels"};
+    static const char *mesh_attrib[] = {"a_pos", "a_n", "a_color", "a_lit", "a_pixels",
+                                        "a_two_sided"};
     static const char *tex_attrib[] = {"a_pos", "a_uv"};
     GlView *v = calloc(1, sizeof *v);
     const unsigned char *version;
@@ -816,7 +812,8 @@ static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
     }
     v->es = es;
     v->internal_rgba = es ? GL_RGBA : GL_RGBA8;
-    v->depth_format = es && es_major == 2 ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24;
+    bool depth24 = !es || es_major >= 3 || SDL_GL_ExtensionSupported("GL_OES_depth24");
+    v->depth_format = depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16;
     v->name = es ? (es_major == 2 ? "gles2" : "gles3") : "opengl3.3";
     snprintf(v->detail, sizeof v->detail, "%s; %s",
              device ? (const char *)device : "unknown",
@@ -825,11 +822,12 @@ static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
     fs = es ? MESH_FS_ES : MESH_FS_GL;
     tvs = es ? TEX_VS_ES : TEX_VS_GL;
     tfs = es ? TEX_FS_ES : TEX_FS_GL;
-    if (link_program(v, vs, fs, mesh_attrib, 5, &v->mesh_prog) != 0 ||
+    if (link_program(v, vs, fs, mesh_attrib, 6, &v->mesh_prog) != 0 ||
         link_program(v, tvs, tfs, tex_attrib, 2, &v->tex_prog) != 0) {
         fail_view(v);
         return NULL;
     }
+    v->u_anchor = uniform_of(v, v->mesh_prog, "u_anchor");
     v->u_mvp = uniform_of(v, v->mesh_prog, "u_mvp");
     v->u_right = uniform_of(v, v->mesh_prog, "u_right");
     v->u_up = uniform_of(v, v->mesh_prog, "u_up");
@@ -838,7 +836,7 @@ static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
     v->u_wire = uniform_of(v, v->mesh_prog, "u_wire");
     v->u_hide_back = uniform_of(v, v->mesh_prog, "u_hide_back");
     v->u_tex = uniform_of(v, v->tex_prog, "u_tex");
-    if (v->u_mvp < 0 || v->u_right < 0 || v->u_up < 0 || v->u_fwd < 0 ||
+    if (v->u_anchor < 0 || v->u_mvp < 0 || v->u_right < 0 || v->u_up < 0 || v->u_fwd < 0 ||
         v->u_lamp < 0 || v->u_wire < 0 || v->u_hide_back < 0 || v->u_tex < 0) {
         fail_view(v);
         return NULL;
@@ -858,8 +856,7 @@ static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
     v->gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
     v->gl.Disable(GL_DITHER);
     v->gl.FrontFace(GL_CCW);
-    v->gl.CullFace(GL_BACK);
-    v->gl.DepthFunc(GL_LESS);
+    v->gl.DepthFunc(GL_LEQUAL);
     if (gl_ok(v, "context setup") != 0) {
         fail_view(v);
         return NULL;
@@ -1009,7 +1006,7 @@ const char *gl_view_detail(const GlView *view)
 }
 
 int gl_view_begin(GlView *view, const Scene *scene, int epoch, int width, int height,
-                  Vec3 lamp, bool wire)
+                  Vec3 lamp, bool cull, bool wire)
 {
     if (width <= 0 || height <= 0) {
         SDL_SetError("bad viewport");
@@ -1045,13 +1042,30 @@ int gl_view_begin(GlView *view, const Scene *scene, int epoch, int width, int he
     view->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     view->gl.UseProgram(view->mesh_prog);
     view->gl.Uniform3f(view->u_lamp, lamp.x, lamp.y, lamp.z);
+    view->gl.Uniform1f(view->u_anchor, 0);
     view->gl.Uniform1i(view->u_wire, wire ? 1 : 0);
-    view->gl.Uniform1i(view->u_hide_back, 0);
+    view->gl.Uniform1i(view->u_hide_back, cull);
     return gl_ok(view, "frame setup");
 }
 
+/* Record the nearest depth once. Allow a small rasterization tolerance
+   when painting that surface in source order. The colour pass cannot
+   accumulate bias or push the stored depth through foreground objects. */
+void gl_view_pass(GlView *view, DrawPass pass)
+{
+    unsigned char colour = pass != PASS_DEPTH;
+    view->gl.ColorMask(colour, colour, colour, colour);
+    view->gl.DepthMask(pass != PASS_COLOUR);
+    if (pass == PASS_DEPTH) {
+        view->gl.Enable(GL_POLYGON_OFFSET_FILL);
+        view->gl.PolygonOffset(DEPTH_SLOPE_FACTOR, 2.0f);
+    } else {
+        view->gl.Disable(GL_POLYGON_OFFSET_FILL);
+    }
+}
+
 void gl_view_instance(GlView *view, int mesh, const float mvp[16],
-                      Vec3 right, Vec3 up, Vec3 forward, bool cull, bool wire)
+                      Vec3 right, Vec3 up, Vec3 forward, DrawPass pass, bool grounded)
 {
     const GlMesh *gpu = &view->meshes[mesh];
     view->gl.UniformMatrix4fv(view->u_mvp, 1, 0, mvp);
@@ -1059,41 +1073,14 @@ void gl_view_instance(GlView *view, int mesh, const float mvp[16],
     view->gl.Uniform3f(view->u_up, up.x, up.y, up.z);
     view->gl.Uniform3f(view->u_fwd, forward.x, forward.y, forward.z);
     bind_mesh_attribs(view, gpu->vbo);
-    if (gpu->one_count + gpu->two_count > 0) {
-        if (wire) {
-            int base = gpu->one_count + gpu->two_count;
-            int first = base;
-            int count = base * 2;
-            view->gl.Disable(GL_CULL_FACE);
-            if (cull) {
-                if (gpu->one_count > 0) {
-                    view->gl.Uniform1i(view->u_hide_back, 1);
-                    view->gl.DrawArrays(GL_LINES, base, gpu->one_count * 2);
-                    view->gl.Uniform1i(view->u_hide_back, 0);
-                }
-                first = base + gpu->one_count * 2;
-                count = gpu->two_count * 2;
-            }
-            if (count > 0) {
-                view->gl.DrawArrays(GL_LINES, first, count);
-            }
-        } else if (!cull) {
-            view->gl.Disable(GL_CULL_FACE);
-            view->gl.DrawArrays(GL_TRIANGLES, 0, gpu->one_count + gpu->two_count);
-        } else {
-            if (gpu->one_count > 0) {
-                view->gl.Enable(GL_CULL_FACE);
-                view->gl.DrawArrays(GL_TRIANGLES, 0, gpu->one_count);
-            }
-            if (gpu->two_count > 0) {
-                view->gl.Disable(GL_CULL_FACE);
-                view->gl.DrawArrays(GL_TRIANGLES, gpu->one_count, gpu->two_count);
-            }
-        }
-    }
-    if (gpu->point_count) {
-        int base = (gpu->one_count + gpu->two_count) * 3;
-        view->gl.DrawArrays(GL_POINTS, base, gpu->point_count);
+    int n = gpu->triangle_verts;
+    if (pass == PASS_POINTS) {
+        view->gl.Uniform1f(view->u_anchor, grounded ? 1.0f / view->fbo_h : 0);
+        view->gl.DrawArrays(GL_POINTS, n * 3, gpu->point_count);
+    } else if (pass == PASS_WIRE) {
+        view->gl.DrawArrays(GL_LINES, n, n * 2);
+    } else {
+        view->gl.DrawArrays(GL_TRIANGLES, 0, n);
     }
 }
 

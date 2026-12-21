@@ -905,6 +905,10 @@ static int load_mesh(const DbFile *db, int index, int lod, Mesh *mesh, bool grou
         mesh_free(mesh);
         return -1;
     }
+    mesh->level_points = !mesh->ntris;
+    for (int i = 1; i < mesh->nverts && mesh->level_points; ++i) {
+        mesh->level_points = mesh->verts[i].y == mesh->verts[0].y;
+    }
     mesh->min_dist = hdr.min_dist;
     mesh->max_dist = hdr.max_dist;
     mesh_finish(mesh);
@@ -1137,13 +1141,13 @@ int db_load_group(const DbFile *db, const char *name, int lod,
     extend_bounds(scene, 0);
     scene->radius = scene->extent;
     if (terrain) {
-        int first = scene->ninstances;
+        scene->first_terrain = scene->ninstances;
         if (append_group(&b, terrain, ru32(terrain->data + 4), identity) != 0) {
             fprintf(stderr, "cannot draw terrain database\n");
             scene_free(scene);
             return -1;
         }
-        extend_bounds(scene, first);
+        extend_bounds(scene, scene->first_terrain);
     }
     return 0;
 }
