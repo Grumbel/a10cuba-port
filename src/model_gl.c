@@ -53,6 +53,7 @@ enum {
     GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
     GL_VERSION = 0x1F02,
     GL_RENDERER = 0x1F01,
+    GL_LINES = 0x0001,
     GL_TRIANGLES = 0x0004,
     GL_TRIANGLE_STRIP = 0x0005
 };
@@ -60,9 +61,10 @@ enum {
 #define LIGHT_MAIN \
     "void main() {\n" \
     "  gl_Position = u_mvp * vec4(a_pos, 1.0);\n" \
+    "  vec3 n = vec3(dot(a_n, u_right), dot(a_n, u_up), dot(a_n, u_fwd));\n" \
+    "  v_face = dot(n, n) > 0.0 ? n.z : 1.0;\n" \
     "  float light = 1.0;\n" \
-    "  if (a_lit > 0.5) {\n" \
-    "    vec3 n = vec3(dot(a_n, u_right), dot(a_n, u_up), dot(a_n, u_fwd));\n" \
+    "  if (u_wire == 0 && a_lit > 0.5) {\n" \
     "    float len2 = dot(n, n);\n" \
     "    if (len2 > 0.0) n *= inversesqrt(len2);\n" \
     "    float nd = dot(n, u_lamp);\n" \
@@ -85,14 +87,19 @@ static const char *MESH_VS_ES =
     "uniform vec3 u_up;\n"
     "uniform vec3 u_fwd;\n"
     "uniform vec3 u_lamp;\n"
+    "uniform int u_wire;\n"
     "varying mediump vec3 v_color;\n"
+    "varying mediump float v_face;\n"
     LIGHT_MAIN;
 
 static const char *MESH_FS_ES =
     "#version 100\n"
     "precision mediump float;\n"
     "varying mediump vec3 v_color;\n"
+    "varying mediump float v_face;\n"
+    "uniform int u_hide_back;\n"
     "void main() {\n"
+    "  if (u_hide_back != 0 && v_face <= 0.0) discard;\n"
     "  gl_FragColor = vec4(v_color, 1.0);\n"
     "}\n";
 
@@ -107,14 +114,19 @@ static const char *MESH_VS_GL =
     "uniform vec3 u_up;\n"
     "uniform vec3 u_fwd;\n"
     "uniform vec3 u_lamp;\n"
+    "uniform int u_wire;\n"
     "out vec3 v_color;\n"
+    "out float v_face;\n"
     LIGHT_MAIN;
 
 static const char *MESH_FS_GL =
     "#version 330 core\n"
     "in vec3 v_color;\n"
+    "in float v_face;\n"
+    "uniform int u_hide_back;\n"
     "out vec4 frag_color;\n"
     "void main() {\n"
+    "  if (u_hide_back != 0 && v_face <= 0.0) discard;\n"
     "  frag_color = vec4(v_color, 1.0);\n"
     "}\n";
 
@@ -252,7 +264,7 @@ struct GlView {
     char detail[256];
     unsigned mesh_prog;
     unsigned tex_prog;
-    int u_mvp, u_right, u_up, u_fwd, u_lamp, u_tex;
+    int u_mvp, u_right, u_up, u_fwd, u_lamp, u_wire, u_hide_back, u_tex;
     unsigned vao;
     unsigned vbo;
     unsigned blit_vbo;
@@ -264,6 +276,8 @@ struct GlView {
     int uploaded;
     int one_count;
     int two_count;
+    int one_lines;
+    int two_lines;
     unsigned hud_tex;
     int hud_w;
     char hud_status[256];
@@ -522,18 +536,36 @@ static void bind_mesh_attribs(GlView *v)
                               (const void *)(uintptr_t)offsetof(GpuVert, lit));
 }
 
+static void write_vert(GpuVert *vert, Vec3 p, const Tri *tri)
+{
+    vert->px = p.x;
+    vert->py = p.y;
+    vert->pz = p.z;
+    vert->nx = tri->normal.x;
+    vert->ny = tri->normal.y;
+    vert->nz = tri->normal.z;
+    vert->r = tri->color.r;
+    vert->g = tri->color.g;
+    vert->b = tri->color.b;
+    vert->lit = tri->lit ? 1.0f : 0.0f;
+}
+
 static int upload_mesh(GlView *v, const Mesh *mesh)
 {
     GpuVert *data;
-    size_t count;
+    size_t tri_verts;
+    size_t line_verts;
     int t;
     if (mesh->ntris <= 0) {
         v->one_count = 0;
         v->two_count = 0;
+        v->one_lines = 0;
+        v->two_lines = 0;
         return 0;
     }
-    count = (size_t)mesh->ntris * 3u;
-    data = malloc(count * sizeof *data);
+    tri_verts = (size_t)mesh->ntris * 3u;
+    line_verts = (size_t)mesh->ntris * 6u;
+    data = malloc((tri_verts + line_verts) * sizeof *data);
     if (!data) {
         SDL_SetError("out of memory");
         return -1;
@@ -549,47 +581,56 @@ static int upload_mesh(GlView *v, const Mesh *mesh)
     }
     int one_fill = 0;
     int two_fill = one_tris;
+    int one_line = 0;
+    int two_line = one_tris * 6;
     for (t = 0; t < mesh->ntris; ++t) {
         const Tri *tri = &mesh->tris[t];
         int idx[3];
         int k;
         int slot;
+        int line_at;
+        GpuVert corner[3];
         idx[0] = tri->i0;
         idx[1] = tri->i1;
         idx[2] = tri->i2;
-        slot = tri->two_sided ? two_fill++ : one_fill++;
         for (k = 0; k < 3; ++k) {
-            GpuVert *vert;
-            Vec3 p;
             if (idx[k] < 0 || idx[k] >= mesh->nverts) {
                 free(data);
                 SDL_SetError("triangle index out of range");
                 return -1;
             }
-            p = mesh->verts[idx[k]];
-            vert = &data[(size_t)slot * 3u + (size_t)k];
-            vert->px = p.x;
-            vert->py = p.y;
-            vert->pz = p.z;
-            vert->nx = tri->normal.x;
-            vert->ny = tri->normal.y;
-            vert->nz = tri->normal.z;
-            vert->r = tri->color.r;
-            vert->g = tri->color.g;
-            vert->b = tri->color.b;
-            vert->lit = tri->lit ? 1.0f : 0.0f;
+            write_vert(&corner[k], mesh->verts[idx[k]], tri);
         }
+        slot = tri->two_sided ? two_fill++ : one_fill++;
+        data[(size_t)slot * 3u] = corner[0];
+        data[(size_t)slot * 3u + 1u] = corner[1];
+        data[(size_t)slot * 3u + 2u] = corner[2];
+        line_at = tri->two_sided ? two_line : one_line;
+        if (tri->two_sided) {
+            two_line += 6;
+        } else {
+            one_line += 6;
+        }
+        data[tri_verts + (size_t)line_at] = corner[0];
+        data[tri_verts + (size_t)line_at + 1u] = corner[1];
+        data[tri_verts + (size_t)line_at + 2u] = corner[1];
+        data[tri_verts + (size_t)line_at + 3u] = corner[2];
+        data[tri_verts + (size_t)line_at + 4u] = corner[2];
+        data[tri_verts + (size_t)line_at + 5u] = corner[0];
     }
     if (!v->vbo) {
         v->gl.GenBuffers(1, &v->vbo);
     }
     bind_vao(v);
     v->gl.BindBuffer(GL_ARRAY_BUFFER, v->vbo);
-    v->gl.BufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(count * sizeof *data), data,
+    v->gl.BufferData(GL_ARRAY_BUFFER,
+                     (ptrdiff_t)((tri_verts + line_verts) * sizeof *data), data,
                      GL_STATIC_DRAW);
     free(data);
     v->one_count = one_tris * 3;
     v->two_count = two_tris * 3;
+    v->one_lines = one_tris * 6;
+    v->two_lines = two_tris * 6;
     return gl_ok(v, "mesh upload");
 }
 
@@ -779,9 +820,11 @@ static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
     v->u_up = uniform_of(v, v->mesh_prog, "u_up");
     v->u_fwd = uniform_of(v, v->mesh_prog, "u_fwd");
     v->u_lamp = uniform_of(v, v->mesh_prog, "u_lamp");
+    v->u_wire = uniform_of(v, v->mesh_prog, "u_wire");
+    v->u_hide_back = uniform_of(v, v->mesh_prog, "u_hide_back");
     v->u_tex = uniform_of(v, v->tex_prog, "u_tex");
     if (v->u_mvp < 0 || v->u_right < 0 || v->u_up < 0 || v->u_fwd < 0 ||
-        v->u_lamp < 0 || v->u_tex < 0) {
+        v->u_lamp < 0 || v->u_wire < 0 || v->u_hide_back < 0 || v->u_tex < 0) {
         fail_view(v);
         return NULL;
     }
@@ -791,6 +834,8 @@ static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es)
     v->lamp[2] = lz / llen;
     v->gl.UseProgram(v->mesh_prog);
     v->gl.Uniform3f(v->u_lamp, v->lamp[0], v->lamp[1], v->lamp[2]);
+    v->gl.Uniform1i(v->u_wire, 0);
+    v->gl.Uniform1i(v->u_hide_back, 0);
     v->gl.UseProgram(v->tex_prog);
     v->gl.Uniform1i(v->u_tex, 0);
     if (!es) {
@@ -952,7 +997,7 @@ const char *gl_view_detail(const GlView *view)
 
 int gl_view_draw(GlView *view, const Mesh *mesh, int epoch, const float mvp[16],
                  Vec3 right, Vec3 up, Vec3 forward, int width, int height,
-                 bool cull)
+                 bool cull, bool wire)
 {
     if (width <= 0 || height <= 0) {
         SDL_SetError("bad viewport");
@@ -988,9 +1033,28 @@ int gl_view_draw(GlView *view, const Mesh *mesh, int epoch, const float mvp[16],
     view->gl.Uniform3f(view->u_up, up.x, up.y, up.z);
     view->gl.Uniform3f(view->u_fwd, forward.x, forward.y, forward.z);
     view->gl.Uniform3f(view->u_lamp, view->lamp[0], view->lamp[1], view->lamp[2]);
+    view->gl.Uniform1i(view->u_wire, wire ? 1 : 0);
+    view->gl.Uniform1i(view->u_hide_back, 0);
     if (view->one_count + view->two_count > 0) {
         bind_mesh_attribs(view);
-        if (!cull) {
+        if (wire) {
+            int base = view->one_count + view->two_count;
+            int first = base;
+            int count = view->one_lines + view->two_lines;
+            view->gl.Disable(GL_CULL_FACE);
+            if (cull) {
+                if (view->one_lines > 0) {
+                    view->gl.Uniform1i(view->u_hide_back, 1);
+                    view->gl.DrawArrays(GL_LINES, base, view->one_lines);
+                    view->gl.Uniform1i(view->u_hide_back, 0);
+                }
+                first = base + view->one_lines;
+                count = view->two_lines;
+            }
+            if (count > 0) {
+                view->gl.DrawArrays(GL_LINES, first, count);
+            }
+        } else if (!cull) {
             view->gl.Disable(GL_CULL_FACE);
             view->gl.DrawArrays(GL_TRIANGLES, 0, view->one_count + view->two_count);
         } else {

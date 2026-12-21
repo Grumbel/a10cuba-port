@@ -87,6 +87,10 @@ def assert_pixel(rows, xy, color, label):
         raise AssertionError('%s pixel %s is not %s' % (label, rows[y][x], color))
 
 
+def count_color(rows, color):
+    return sum(pixel == color for row in rows for pixel in row)
+
+
 def main():
     viewer = sys.argv[1]
     obj = """v -1 -1 0
@@ -139,6 +143,14 @@ f 1 2 3 4
         run_viewer([viewer, str(root / 'quad.obj'), '--size', '64x48',
                     '--resize', '120x80', '--snapshot', str(resized)], env)
         resized_rows = read_bmp(resized)
+        wire_soft = root / 'wire-soft.bmp'
+        run_viewer([viewer, str(root / 'quad.obj'), '--software', '--wireframe',
+                    '--size', '64x48', '--snapshot', str(wire_soft)])
+        wire_soft_rows = read_bmp(wire_soft)
+        wire_gl = root / 'wire-gl.bmp'
+        run_viewer([viewer, str(root / 'quad.obj'), '--wireframe',
+                    '--size', '64x48', '--snapshot', str(wire_gl)])
+        wire_gl_rows = read_bmp(wire_gl)
         missing = subprocess.run([viewer, str(db_path), 'nope', '--snapshot',
                                   str(root / 'missing.bmp')],
                                  capture_output=True, text=True)
@@ -162,6 +174,15 @@ f 1 2 3 4
                              (len(resized_rows[0]), len(resized_rows)))
     assert_pixel(resized_rows, (0, 0), BACKGROUND, 'resized corner')
     assert_pixel(resized_rows, (60, 40), RED, 'resized centre')
+    solid_red = count_color(soft_rows, RED)
+    for label, wire_rows in (('software wireframe', wire_soft_rows),
+                             ('opengl wireframe', wire_gl_rows)):
+        painted = count_color(wire_rows, RED)
+        if wire_rows[0][0] != BACKGROUND:
+            raise AssertionError('%s corner is %s' % (label, wire_rows[0][0]))
+        if painted < 8 or painted * 3 >= solid_red:
+            raise AssertionError('%s painted %d red pixels, solid painted %d' %
+                                 (label, painted, solid_red))
     if missing.returncode == 0 or 'no mesh named nope' not in missing.stderr:
         raise AssertionError('missing mesh was accepted: %s' % missing.stderr)
     if absent.returncode == 0 or 'LOD 1 is not present' not in absent.stderr:

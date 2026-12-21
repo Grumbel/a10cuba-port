@@ -91,9 +91,10 @@ directly (`FILE.db [NAME]`, left/right to change mesh, up/down to change
 LOD, `/` or Tab to find a name) and still draws an OBJ. Each leaf is shown
 in model space with OpenGL ES 2, or OpenGL 3.3 when ES is unavailable.
 `--software` selects the CPU rasterizer. Orbit with the left button, wheel
-to zoom, `C` toggles back-face culling, `R` resets the camera. The window
-can be resized. Each face is filled by pairing its outline edges, so a
-notch or a girder that runs out and back keeps its opening. A face with
+to zoom, `C` toggles back-face culling, `W` toggles wireframe, `R` resets
+the camera. The window can be resized. Each face is filled by pairing its
+outline edges, so a notch or a girder that runs out and back keeps its
+opening. A face with
 flag bit 0 stays visible from both sides while culling is on.
 
 ### LOD record (0x1c bytes, then payloads)

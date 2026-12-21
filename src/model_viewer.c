@@ -339,9 +339,54 @@ static void shade(const Tri *tri, Vec3 right, Vec3 up, Vec3 forward,
     rgb[2] = (unsigned char)(fminf(tri->color.b * light, 1.0f) * 255.0f + 0.5f);
 }
 
+static void flat_color(const Tri *tri, unsigned char rgb[3])
+{
+    rgb[0] = (unsigned char)(fminf(tri->color.r, 1.0f) * 255.0f + 0.5f);
+    rgb[1] = (unsigned char)(fminf(tri->color.g, 1.0f) * 255.0f + 0.5f);
+    rgb[2] = (unsigned char)(fminf(tri->color.b, 1.0f) * 255.0f + 0.5f);
+}
+
+static void plot_px(unsigned char *pix, float *zbuf, int width, int height,
+                    int x, int y, float iz, const unsigned char rgb[3])
+{
+    int at;
+    if ((unsigned)x >= (unsigned)width || (unsigned)y >= (unsigned)height) {
+        return;
+    }
+    at = y * width + x;
+    if (iz <= zbuf[at]) {
+        return;
+    }
+    zbuf[at] = iz;
+    pix[at * 3] = rgb[0];
+    pix[at * 3 + 1] = rgb[1];
+    pix[at * 3 + 2] = rgb[2];
+}
+
+static void draw_edge(unsigned char *pix, float *zbuf, int width, int height,
+                      float x0, float y0, float iz0, float x1, float y1, float iz1,
+                      const unsigned char rgb[3])
+{
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float span = fabsf(dx) > fabsf(dy) ? fabsf(dx) : fabsf(dy);
+    int steps = (int)span;
+    int i;
+    if (steps < 1) {
+        plot_px(pix, zbuf, width, height, (int)floorf(x0 + 0.5f),
+                (int)floorf(y0 + 0.5f), iz0, rgb);
+        return;
+    }
+    for (i = 0; i <= steps; ++i) {
+        float t = (float)i / (float)steps;
+        plot_px(pix, zbuf, width, height, (int)floorf(x0 + dx * t + 0.5f),
+                (int)floorf(y0 + dy * t + 0.5f), iz0 + (iz1 - iz0) * t, rgb);
+    }
+}
+
 /* CPU backup. The projection matches mvp_for() so snapshots agree with GL. */
 static void raster(const Mesh *mesh, const Camera *cam, unsigned char *pix,
-                   float *zbuf, int width, int height, bool cull)
+                   float *zbuf, int width, int height, bool cull, bool wire)
 {
     Vec3 eye, right, up, forward;
     camera_basis(cam, &eye, &right, &up, &forward);
@@ -371,6 +416,15 @@ static void raster(const Mesh *mesh, const Camera *cam, unsigned char *pix,
         float s1y = (float)height * 0.5f - focal * c1.y / c1.z;
         float s2x = (float)width * 0.5f + focal * c2.x / c2.z;
         float s2y = (float)height * 0.5f - focal * c2.y / c2.z;
+        float iz0 = 1.0f / c0.z, iz1 = 1.0f / c1.z, iz2 = 1.0f / c2.z;
+        if (wire) {
+            unsigned char rgb[3];
+            flat_color(tri, rgb);
+            draw_edge(pix, zbuf, width, height, s0x, s0y, iz0, s1x, s1y, iz1, rgb);
+            draw_edge(pix, zbuf, width, height, s1x, s1y, iz1, s2x, s2y, iz2, rgb);
+            draw_edge(pix, zbuf, width, height, s2x, s2y, iz2, s0x, s0y, iz0, rgb);
+            continue;
+        }
         float area = (s1x - s0x) * (s2y - s0y) - (s2x - s0x) * (s1y - s0y);
         if (fabsf(area) < 1e-4f) {
             continue;
@@ -385,7 +439,6 @@ static void raster(const Mesh *mesh, const Camera *cam, unsigned char *pix,
         if (miny < 0) miny = 0;
         if (maxx >= width) maxx = width - 1;
         if (maxy >= height) maxy = height - 1;
-        float iz0 = 1.0f / c0.z, iz1 = 1.0f / c1.z, iz2 = 1.0f / c2.z;
         for (int y = miny; y <= maxy; ++y) {
             for (int x = minx; x <= maxx; ++x) {
                 float px = (float)x + 0.5f;
@@ -535,12 +588,13 @@ static int parse_size(const char *text, int *width, int *height)
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "Usage: %s FILE.obj [--size WxH] [--snapshot OUT.bmp] [--software]\n"
-            "       %s FILE.db [NAME] [--lod 0|1|2] [--size WxH] [--snapshot OUT.bmp] [--software]\n"
+            "Usage: %s FILE.obj [--size WxH] [--snapshot OUT.bmp] [--software] [--wireframe]\n"
+            "       %s FILE.db [NAME] [--lod 0|1|2] [--size WxH] [--snapshot OUT.bmp]\n"
+            "          [--software] [--wireframe]\n"
             "Draws with OpenGL ES 2, or OpenGL 3.3 when ES is unavailable.\n"
             "--software keeps the CPU rasterizer.\n"
-            "Drag with the left button to orbit, scroll to zoom, C toggles culling, R resets.\n"
-            "Faces flagged double-sided stay visible from both sides.\n"
+            "Drag with the left button to orbit, scroll to zoom, C toggles culling, W toggles\n"
+            "wireframe, R resets. Faces flagged double-sided stay visible from both sides.\n"
             "The window can be resized.\n"
             "In a database, left/right changes mesh, up/down changes LOD, / or Tab finds a name.\n"
             "With no NAME, the viewer opens a10 when that mesh is present.\n",
@@ -699,6 +753,7 @@ typedef struct {
     int *qlen;
     bool *searching;
     bool *cull;
+    bool *wire;
     bool *dirty;
     bool *hud;
     int *epoch;
@@ -817,6 +872,11 @@ static void db_key(Browse *b, const SDL_KeyboardEvent *ev)
             *b->dirty = true;
             return;
         }
+        if (!ev->repeat && key == SDLK_W) {
+            *b->wire = !*b->wire;
+            *b->dirty = true;
+            return;
+        }
         if (!ev->repeat && key == SDLK_R) {
             *b->cam = *b->home;
             *b->dirty = true;
@@ -891,11 +951,11 @@ static void overlay(const DbFile *db, int index, int lod, const Mesh *mesh,
         snprintf(help, help_n, which ? "find: %s" : "find: %s  (no match)", query);
     } else if (query[0]) {
         snprintf(help, help_n,
-                 "\"%s\"  left/right  up/down LOD  / find  Bksp  C cull  R reset",
+                 "\"%s\"  left/right  up/down LOD  / find  Bksp  C cull  W wire  R reset",
                  query);
     } else {
         snprintf(help, help_n,
-                 "left/right mesh  up/down LOD  / or Tab find  C cull  R reset");
+                 "left/right mesh  up/down LOD  / or Tab find  C cull  W wire  R reset");
     }
 }
 
@@ -929,14 +989,15 @@ static void mat_mul(const float a[16], const float b[16], float out[16])
 }
 
 /* Column-major projection * view. focal is 0.9 * width, matching raster().
-   Camera +Z is forward and +Y is up. Near is 0.05, the CPU reject distance. */
+   Camera +Z is forward and +Y is up. Near and far hug the model so a 16-bit
+   depth buffer can separate it; 0.05 is the CPU's close reject. */
 static void mvp_for(const Camera *cam, float radius, int width, int height,
                     float out[16], Vec3 *right, Vec3 *up, Vec3 *forward)
 {
     Vec3 eye;
     float view[16];
     float proj[16];
-    float near = 0.05f;
+    float near;
     float far;
     float span;
     float A;
@@ -958,7 +1019,11 @@ static void mvp_for(const Camera *cam, float radius, int width, int height,
     view[13] = -vdot(*up, eye);
     view[14] = -vdot(*forward, eye);
     view[15] = 1.0f;
-    far = cam->distance + radius * 4.0f + 1.0f;
+    near = cam->distance - radius * 1.2f;
+    if (near < 0.05f) {
+        near = 0.05f;
+    }
+    far = cam->distance + radius * 1.2f + 1.0f;
     if (far < near + 1.0f) {
         far = near + 1.0f;
     }
@@ -1050,10 +1115,11 @@ static int adopt_pixel_size(View *view)
 }
 
 static int redraw(View *view, const Mesh *mesh, const Camera *cam, bool cull,
-                  const char *status, const char *help, int show)
+                  bool wire, const char *status, const char *help, int show)
 {
     if (view->software) {
-        raster(mesh, cam, view->pix, view->zbuf, view->width, view->height, cull);
+        raster(mesh, cam, view->pix, view->zbuf, view->width, view->height, cull,
+               wire);
         if (!show) {
             return 0;
         }
@@ -1066,7 +1132,7 @@ static int redraw(View *view, const Mesh *mesh, const Camera *cam, bool cull,
         float mvp[16];
         mvp_for(cam, mesh->radius, view->width, view->height, mvp, &right, &up, &forward);
         if (gl_view_draw(view->gl, mesh, view->epoch, mvp, right, up, forward,
-                         view->width, view->height, cull) != 0) {
+                         view->width, view->height, cull, wire) != 0) {
             fprintf(stderr, "OpenGL: %s\n", SDL_GetError());
             return -1;
         }
@@ -1116,7 +1182,7 @@ static int save_view(View *view, const char *path)
 }
 
 static int software_snapshot(const Mesh *mesh, const Camera *cam, int width,
-                             int height, bool cull, const char *path)
+                             int height, bool cull, bool wire, const char *path)
 {
     unsigned char *pix = calloc((size_t)width * (size_t)height, 3);
     float *zbuf = calloc((size_t)width * (size_t)height, sizeof(float));
@@ -1129,7 +1195,7 @@ static int software_snapshot(const Mesh *mesh, const Camera *cam, int width,
         free(zbuf);
         return 1;
     }
-    raster(mesh, cam, pix, zbuf, width, height, cull);
+    raster(mesh, cam, pix, zbuf, width, height, cull, wire);
     rc = write_bmp(path, pix, width, height);
     free(pix);
     free(zbuf);
@@ -1147,6 +1213,7 @@ int main(int argc, char **argv)
     int width = 960;
     int height = 720;
     bool software = false;
+    bool wire = false;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--snapshot") == 0 && i + 1 < argc) {
             snapshot = argv[++i];
@@ -1162,6 +1229,8 @@ int main(int argc, char **argv)
             }
         } else if (strcmp(argv[i], "--software") == 0) {
             software = true;
+        } else if (strcmp(argv[i], "--wireframe") == 0) {
+            wire = true;
         } else if (strcmp(argv[i], "--lod") == 0 && i + 1 < argc) {
             int value = -1;
             if (sscanf(argv[++i], "%d", &value) != 1 || value < 0 || value > 2) {
@@ -1261,7 +1330,7 @@ int main(int argc, char **argv)
     view.height = height;
     view.epoch = epoch;
     if (software && snapshot && resize_w == 0) {
-        rc = software_snapshot(&mesh, &cam, width, height, cull, snapshot);
+        rc = software_snapshot(&mesh, &cam, width, height, cull, wire, snapshot);
         goto done;
     }
     if (using_db) {
@@ -1273,7 +1342,7 @@ int main(int argc, char **argv)
         if (snapshot && resize_w == 0) {
             fprintf(stderr, "OpenGL unavailable (%s); using the software renderer\n",
                     SDL_GetError());
-            rc = software_snapshot(&mesh, &cam, width, height, cull, snapshot);
+            rc = software_snapshot(&mesh, &cam, width, height, cull, wire, snapshot);
             goto done;
         }
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -1295,7 +1364,7 @@ int main(int argc, char **argv)
         printf("renderer: %s (%s)\n", gl_view_name(view.gl), gl_view_detail(view.gl));
         fflush(stdout);
     } else if (snapshot && resize_w == 0) {
-        rc = software_snapshot(&mesh, &cam, width, height, cull, snapshot);
+        rc = software_snapshot(&mesh, &cam, width, height, cull, wire, snapshot);
         goto done;
     } else {
         printf("renderer: software\n");
@@ -1323,13 +1392,14 @@ int main(int argc, char **argv)
         printf("%d meshes. Left/right steps, page up/down jumps 10, Home and End\n"
                "jump to the ends, and up/down changes LOD.\n",
                database.nmeshes);
-        printf("/ or Tab finds a name, ignoring case. C toggles culling, R resets the camera.\n");
+        printf("/ or Tab finds a name, ignoring case. C toggles culling, W toggles wireframe,\n"
+               "R resets the camera.\n");
         overlay(&database, index, lod, &mesh, "", false, status, sizeof status,
                 help, sizeof help);
         status_line = status;
         help_line = help;
     }
-    if (redraw(&view, &mesh, &cam, cull, status_line, help_line, snapshot ? 0 : 1) != 0) {
+    if (redraw(&view, &mesh, &cam, cull, wire, status_line, help_line, snapshot ? 0 : 1) != 0) {
         rc = 1;
         goto done;
     }
@@ -1344,7 +1414,8 @@ int main(int argc, char **argv)
         bool running = true;
         Browse browse = {
             &database, &index, &lod, &prefer, &mesh, &cam, &home, view.width, view.height,
-            view.window, query, &qlen, &searching, &cull, NULL, NULL, &view.epoch, &running
+            view.window, query, &qlen, &searching, &cull, &wire, NULL, NULL, &view.epoch,
+            &running
         };
         query[0] = '\0';
         while (running) {
@@ -1370,6 +1441,9 @@ int main(int argc, char **argv)
                         dirty = true;
                     } else if (event.key.key == SDLK_C) {
                         cull = !cull;
+                        dirty = true;
+                    } else if (event.key.key == SDLK_W) {
+                        wire = !wire;
                         dirty = true;
                     }
                 } else if (event.type == SDL_EVENT_TEXT_INPUT && using_db && searching) {
@@ -1418,7 +1492,7 @@ int main(int argc, char **argv)
                 help_line = help;
             }
             if (dirty) {
-                if (redraw(&view, &mesh, &cam, cull, status_line, help_line, 1) != 0) {
+                if (redraw(&view, &mesh, &cam, cull, wire, status_line, help_line, 1) != 0) {
                     rc = 1;
                     break;
                 }
