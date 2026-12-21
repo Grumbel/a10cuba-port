@@ -74,8 +74,8 @@ def build_quad_db():
     return bytes(buf) + bytes(payloads)
 
 
-def build_point_db():
-    """``stars`` is three point dashes. ``gone`` is one hidden triangle."""
+def build_point_db(flags=0xC1, span=100):
+    """``stars`` is three points. ``gone`` is one hidden triangle."""
     magic = 0x1A4F92ED
     one = 0x40000000
     syms = b'root\0stars\0gone\0'
@@ -101,7 +101,7 @@ def build_point_db():
                          nvert, 0, vptr, 1, 1, face)
         return hdr
 
-    stars = add_lod(0xC1, 0, [0, 0, 0, 100, 0, 0, 0, 100, 0], [0, 1, 2])
+    stars = add_lod(flags, 0, [0, 0, 0, span, 0, 0, 0, span, 0], [0, 1, 2])
     gone = add_lod(0x82, 1, [0, 0, 0, 2, 0, 0, 0, 2, 0], [0, 1, 2])
     struct.pack_into('<IIHIHI', buf, 0, magic, 0x14, len(syms), 0, 2, 0)
     struct.pack_into('<BBHHHIIIII', buf, 0x14, 1, 0, 0, 2, 0, 2, 0x34, 0, 0, 0)
@@ -273,13 +273,19 @@ f 1 2 3 4
                     '--size', '64x48', '--snapshot', str(wire_gl)])
         wire_gl_rows = read_bmp(wire_gl)
         points = root / 'points.db'
-        points.write_bytes(build_point_db())
         star_snap = root / 'stars.bmp'
-        star_proc = run_viewer([viewer, str(points), 'stars', '--software',
-                                '--size', '640x480', '--snapshot', str(star_snap)])
-        if 'stars lod 0: 21 vertices, 24 triangles' not in star_proc.stdout:
-            raise AssertionError(star_proc.stdout)
-        star_rows = read_bmp(star_snap)
+        for flags, span, size in [(0xC1, 100, 1), (0xE1, 100, 2), (0xA5, 100, 3),
+                                  (0xA5, 2800, 2), (0xA5, 6000, 1)]:
+            points.write_bytes(build_point_db(flags, span))
+            for backend in ([], ['--software']):
+                star_proc = run_viewer([viewer, str(points), 'stars', '--size', '160x120',
+                                        '--snapshot', str(star_snap)] + backend)
+                if 'stars lod 0: 3 vertices, 0 triangles, 3 points' not in star_proc.stdout:
+                    raise AssertionError(star_proc.stdout)
+                white = count_color(read_bmp(star_snap), (255, 255, 255))
+                if white != 3 * size * size:
+                    raise AssertionError('point size %d painted %d pixels\n%s' %
+                                         (size, white, star_proc.stdout))
         gone_snap = root / 'gone.bmp'
         gone_proc = run_viewer([viewer, str(points), 'gone', '--software',
                                 '--size', '64x48', '--snapshot', str(gone_snap)])
@@ -318,10 +324,6 @@ f 1 2 3 4
         if painted < 8 or painted * 3 >= solid_red:
             raise AssertionError('%s painted %d red pixels, solid painted %d' %
                                  (label, painted, solid_red))
-    white = count_color(star_rows, (255, 255, 255))
-    if white < 3 or white > 800:
-        raise AssertionError('star field painted %d pixels\n%s' %
-                             (white, star_proc.stdout))
     if count_color(gone_rows, (255, 0, 0)) < 10:
         raise AssertionError('hidden-only mesh painted nothing\n%s' %
                              gone_proc.stdout)

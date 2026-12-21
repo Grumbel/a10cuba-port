@@ -348,11 +348,11 @@ static void shade(const Tri *tri, Vec3 right, Vec3 up, Vec3 forward, Vec3 lamp,
     rgb[2] = (unsigned char)(fminf(tri->color.b * light, 1.0f) * 255.0f + 0.5f);
 }
 
-static void flat_color(const Tri *tri, unsigned char rgb[3])
+static void flat_color(Rgb color, unsigned char rgb[3])
 {
-    rgb[0] = (unsigned char)(fminf(tri->color.r, 1.0f) * 255.0f + 0.5f);
-    rgb[1] = (unsigned char)(fminf(tri->color.g, 1.0f) * 255.0f + 0.5f);
-    rgb[2] = (unsigned char)(fminf(tri->color.b, 1.0f) * 255.0f + 0.5f);
+    rgb[0] = (unsigned char)(fminf(color.r, 1.0f) * 255.0f + 0.5f);
+    rgb[1] = (unsigned char)(fminf(color.g, 1.0f) * 255.0f + 0.5f);
+    rgb[2] = (unsigned char)(fminf(color.b, 1.0f) * 255.0f + 0.5f);
 }
 
 static void plot_px(unsigned char *pix, float *zbuf, int width, int height,
@@ -510,7 +510,7 @@ static void raster(const Mesh *mesh, const ModelView *v, Vec3 lamp, float near,
         }
         unsigned char rgb[3];
         if (wire) {
-            flat_color(tri, rgb);
+            flat_color(tri->color, rgb);
             for (int i = 0; i < count; ++i) {
                 if (poly[1][i].incoming) {
                     Vec3 start = screen[(i + count - 1) % count], end = screen[i];
@@ -523,6 +523,27 @@ static void raster(const Mesh *mesh, const ModelView *v, Vec3 lamp, float near,
             for (int i = 2; i < count; ++i) {
                 fill_triangle(pix, zbuf, width, height, screen[0], screen[i - 1],
                               screen[i], rgb);
+            }
+        }
+    }
+    for (int i = 0; i < mesh->npoints; ++i) {
+        const MeshPoint *point = &mesh->points[i];
+        Vec3 p = to_camera(mesh->verts[point->index], v);
+        if (p.z < near || fabsf(p.x) > x * p.z || fabsf(p.y) > y * p.z) {
+            continue;
+        }
+        /* FUN_10034260 compares integer camera depth in position units. */
+        int size = point->pixels;
+        if (!size) {
+            size = p.z < 4001 ? 3 : p.z < 9001 ? 2 : 1;
+        }
+        int left = (int)floorf((width - size + 1) * 0.5f + focal * p.x / p.z);
+        int top = (int)floorf((height - size + 1) * 0.5f - focal * p.y / p.z);
+        unsigned char rgb[3];
+        flat_color(point->color, rgb);
+        for (int row = 0; row < size; ++row) {
+            for (int col = 0; col < size; ++col) {
+                plot_px(pix, zbuf, width, height, left + col, top + row, 1 / p.z, rgb);
             }
         }
     }
@@ -796,8 +817,8 @@ static int select_mesh(DbFile *db, int index, int lod, Mesh *mesh, Camera *cam,
     if (epoch) {
         *epoch += 1;
     }
-    printf("%s lod %d: %d vertices, %d triangles, radius %.2f\n",
-           db->meshes[index].name, lod, mesh->nverts, mesh->ntris, mesh->radius);
+    printf("%s lod %d: %d vertices, %d triangles, %d points, radius %.2f\n",
+           db->meshes[index].name, lod, mesh->nverts, mesh->ntris, mesh->npoints, mesh->radius);
     return 0;
 }
 
@@ -1048,12 +1069,12 @@ static void overlay(const DbFile *db, int index, int lod, const Mesh *mesh,
     }
     const char *name = db->meshes[index].name;
     if (which > 0) {
-        snprintf(status, status_n, "%s  LOD %d (%d..%d)  %d verts  %d tris  %d/%d",
+        snprintf(status, status_n, "%s  LOD %d (%d..%d)  %d verts  %d tris  %d points  %d/%d",
                  name, lod, mesh->min_dist, mesh->max_dist, mesh->nverts,
-                 mesh->ntris, which, total);
+                 mesh->ntris, mesh->npoints, which, total);
     } else {
-        snprintf(status, status_n, "%s  LOD %d (%d..%d)  %d verts  %d tris",
-                 name, lod, mesh->min_dist, mesh->max_dist, mesh->nverts, mesh->ntris);
+        snprintf(status, status_n, "%s  LOD %d (%d..%d)  %d verts  %d tris  %d points",
+                 name, lod, mesh->min_dist, mesh->max_dist, mesh->nverts, mesh->ntris, mesh->npoints);
     }
     if (searching) {
         snprintf(help, help_n, which ? "find: %s" : "find: %s  (no match)", query);

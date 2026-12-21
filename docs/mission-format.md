@@ -210,12 +210,15 @@ anyway. Left and right skip a mesh whose selected LOD still cannot be read.
 Bits 5 and 6 (`0x60`) are not a polygon. `FUN_10020ce0` stores a back-face
 link of `0x7fff` when either bit is set (bit 3 is clear on every shipped
 face), and `FUN_100345c0` then calls `FUN_10034260`, which plots one
-screen-space dash per index. Bit 6 fixes that dash at 1 pixel, or 2 when
-bit 5 is also set. Bit 5 without bit 6 picks 1, 2 or 3 from the point's
-depth. The star fields `STARS00`–`STARS14`, the runway and taxi lights, and
-the A-10's nav lights are stored this way. Filling the index list as one
-outline turns a constellation into a tangle of triangles. The model viewer
-draws a small octahedron at each index. `a10mesh` writes those indices as
+screen-space point per index. Bit 6 fixes the size at 1 pixel, or 2 when
+bit 5 is also set. With bit 5 alone the size is 3 below camera depth 4001,
+2 below 9001 and 1 beyond that. The edge pairs in `FUN_1001cfe0` and
+`FUN_1001d1e0` use the size for both width and scanline count.
+
+The star fields `STARS00`–`STARS14`, runway and taxi lights, and A-10
+navigation lights use these records. Both viewer backends draw unshaded
+squares at the stored positions, including in wireframe. The viewer keeps
+the palette colours and does not simulate blinking. `a10mesh` exports
 Wavefront points. Every face in the six shipped databases has in-range
 indices (67,451 faces checked).
 

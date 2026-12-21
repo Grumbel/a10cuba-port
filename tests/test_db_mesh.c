@@ -373,47 +373,24 @@ static void check_frame(void)
     mesh_free(&mesh);
 }
 
-static float edge_len(Vec3 a, Vec3 b)
-{
-    float dx = a.x - b.x;
-    float dy = a.y - b.y;
-    float dz = a.z - b.z;
-    return sqrtf(dx * dx + dy * dy + dz * dz);
-}
-
-/* Four corners of a square, stored as a point list. Filling them as one
-   polygon would join opposite corners; each dash stays on its own corner. */
 static void check_points(void)
 {
     const int xyz[] = {0, 0, 0, 100, 0, 0, 100, 100, 0, 0, 100, 0};
     const int idx[] = {0, 1, 2, 3};
-    const Vec3 src[4] = {{0, 0, 0}, {100, 0, 0}, {100, 100, 0}, {0, 100, 0}};
-    int hits[4] = {0, 0, 0, 0};
-    int t;
+    const int flags[] = {0xa5, 0xc1, 0xe1};
     Mesh mesh;
-    CHECK(load_outline(xyz, 4, idx, 4, 0xc1, NULL, 0, 0, &mesh) == 0);
-    CHECK(mesh.ntris == 32);
-    for (t = 0; t < mesh.ntris; ++t) {
-        Vec3 a = mesh.verts[mesh.tris[t].i0];
-        Vec3 b = mesh.verts[mesh.tris[t].i1];
-        Vec3 c = mesh.verts[mesh.tris[t].i2];
-        Vec3 mid = {(a.x + b.x + c.x) / 3.0f, (a.y + b.y + c.y) / 3.0f,
-                    (a.z + b.z + c.z) / 3.0f};
-        int which = 0;
-        int s;
-        CHECK(edge_len(a, b) < 10.0f);
-        CHECK(edge_len(b, c) < 10.0f);
-        CHECK(edge_len(c, a) < 10.0f);
-        CHECK(!mesh.tris[t].lit && mesh.tris[t].two_sided);
-        for (s = 1; s < 4; ++s) {
-            if (edge_len(mid, src[s]) < edge_len(mid, src[which])) {
-                which = s;
-            }
+    for (int pixels = 0; pixels <= 2; ++pixels) {
+        CHECK(load_outline(xyz, 4, idx, 4, flags[pixels], NULL, 0, 0, &mesh) == 0);
+        CHECK(mesh.nverts == 4 && mesh.ntris == 0 && mesh.npoints == 4);
+        for (int i = 0; i < mesh.npoints; ++i) {
+            CHECK(mesh.points[i].index == i);
+            CHECK(mesh.points[i].pixels == pixels);
+            CHECK(near(mesh.points[i].color.r, 200 / 255.0f));
         }
-        CHECK(edge_len(mid, src[which]) < 5.0f);
-        hits[which]++;
+        mesh_free(&mesh);
     }
-    CHECK(hits[0] == 8 && hits[1] == 8 && hits[2] == 8 && hits[3] == 8);
+    CHECK(load_outline(xyz, 4, idx, 4, 0xc1, idx, 4, 0x82, &mesh) == 0);
+    CHECK(mesh.ntris == 0 && mesh.npoints == 4);
     mesh_free(&mesh);
 }
 

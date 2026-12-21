@@ -27,10 +27,18 @@ typedef struct {
 } Tri;
 
 typedef struct {
+    int index;
+    Rgb color;
+    int pixels; /* 0 selects the depth-dependent size. */
+} MeshPoint;
+
+typedef struct {
     Vec3 *verts;
     int nverts;
     Tri *tris;
     int ntris;
+    MeshPoint *points;
+    int npoints;
     Vec3 center;
     float radius;
     int min_dist;
