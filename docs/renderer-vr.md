@@ -234,6 +234,17 @@ Implemented in the native runner and the SDL host:
     keeps the widened pixmap at the surface's left edge. If the pixmap gets
     the shifted base before the frame renders, the canopy struts and
     overlays smear.
+  * Cockpit clicks are tested in the same -127..127 space. `FUN_1000ebf0`
+    normalizes the rectangles with half of 640×480, which matches the
+    mouse while the art fills the window. The EXE's five handlers
+    (`0x41fe80`, `0x41ff00`, `0x41ffa0`, `0x420020`, `0x4200a0`) divide X
+    by half the full window width. On a wide screen that pulls every
+    hotspot toward the centre, so a control on the left answers to the
+    left of the button. The runner replaces `idiv edi` at the five sites
+    `0x41feb0`, `0x41ff30`, `0x41ffd0`, `0x420050` and `0x4200d0` with
+    `cockpit_mouse_div`, which divides by half the art width
+    (`width/2 - margin`). Y is left alone: the art already uses the full
+    height.
 * `a10-sdl-host --screen WxH|auto` uses `auto` by default; `--fullscreen`
   takes the desktop size instead of the window's. Both an explicit size and
   auto go through `a10_screen_for_window` (`src/screen_tiers.h`), and the

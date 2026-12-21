@@ -1089,6 +1089,69 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
     return 0;
 }
 
+/* The EXE normalizes cockpit-cursor X as (x - width/2) * 127 / (width/2)
+ * in five mouse handlers (0x41fe80 and its copies). Click rectangles were
+ * normalized with half of 640x480, which agrees with that while the art
+ * fills the window. wide_margin is the centred art's inset, so the divisor
+ * has to be width/2 - margin (see a10_cockpit_mouse_nx).
+ *
+ * Each site is `mov ecx,[esp+0x14]; cdq; idiv edi` with edi holding
+ * width/2 and eax the numerator. The call below does the same division
+ * by the art half-width and still returns the button flags in ecx.
+ * Stack on entry, after the handler pushed ebx/esi/edi and the Y result:
+ *   +0 return, +4 ny, +8 edi, +0xc esi, +0x10 ebx, +0x14 caller, +0x18 flags.
+ * push ebx moves flags to +0x1c. */
+static void __attribute__((used, naked)) cockpit_mouse_div(void)
+{
+    __asm__ volatile(
+        "pushl %ebx\n\t"
+        "movl %edi, %ebx\n\t"
+        "subl wide_margin, %ebx\n\t"
+        "testl %ebx, %ebx\n\t"
+        "jg 1f\n\t"
+        "movl %edi, %ebx\n\t"
+        "1:\n\t"
+        "cltd\n\t"
+        "idivl %ebx\n\t"
+        "movl 0x1c(%esp), %ecx\n\t"
+        "popl %ebx\n\t"
+        "ret\n\t");
+}
+
+static const u32 mouse_div_sites[] = {
+    0x41feb0u, 0x41ff30u, 0x41ffd0u, 0x420050u, 0x4200d0u};
+static const u8 mouse_div_code[7] = {
+    0x8b, 0x4c, 0x24, 0x14, 0x99, 0xf7, 0xff};
+
+static int install_cockpit_mouse_hook(struct pe32_module *exe)
+{
+    const u32 preferred = 0x400000u;
+    unsigned n = sizeof mouse_div_sites / sizeof mouse_div_sites[0];
+    unsigned i, b;
+    if (wide_margin <= 0) {
+        return 0;
+    }
+    for (i = 0; i < n; ++i) {
+        u32 rva = mouse_div_sites[i] - preferred;
+        if (rva + sizeof mouse_div_code > exe->size) {
+            return -1;
+        }
+        for (b = 0; b < sizeof mouse_div_code; ++b) {
+            if (exe->image[rva + b] != mouse_div_code[b]) {
+                return -1;
+            }
+        }
+    }
+    for (i = 0; i < n; ++i) {
+        u8 *site = exe->image + (mouse_div_sites[i] - preferred);
+        site[0] = 0xe8;
+        write32(site + 1, (u32)cockpit_mouse_div - (u32)(site + 5));
+        site[5] = 0x90;
+        site[6] = 0x90;
+    }
+    return 0;
+}
+
 /* A10Sim.dll calls the view manager after updating the simulation. Keep
  * the original pixmap as the working target for both passes: its dirty
  * spans describe the pixels left by the immediately preceding fill. */
@@ -1712,6 +1775,9 @@ int pe32_main(int argc, char **argv)
     if (screen_width && module_count == 2 &&
         install_focal_hook(&modules[1], screen_width, screen_height) < 0) {
         print_error("PE32: unexpected A10Sim.dll, keeping its field of view\n");
+    } else if (screen_width && module_count == 2 &&
+               install_cockpit_mouse_hook(&modules[0]) < 0) {
+        print_error("PE32: unexpected A10Cuba.exe, cockpit clicks stay unshifted\n");
     }
     if (link) {
         pe32_stubs_set_logger(stub_report);

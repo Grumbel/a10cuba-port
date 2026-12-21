@@ -40,6 +40,21 @@ int main(void)
     CHECK(w == A10_SCREEN_MAX_WIDTH && h == 870);  /* span table limit */
     a10_screen_for_window(700, 900, &w, &h);
     CHECK(w == 640 && h == 480);                   /* portrait: tier fit */
+    /* A click on the centred art matches the same point on the tier
+     * itself. The old divisor (half the wide window) pulled it inward. */
+    {
+        unsigned margin = a10_cockpit_margin(1544, 870);
+        int ax;
+        CHECK(margin == 196);
+        for (ax = 0; ax <= 1152; ax += 64) {
+            CHECK(a10_cockpit_mouse_nx((int)margin + ax, 1544, margin) ==
+                  a10_cockpit_mouse_nx(ax, 1152, 0));
+        }
+        CHECK(a10_cockpit_mouse_nx(369, 1544, 0) !=
+              a10_cockpit_mouse_nx(369, 1544, margin));
+    }
+    CHECK(a10_cockpit_mouse_nx(320, 640, 0) == 0);
+    CHECK(a10_cockpit_mouse_nx(0, 640, 0) == -127);
     CHECK(a10_screen_parse("1024x768", &w, &h) && w == 1024 && h == 768);
     CHECK(!a10_screen_parse("1024", &w, &h));
     CHECK(!a10_screen_parse("x768", &w, &h));

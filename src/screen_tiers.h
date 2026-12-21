@@ -91,6 +91,27 @@ static inline unsigned a10_cockpit_margin(unsigned screen_width,
     return screen_width > art_width ? (screen_width - art_width) / 2 : 0;
 }
 
+/* Cockpit click rectangles are stored in 640x480 pixels and normalized
+ * with (x - 320) * 127 / 320 (FUN_1000ebf0). A tier that fills the window
+ * scales the same way as the mouse, which uses half the window. On a wide
+ * screen the art is narrower and centred, so X must be divided by half the
+ * art width (the window half-width minus the margin). Y already matches:
+ * the art uses the full height. Returns the -127..127 X the hit test
+ * compares. Division truncates toward zero, as the game's idiv does. */
+static inline int a10_cockpit_mouse_nx(int x, unsigned screen_width,
+                                       unsigned margin)
+{
+    int center = (int)(screen_width >> 1);
+    int art_half = center - (int)margin;
+    if (art_half <= 0) {
+        art_half = center;
+    }
+    if (art_half <= 0) {
+        return 0;
+    }
+    return (int)(((long long)(x - center) * 127) / art_half);
+}
+
 /* Parse "WIDTHxHEIGHT"; returns 1 on success. */
 static inline int a10_screen_parse(const char *s, unsigned *width,
                                    unsigned *height)
