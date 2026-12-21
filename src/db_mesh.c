@@ -203,14 +203,54 @@ static int record_leaf(DbFile *db, int *cap, uint32_t off, char *name)
     return 0;
 }
 
+static const Placement identity = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 0}};
+
+static Vec3 rotate(const Placement *p, Vec3 v)
+{
+    return (Vec3){
+        v.x * p->x.x + v.y * p->y.x + v.z * p->z.x,
+        v.x * p->x.y + v.y * p->y.y + v.z * p->z.y,
+        v.x * p->x.z + v.y * p->y.z + v.z * p->z.z
+    };
+}
+
+static Vec3 place(const Placement *p, Vec3 v)
+{
+    Vec3 r = rotate(p, v);
+    return (Vec3){r.x + p->pos.x, r.y + p->pos.y, r.z + p->pos.z};
+}
+
+static Vec3 axis(const unsigned char *p)
+{
+    return (Vec3){ri16(p) / 16384.0f, ri16(p + 2) / 16384.0f, ri16(p + 4) / 16384.0f};
+}
+
+/* FUN_100446b0 composes the child's basis and origin with its parent. */
+static Placement compose(const Placement *parent, const unsigned char *entry)
+{
+    Vec3 pos = {ri32(entry + 20), ri32(entry + 24), ri32(entry + 28)};
+    return (Placement){
+        rotate(parent, axis(entry + 2)),
+        rotate(parent, axis(entry + 8)),
+        rotate(parent, axis(entry + 14)),
+        place(parent, pos)
+    };
+}
+
 typedef struct {
     uint32_t *offs;
-    int n, cap;
+    int n, cap, group_cap;
 } Seen;
 
+enum { MAX_DEPTH = 128 };
+
 static int walk(DbFile *db, int *mesh_cap, uint32_t off, Seen *seen,
-                uint32_t symoff, unsigned symsz)
+                uint32_t symoff, unsigned symsz, Placement world, int depth)
 {
+    if (depth > MAX_DEPTH) {
+        fprintf(stderr, "database nesting too deep\n");
+        return -1;
+    }
     for (int i = 0; i < seen->n; ++i) {
         if (seen->offs[i] == off) {
             return 0;
@@ -228,23 +268,7 @@ static int walk(DbFile *db, int *mesh_cap, uint32_t off, Seen *seen,
         return -1;
     }
     unsigned kind = db->data[off];
-    if (kind == 1) {
-        unsigned count = ru16(db->data + off + 4);
-        uint32_t children = ru32(db->data + off + 12);
-        if (count > 0 &&
-            !in_range(db->size, children, (size_t)count * 0x24u)) {
-            fprintf(stderr, "group at %#x has a child array outside the file\n", off);
-            return -1;
-        }
-        for (unsigned i = 0; i < count; ++i) {
-            uint32_t child = ru32(db->data + children + i * 0x24u + 0x20u);
-            if (walk(db, mesh_cap, child, seen, symoff, symsz) != 0) {
-                return -1;
-            }
-        }
-        return 0;
-    }
-    if (kind != 2) {
+    if (kind != 1 && kind != 2) {
         fprintf(stderr, "node at %#x has type %u\n", off, kind);
         return -1;
     }
@@ -256,6 +280,31 @@ static int walk(DbFile *db, int *mesh_cap, uint32_t off, Seen *seen,
             fprintf(stderr, "out of memory\n");
             return -1;
         }
+    }
+    if (kind == 1) {
+        unsigned count = ru16(db->data + off + 4);
+        uint32_t children = ru32(db->data + off + 12);
+        if (count > 0 &&
+            !in_range(db->size, children, (size_t)count * 0x24u)) {
+            fprintf(stderr, "group at %#x has a child array outside the file\n", off);
+            free(name);
+            return -1;
+        }
+        fresh = grow(db->groups, db->ngroups, &seen->group_cap, sizeof(DbGroupInfo));
+        if (!fresh) {
+            free(name);
+            return -1;
+        }
+        db->groups = fresh;
+        db->groups[db->ngroups++] = (DbGroupInfo){name, off, world};
+        for (unsigned i = 0; i < count; ++i) {
+            const unsigned char *entry = db->data + children + i * 0x24u;
+            if (walk(db, mesh_cap, ru32(entry + 32), seen, symoff, symsz,
+                     compose(&world, entry), depth + 1) != 0) {
+                return -1;
+            }
+        }
+        return 0;
     }
     return record_leaf(db, mesh_cap, off, name);
 }
@@ -286,6 +335,10 @@ void db_close(DbFile *db)
         free(db->meshes[i].name);
     }
     free(db->meshes);
+    for (int i = 0; i < db->ngroups; ++i) {
+        free(db->groups[i].name);
+    }
+    free(db->groups);
     free(db->data);
     memset(db, 0, sizeof *db);
 }
@@ -323,7 +376,7 @@ int db_open_memory(const void *bytes, size_t size, DbFile *db)
     }
     Seen seen = {0};
     int mesh_cap = 0;
-    if (walk(db, &mesh_cap, data_off, &seen, symoff, symsz) != 0) {
+    if (walk(db, &mesh_cap, data_off, &seen, symoff, symsz, identity, 0) != 0) {
         free(seen.offs);
         db_close(db);
         return -1;
@@ -841,7 +894,7 @@ static int emit_marker(Mesh *mesh, int *vcap, int *tcap, int index, float radius
     return 0;
 }
 
-int db_load(const DbFile *db, int index, int lod, Mesh *mesh)
+static int load_mesh(const DbFile *db, int index, int lod, Mesh *mesh, bool group)
 {
     /* mesh must be zeroed, or a mesh previously returned by db_load. */
     mesh_free(mesh);
@@ -984,6 +1037,10 @@ int db_load(const DbFile *db, int index, int lod, Mesh *mesh)
     }
     free(poly);
     if (!mesh->nverts || !mesh->ntris) {
+        if (group) {
+            mesh_free(mesh);
+            return 1;
+        }
         fprintf(stderr, "%s LOD %d has no triangles\n", shown(info->name), lod);
         mesh_free(mesh);
         return -1;
@@ -991,5 +1048,213 @@ int db_load(const DbFile *db, int index, int lod, Mesh *mesh)
     mesh->min_dist = hdr.min_dist;
     mesh->max_dist = hdr.max_dist;
     mesh_finish(mesh);
+    return 0;
+}
+
+int db_load(const DbFile *db, int index, int lod, Mesh *mesh)
+{
+    return load_mesh(db, index, lod, mesh, false);
+}
+
+void scene_free(Scene *scene)
+{
+    for (int i = 0; i < scene->nmeshes; ++i) {
+        mesh_free(&scene->meshes[i]);
+    }
+    free(scene->meshes);
+    free(scene->instances);
+    memset(scene, 0, sizeof *scene);
+}
+
+/* Waypoint outlines have a script starting with V<number>. Filling them
+   would turn a flight path into a solid polygon across the landscape. */
+static bool waypoint(const DbFile *db, uint32_t leaf)
+{
+    if (!ru16(db->data + leaf + 6) || !in_range(db->size, leaf, 0x24)) {
+        return false;
+    }
+    uint32_t script = ru32(db->data + leaf + 0x20);
+    if (!script || !in_range(db->size, script, 4)) {
+        return false;
+    }
+    uint32_t sid = ru32(db->data + script); /* A label takes no arguments. */
+    unsigned size = ru16(db->data + 8);
+    if (size < 3 || sid > size - 3) {
+        return false;
+    }
+    const unsigned char *symbols = db->data + ru32(db->data + 10);
+    if (symbols[sid] != 'V') {
+        return false;
+    }
+    unsigned end = sid + 1;
+    while (end < size && symbols[end] >= '0' && symbols[end] <= '9') {
+        ++end;
+    }
+    return end > sid + 1 && end < size && !symbols[end];
+}
+
+typedef struct {
+    const DbFile *db;
+    Scene *scene;
+    int lod;
+    int *slots;
+    int capacity;
+    uint32_t path[MAX_DEPTH + 1];
+    unsigned visits;
+} Builder;
+
+static int add_instance(Builder *b, uint32_t off, Placement transform)
+{
+    const DbFile *db = b->db;
+    Scene *scene = b->scene;
+    int index = 0;
+    while (index < db->nmeshes && db->meshes[index].leaf != off) {
+        ++index;
+    }
+    if (index == db->nmeshes) {
+        return 0; /* No readable LOD. */
+    }
+    int *slot = &b->slots[index];
+    if (*slot == -1) {
+        *slot = -2; /* Cache non-drawable leaves too. */
+        if (waypoint(db, off)) {
+            return 0;
+        }
+        const uint32_t *levels = db->meshes[index].lod_off;
+        int lod = levels[b->lod] ? b->lod : 0;
+        while (!levels[lod]) {
+            ++lod; /* record_leaf guarantees at least one level. */
+        }
+        int rc = load_mesh(db, index, lod, &scene->meshes[scene->nmeshes], true);
+        if (rc < 0) {
+            return -1;
+        }
+        if (rc == 0) {
+            *slot = scene->nmeshes++;
+        }
+    }
+    if (*slot < 0) {
+        return 0;
+    }
+    void *next = grow(scene->instances, scene->ninstances, &b->capacity, sizeof(Instance));
+    if (!next) {
+        return -1;
+    }
+    scene->instances = next;
+    scene->instances[scene->ninstances++] = (Instance){*slot, transform};
+    return 0;
+}
+
+/* walk() already checked the node and child array ranges. Here each path
+   is a placement, so only ancestors count as cycles. Bound DAG expansion
+   independently of the untrusted descendant count. */
+static int expand(Builder *b, uint32_t off, Placement transform, int depth)
+{
+    if (depth > MAX_DEPTH || ++b->visits > 1000000) {
+        fprintf(stderr, "database group expansion limit exceeded\n");
+        return -1;
+    }
+    const unsigned char *node = b->db->data + off;
+    if (*node == 2) {
+        return add_instance(b, off, transform);
+    }
+    for (int i = 0; i < depth; ++i) {
+        if (b->path[i] == off) {
+            fprintf(stderr, "cycle at group %#x\n", off);
+            return -1;
+        }
+    }
+    b->path[depth] = off;
+    unsigned count = ru16(node + 4);
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned char *entry = b->db->data + ru32(node + 12) + i * 0x24u;
+        Placement child = compose(&transform, entry);
+        if (expand(b, ru32(entry + 32), child, depth + 1) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static void center_group(Scene *scene)
+{
+    Vec3 lo = {INFINITY, INFINITY, INFINITY};
+    Vec3 hi = {-INFINITY, -INFINITY, -INFINITY};
+    for (int i = 0; i < scene->ninstances; ++i) {
+        const Instance *inst = &scene->instances[i];
+        const Mesh *mesh = &scene->meshes[inst->mesh];
+        Vec3 c = place(&inst->placement, mesh->center);
+        float r = mesh->radius;
+        lo.x = fminf(lo.x, c.x - r);
+        lo.y = fminf(lo.y, c.y - r);
+        lo.z = fminf(lo.z, c.z - r);
+        hi.x = fmaxf(hi.x, c.x + r);
+        hi.y = fmaxf(hi.y, c.y + r);
+        hi.z = fmaxf(hi.z, c.z + r);
+    }
+    scene->center = (Vec3){(lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2};
+}
+
+static void extend_bounds(Scene *scene, int first)
+{
+    for (int i = first; i < scene->ninstances; ++i) {
+        const Instance *inst = &scene->instances[i];
+        const Mesh *mesh = &scene->meshes[inst->mesh];
+        Vec3 c = place(&inst->placement, mesh->center);
+        scene->extent = fmaxf(scene->extent, dist3(c, scene->center) + mesh->radius);
+    }
+}
+
+static int append_group(Builder *b, const DbFile *db, uint32_t off, Placement transform)
+{
+    b->db = db;
+    b->slots = malloc((size_t)db->nmeshes * sizeof(int));
+    if (!b->slots) {
+        return -1;
+    }
+    for (int i = 0; i < db->nmeshes; ++i) {
+        b->slots[i] = -1;
+    }
+    int before = b->scene->ninstances;
+    int rc = expand(b, off, transform, 0);
+    free(b->slots);
+    return rc == 0 && b->scene->ninstances > before ? 0 : -1;
+}
+
+int db_load_group(const DbFile *db, const char *name, int lod,
+                  const DbFile *terrain, Scene *scene)
+{
+    scene_free(scene);
+    int group = 0;
+    while (group < db->ngroups && strcmp(db->groups[group].name, name) != 0) {
+        ++group;
+    }
+    if (group == db->ngroups || lod < 0 || lod > 2) {
+        fprintf(stderr, "invalid group or LOD: %s (%d)\n", name, lod);
+        return -1;
+    }
+    Builder b = {.scene = scene, .lod = lod};
+    size_t count = (size_t)db->nmeshes + (terrain ? terrain->nmeshes : 0);
+    scene->meshes = calloc(count, sizeof(Mesh));
+    const DbGroupInfo *info = &db->groups[group];
+    if (!scene->meshes ||
+        append_group(&b, db, info->offset, terrain ? info->world : identity) != 0) {
+        fprintf(stderr, "cannot draw group %s\n", name);
+        scene_free(scene);
+        return -1;
+    }
+    scene->group = true;
+    center_group(scene);
+    extend_bounds(scene, 0);
+    scene->radius = scene->extent;
+    if (terrain) {
+        int first = scene->ninstances;
+        if (append_group(&b, terrain, ru32(terrain->data + 4), identity) != 0) {
+            fprintf(stderr, "cannot draw terrain database\n");
+            scene_free(scene);
+            return -1;
+        }
+        extend_bounds(scene, first);
+    }
     return 0;
 }

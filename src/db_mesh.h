@@ -44,12 +44,40 @@ typedef struct {
 } DbMeshInfo;
 
 typedef struct {
+    Vec3 x, y, z, pos;
+} Placement;
+
+typedef struct {
+    int mesh;
+    Placement placement;
+} Instance;
+
+typedef struct {
+    Mesh *meshes;
+    int nmeshes;
+    Instance *instances;
+    int ninstances;
+    Vec3 center;
+    float radius; /* Framing sphere for the selected group. */
+    float extent; /* Radius including optional terrain. */
+    bool group;
+} Scene;
+
+typedef struct {
+    char *name;
+    uint32_t offset;
+    Placement world; /* First path from the root. */
+} DbGroupInfo;
+
+typedef struct {
     unsigned char *data;
     size_t size;
     uint16_t footer_count;
     uint32_t footer_off;
     DbMeshInfo *meshes;
     int nmeshes;
+    DbGroupInfo *groups;
+    int ngroups;
 } DbFile;
 
 void mesh_free(Mesh *mesh);
@@ -62,5 +90,11 @@ int db_find(const DbFile *db, const char *name);
 /* mesh must be zeroed, or a mesh previously returned by db_load.
    On failure it is left empty. lod is 0, 1 or 2. */
 int db_load(const DbFile *db, int index, int lod, Mesh *mesh);
+
+/* Shared leaves are loaded once, at the preferred LOD when present.
+   The scene must be zeroed or previously returned by db_load_group. */
+int db_load_group(const DbFile *db, const char *name, int lod,
+                  const DbFile *terrain, Scene *scene);
+void scene_free(Scene *scene);
 
 #endif

@@ -129,6 +129,30 @@ outline edges, so a notch or a girder that runs out and back keeps its
 opening. A face with
 flag bit 0 stays visible from both sides while culling is on.
 
+### Static scene inspection
+
+The [scene viewer](../README.md#view-a-mission-scene) expands every path
+below `--group NAME`. A shared leaf has one mesh and one GPU buffer per
+database, with a separate transform for each instance. The viewer composes
+placements in floating point and uses a fixed sun direction for the group.
+It skips waypoint scripts beginning with a zero-argument `V<number>` and
+leaves without drawable geometry. Select a leaf directly to inspect it
+independently. `--lod N` requests a fixed level for each leaf. If that
+level is absent the group uses its first readable level.
+
+Without terrain the selected group is the origin. With `--terrain FILE.db`
+the viewer uses the group's first placement in depth-first order from
+the model database root. It draws the entire terrain database in the
+same coordinate system and keeps the camera framed on the group. For
+example, `HARBOR` has 60 instances of 14 meshes at a group origin of
+`(-278663, 409, -1500025)`. The 343 tiles from `CubaTerrain.db` bring the
+total to 403 instances. A group can occur at several locations. Select
+its parent to see all its placements together.
+
+Use one mission group for a static overview. `WORLD` includes multiple
+missions and `ORDNANCE` contains overlapping prototypes. The viewer does
+not apply spawn rules, change LOD with distance, or synthesize sky and sea.
+
 ### LOD record (0x1c bytes, then payloads)
 
 | Offset | Type | Meaning |

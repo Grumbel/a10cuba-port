@@ -284,18 +284,18 @@ done:
     return rc;
 }
 
-static Camera camera_fit(const Mesh *mesh, int width, int height)
+static Camera camera_fit(Vec3 center, float radius, int width, int height)
 {
     float focal = 0.9f * (float)width;
     float span = 0.38f * (float)(width < height ? width : height);
     Camera cam;
     cam.yaw = 0.55f;
     cam.pitch = 0.28f;
-    cam.distance = focal * mesh->radius / span;
+    cam.distance = focal * radius / span;
     if (cam.distance < 0.5f) {
         cam.distance = 0.5f;
     }
-    cam.target = mesh->center;
+    cam.target = center;
     return cam;
 }
 
@@ -314,20 +314,29 @@ static void camera_basis(const Camera *cam, Vec3 *eye, Vec3 *right, Vec3 *up,
     *up = vcross(*right, *forward);
 }
 
-static Vec3 to_camera(Vec3 p, Vec3 eye, Vec3 right, Vec3 up, Vec3 forward)
+typedef struct {
+    Vec3 right, up, forward, origin;
+} ModelView;
+
+static Vec3 local_axis(Vec3 axis, const Placement *p)
 {
-    Vec3 d = vsub(p, eye);
-    return vec3(vdot(d, right), vdot(d, up), vdot(d, forward));
+    return vec3(vdot(axis, p->x), vdot(axis, p->y), vdot(axis, p->z));
 }
 
-static void shade(const Tri *tri, Vec3 right, Vec3 up, Vec3 forward,
+static Vec3 to_camera(Vec3 p, const ModelView *v)
+{
+    return vec3(vdot(p, v->right) + v->origin.x,
+                vdot(p, v->up) + v->origin.y,
+                vdot(p, v->forward) + v->origin.z);
+}
+
+static void shade(const Tri *tri, Vec3 right, Vec3 up, Vec3 forward, Vec3 lamp,
                   unsigned char rgb[3])
 {
     float light = 1.0f;
     if (tri->lit) {
         Vec3 n = vnorm(vec3(vdot(tri->normal, right), vdot(tri->normal, up),
                             vdot(tri->normal, forward)));
-        Vec3 lamp = vnorm(vec3(0.35f, 0.75f, 0.45f));
         float nd = vdot(n, lamp);
         if (nd < 0) {
             nd = 0;
@@ -384,13 +393,8 @@ static void draw_edge(unsigned char *pix, float *zbuf, int width, int height,
     }
 }
 
-/* CPU backup. The projection matches mvp_for() so snapshots agree with GL. */
-static void raster(const Mesh *mesh, const Camera *cam, unsigned char *pix,
-                   float *zbuf, int width, int height, bool cull, bool wire)
+static void clear_frame(unsigned char *pix, float *zbuf, int width, int height)
 {
-    Vec3 eye, right, up, forward;
-    camera_basis(cam, &eye, &right, &up, &forward);
-    float focal = 0.9f * (float)width;
     int count = width * height;
     for (int i = 0; i < count; ++i) {
         pix[i * 3] = 28;
@@ -398,65 +402,127 @@ static void raster(const Mesh *mesh, const Camera *cam, unsigned char *pix,
         pix[i * 3 + 2] = 42;
         zbuf[i] = 0;
     }
+}
+
+/* A terrain tile may straddle the eye even when the object of interest
+   is entirely in front of it. Clip before division, keeping track of
+   original edges so the wireframe does not outline the viewport. */
+typedef struct {
+    Vec3 p;
+    bool incoming;
+} Corner;
+
+static int clip_plane(const Corner *src, int count, Corner *dst, Vec3 n, float limit)
+{
+    Corner a = src[count - 1];
+    float da = vdot(a.p, n) - limit;
+    int out = 0;
+    for (int i = 0; i < count; ++i) {
+        Corner b = src[i];
+        float db = vdot(b.p, n) - limit;
+        if ((da < 0) != (db < 0)) {
+            float t = da / (da - db);
+            Vec3 d = vsub(b.p, a.p);
+            Vec3 p = {a.p.x + t * d.x, a.p.y + t * d.y, a.p.z + t * d.z};
+            dst[out++] = (Corner){p, da >= 0 && b.incoming};
+        }
+        if (db >= 0) {
+            dst[out++] = b;
+        }
+        a = b;
+        da = db;
+    }
+    return out;
+}
+
+static void fill_triangle(unsigned char *pix, float *zbuf, int width, int height,
+                          Vec3 a, Vec3 b, Vec3 c, const unsigned char rgb[3])
+{
+    float s0x = a.x, s0y = a.y, iz0 = a.z;
+    float s1x = b.x, s1y = b.y, iz1 = b.z;
+    float s2x = c.x, s2y = c.y, iz2 = c.z;
+    float area = (s1x - s0x) * (s2y - s0y) - (s2x - s0x) * (s1y - s0y);
+    if (fabsf(area) < 1e-4f) {
+        return;
+    }
+    int minx = (int)fminf(s0x, fminf(s1x, s2x));
+    int maxx = (int)fmaxf(s0x, fmaxf(s1x, s2x));
+    int miny = (int)fminf(s0y, fminf(s1y, s2y));
+    int maxy = (int)fmaxf(s0y, fmaxf(s1y, s2y));
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx >= width) maxx = width - 1;
+    if (maxy >= height) maxy = height - 1;
+    for (int y = miny; y <= maxy; ++y) {
+        for (int x = minx; x <= maxx; ++x) {
+            float px = (float)x + 0.5f;
+            float py = (float)y + 0.5f;
+            float w0 = ((s1x - px) * (s2y - py) - (s2x - px) * (s1y - py)) / area;
+            float w1 = ((s2x - px) * (s0y - py) - (s0x - px) * (s2y - py)) / area;
+            float w2 = 1.0f - w0 - w1;
+            if (w0 < 0 || w1 < 0 || w2 < 0) {
+                continue;
+            }
+            float iz = w0 * iz0 + w1 * iz1 + w2 * iz2;
+            int at = y * width + x;
+            if (iz > zbuf[at]) {
+                zbuf[at] = iz;
+                pix[at * 3] = rgb[0];
+                pix[at * 3 + 1] = rgb[1];
+                pix[at * 3 + 2] = rgb[2];
+            }
+        }
+    }
+}
+
+static void raster(const Mesh *mesh, const ModelView *v, Vec3 lamp, float near,
+                   unsigned char *pix, float *zbuf, int width, int height,
+                   bool cull, bool wire)
+{
+    float focal = 0.9f * (float)width;
+    float x = width * 0.5f / focal, y = height * 0.5f / focal;
+    const Vec3 planes[] = {{0, 0, 1}, {1, 0, x}, {-1, 0, x}, {0, 1, y}, {0, -1, y}};
     for (int t = 0; t < mesh->ntris; ++t) {
         const Tri *tri = &mesh->tris[t];
-        Vec3 c0 = to_camera(mesh->verts[tri->i0], eye, right, up, forward);
-        Vec3 c1 = to_camera(mesh->verts[tri->i1], eye, right, up, forward);
-        Vec3 c2 = to_camera(mesh->verts[tri->i2], eye, right, up, forward);
-        if (c0.z < 0.05f || c1.z < 0.05f || c2.z < 0.05f) {
+        /* Each half-space can add at most one corner to a convex polygon. */
+        Corner poly[2][8] = {{
+            {to_camera(mesh->verts[tri->i0], v), true},
+            {to_camera(mesh->verts[tri->i1], v), true},
+            {to_camera(mesh->verts[tri->i2], v), true}
+        }};
+        Vec3 a = poly[0][0].p, b = poly[0][1].p, c = poly[0][2].p;
+        if (cull && !tri->two_sided && vdot(a, vcross(vsub(b, a), vsub(c, a))) <= 0) {
             continue;
         }
-        Vec3 n = vcross(vsub(c1, c0), vsub(c2, c0));
-        if (cull && !tri->two_sided && n.z <= 0) {
+        int count = 3;
+        for (int i = 0; i < 5 && count >= 3; ++i) {
+            count = clip_plane(poly[i % 2], count, poly[1 - i % 2], planes[i],
+                               i == 0 ? near : 0);
+        }
+        if (count < 3) {
             continue;
         }
-        float s0x = (float)width * 0.5f + focal * c0.x / c0.z;
-        float s0y = (float)height * 0.5f - focal * c0.y / c0.z;
-        float s1x = (float)width * 0.5f + focal * c1.x / c1.z;
-        float s1y = (float)height * 0.5f - focal * c1.y / c1.z;
-        float s2x = (float)width * 0.5f + focal * c2.x / c2.z;
-        float s2y = (float)height * 0.5f - focal * c2.y / c2.z;
-        float iz0 = 1.0f / c0.z, iz1 = 1.0f / c1.z, iz2 = 1.0f / c2.z;
-        if (wire) {
-            unsigned char rgb[3];
-            flat_color(tri, rgb);
-            draw_edge(pix, zbuf, width, height, s0x, s0y, iz0, s1x, s1y, iz1, rgb);
-            draw_edge(pix, zbuf, width, height, s1x, s1y, iz1, s2x, s2y, iz2, rgb);
-            draw_edge(pix, zbuf, width, height, s2x, s2y, iz2, s0x, s0y, iz0, rgb);
-            continue;
-        }
-        float area = (s1x - s0x) * (s2y - s0y) - (s2x - s0x) * (s1y - s0y);
-        if (fabsf(area) < 1e-4f) {
-            continue;
+        Vec3 screen[8];
+        for (int i = 0; i < count; ++i) {
+            Vec3 p = poly[1][i].p;
+            screen[i] = vec3(width * 0.5f + focal * p.x / p.z,
+                             height * 0.5f - focal * p.y / p.z, 1 / p.z);
         }
         unsigned char rgb[3];
-        shade(tri, right, up, forward, rgb);
-        int minx = (int)fminf(s0x, fminf(s1x, s2x));
-        int maxx = (int)fmaxf(s0x, fmaxf(s1x, s2x));
-        int miny = (int)fminf(s0y, fminf(s1y, s2y));
-        int maxy = (int)fmaxf(s0y, fmaxf(s1y, s2y));
-        if (minx < 0) minx = 0;
-        if (miny < 0) miny = 0;
-        if (maxx >= width) maxx = width - 1;
-        if (maxy >= height) maxy = height - 1;
-        for (int y = miny; y <= maxy; ++y) {
-            for (int x = minx; x <= maxx; ++x) {
-                float px = (float)x + 0.5f;
-                float py = (float)y + 0.5f;
-                float w0 = ((s1x - px) * (s2y - py) - (s2x - px) * (s1y - py)) / area;
-                float w1 = ((s2x - px) * (s0y - py) - (s0x - px) * (s2y - py)) / area;
-                float w2 = 1.0f - w0 - w1;
-                if (w0 < 0 || w1 < 0 || w2 < 0) {
-                    continue;
+        if (wire) {
+            flat_color(tri, rgb);
+            for (int i = 0; i < count; ++i) {
+                if (poly[1][i].incoming) {
+                    Vec3 start = screen[(i + count - 1) % count], end = screen[i];
+                    draw_edge(pix, zbuf, width, height, start.x, start.y, start.z,
+                              end.x, end.y, end.z, rgb);
                 }
-                float iz = w0 * iz0 + w1 * iz1 + w2 * iz2;
-                int at = y * width + x;
-                if (iz > zbuf[at]) {
-                    zbuf[at] = iz;
-                    pix[at * 3] = rgb[0];
-                    pix[at * 3 + 1] = rgb[1];
-                    pix[at * 3 + 2] = rgb[2];
-                }
+            }
+        } else {
+            shade(tri, v->right, v->up, v->forward, lamp, rgb);
+            for (int i = 2; i < count; ++i) {
+                fill_triangle(pix, zbuf, width, height, screen[0], screen[i - 1],
+                              screen[i], rgb);
             }
         }
     }
@@ -589,8 +655,8 @@ static void usage(const char *argv0)
 {
     fprintf(stderr,
             "Usage: %s FILE.obj [--size WxH] [--snapshot OUT.bmp] [--software] [--wireframe]\n"
-            "       %s FILE.db [NAME] [--lod 0|1|2] [--size WxH] [--snapshot OUT.bmp]\n"
-            "          [--software] [--wireframe]\n"
+            "       %s FILE.db [NAME | --group GROUP [--terrain FILE.db] | --list-groups]\n"
+            "          [--lod 0|1|2] [--size WxH] [--snapshot OUT.bmp] [--software] [--wireframe]\n"
             "Draws with OpenGL ES 2, or OpenGL 3.3 when ES is unavailable.\n"
             "--software keeps the CPU rasterizer.\n"
             "Drag with the left button to orbit, scroll to zoom, C toggles culling, W toggles\n"
@@ -598,6 +664,9 @@ static void usage(const char *argv0)
             "The window can be resized.\n"
             "In a database, left/right changes mesh, skipping one that cannot be drawn.\n"
             "Up/down changes LOD, / or Tab finds a name. Point lists are drawn as dots.\n"
+            "--terrain FILE.db places the group at its first world location on the terrain.\n"
+            "--group assembles a static group. Right-drag to pan. --lod prefers a level\n"
+            "for each child, falling back to the first present. --list-groups prints names.\n"
             "With no NAME, the viewer opens a10 when that mesh is present.\n",
             argv0, argv0);
 }
@@ -722,7 +791,7 @@ static int select_mesh(DbFile *db, int index, int lod, Mesh *mesh, Camera *cam,
     }
     mesh_free(mesh);
     *mesh = next;
-    *cam = camera_fit(mesh, width, height);
+    *cam = camera_fit(mesh->center, mesh->radius, width, height);
     *home = *cam;
     if (epoch) {
         *epoch += 1;
@@ -1027,55 +1096,68 @@ static void mat_mul(const float a[16], const float b[16], float out[16])
     memcpy(out, r, sizeof r);
 }
 
-/* Column-major projection * view. focal is 0.9 * width, matching raster().
-   Camera +Z is forward and +Y is up. Near and far hug the model so a 16-bit
-   depth buffer can separate it; 0.05 is the CPU's close reject. */
-static void mvp_for(const Camera *cam, float radius, int width, int height,
-                    float out[16], Vec3 *right, Vec3 *up, Vec3 *forward)
+/* Use the same camera-space basis for position and lighting in both
+   renderers. Subtract the eye before projecting large world coordinates. */
+static int draw_scene(View *view, const Scene *scene, const Camera *cam,
+                      bool cull, bool wire)
 {
-    Vec3 eye;
-    float view[16];
-    float proj[16];
-    float near;
-    float far;
-    float span;
-    float A;
-    float B;
-    camera_basis(cam, &eye, right, up, forward);
-    view[0] = right->x;
-    view[1] = up->x;
-    view[2] = forward->x;
-    view[3] = 0.0f;
-    view[4] = right->y;
-    view[5] = up->y;
-    view[6] = forward->y;
-    view[7] = 0.0f;
-    view[8] = right->z;
-    view[9] = up->z;
-    view[10] = forward->z;
-    view[11] = 0.0f;
-    view[12] = -vdot(*right, eye);
-    view[13] = -vdot(*up, eye);
-    view[14] = -vdot(*forward, eye);
-    view[15] = 1.0f;
-    near = cam->distance - radius * 1.2f;
-    if (near < 0.05f) {
-        near = 0.05f;
+    Vec3 eye, right, up, forward;
+    camera_basis(cam, &eye, &right, &up, &forward);
+    Vec3 lamp = vnorm(vec3(0.35f, 0.75f, 0.45f));
+    if (scene->group) {
+        /* Keep the sun above the terrain as the camera orbits. */
+        lamp = vec3(vdot(lamp, right), vdot(lamp, up), vdot(lamp, forward));
     }
-    far = cam->distance + radius * 1.2f + 1.0f;
-    if (far < near + 1.0f) {
-        far = near + 1.0f;
-    }
-    span = 1.8f * (float)width / (float)height;
-    A = (far + near) / (far - near);
-    B = (-2.0f * near * far) / (far - near);
-    memset(proj, 0, sizeof proj);
+    Vec3 delta = vsub(scene->center, eye);
+    float depth = vdot(delta, forward);
+    float near = fmaxf(0.05f, fmaxf(cam->distance * 0.02f, depth - scene->extent * 1.2f));
+    float far = fmaxf(near + 1, depth + scene->extent * 1.2f + 1);
+    float proj[16] = {0};
     proj[0] = 1.8f;
-    proj[5] = span;
-    proj[10] = A;
-    proj[11] = 1.0f;
-    proj[14] = B;
-    mat_mul(proj, view, out);
+    proj[5] = 1.8f * (float)view->width / view->height;
+    proj[10] = (far + near) / (far - near);
+    proj[11] = 1;
+    proj[14] = -2 * near * far / (far - near);
+
+    if (view->software) {
+        clear_frame(view->pix, view->zbuf, view->width, view->height);
+    } else if (gl_view_begin(view->gl, scene, view->epoch, view->width, view->height,
+                             lamp, wire) != 0) {
+        return -1;
+    }
+    for (int i = 0; i < scene->ninstances; ++i) {
+        const Instance *inst = &scene->instances[i];
+        const Placement *p = &inst->placement;
+        Vec3 d = vsub(p->pos, eye);
+        ModelView v = {
+            local_axis(right, p), local_axis(up, p), local_axis(forward, p),
+            {vdot(d, right), vdot(d, up), vdot(d, forward)}
+        };
+        const Mesh *mesh = &scene->meshes[inst->mesh];
+        Vec3 c = to_camera(mesh->center, &v);
+        float r = mesh->radius * 1.01f;
+        if (c.z + r < near || c.z - r > far ||
+            fabsf(c.x) * proj[0] > c.z + r * (1 + proj[0]) ||
+            fabsf(c.y) * proj[5] > c.z + r * (1 + proj[5])) {
+            continue;
+        }
+        if (view->software) {
+            raster(mesh, &v, lamp, near, view->pix, view->zbuf, view->width, view->height,
+                   cull, wire);
+        } else {
+            float modelview[16] = {
+                v.right.x, v.up.x, v.forward.x, 0,
+                v.right.y, v.up.y, v.forward.y, 0,
+                v.right.z, v.up.z, v.forward.z, 0,
+                v.origin.x, v.origin.y, v.origin.z, 1
+            };
+            float mvp[16];
+            mat_mul(proj, modelview, mvp);
+            gl_view_instance(view->gl, inst->mesh, mvp, v.right, v.up, v.forward,
+                             cull, wire);
+        }
+    }
+    return view->software ? 0 : gl_view_end(view->gl);
 }
 
 static void view_close(View *view)
@@ -1153,39 +1235,6 @@ static int adopt_pixel_size(View *view)
     return 1;
 }
 
-static int redraw(View *view, const Mesh *mesh, const Camera *cam, bool cull,
-                  bool wire, const char *status, const char *help, int show)
-{
-    if (view->software) {
-        raster(mesh, cam, view->pix, view->zbuf, view->width, view->height, cull,
-               wire);
-        if (!show) {
-            return 0;
-        }
-        return present(view->renderer, view->texture, view->pix, view->width, status, help);
-    }
-    {
-        Vec3 right;
-        Vec3 up;
-        Vec3 forward;
-        float mvp[16];
-        mvp_for(cam, mesh->radius, view->width, view->height, mvp, &right, &up, &forward);
-        if (gl_view_draw(view->gl, mesh, view->epoch, mvp, right, up, forward,
-                         view->width, view->height, cull, wire) != 0) {
-            fprintf(stderr, "OpenGL: %s\n", SDL_GetError());
-            return -1;
-        }
-        if (!show) {
-            return 0;
-        }
-        if (gl_view_present(view->gl, status, help) != 0) {
-            fprintf(stderr, "OpenGL: %s\n", SDL_GetError());
-            return -1;
-        }
-    }
-    return 0;
-}
-
 static int show_frame(View *view, const char *status, const char *help)
 {
     if (view->software) {
@@ -1196,6 +1245,16 @@ static int show_frame(View *view, const char *status, const char *help)
         return -1;
     }
     return 0;
+}
+
+static int redraw(View *view, const Scene *scene, const Camera *cam, bool cull,
+                  bool wire, const char *status, const char *help, int show)
+{
+    if (draw_scene(view, scene, cam, cull, wire) != 0) {
+        fprintf(stderr, "OpenGL: %s\n", SDL_GetError());
+        return -1;
+    }
+    return show ? show_frame(view, status, help) : 0;
 }
 
 static int save_view(View *view, const char *path)
@@ -1220,7 +1279,7 @@ static int save_view(View *view, const char *path)
     return rc;
 }
 
-static int software_snapshot(const Mesh *mesh, const Camera *cam, int width,
+static int software_snapshot(const Scene *scene, const Camera *cam, int width,
                              int height, bool cull, bool wire, const char *path)
 {
     unsigned char *pix = calloc((size_t)width * (size_t)height, 3);
@@ -1234,7 +1293,8 @@ static int software_snapshot(const Mesh *mesh, const Camera *cam, int width,
         free(zbuf);
         return 1;
     }
-    raster(mesh, cam, pix, zbuf, width, height, cull, wire);
+    View view = {.software = true, .width = width, .height = height, .pix = pix, .zbuf = zbuf};
+    draw_scene(&view, scene, cam, cull, wire);
     rc = write_bmp(path, pix, width, height);
     free(pix);
     free(zbuf);
@@ -1245,6 +1305,9 @@ int main(int argc, char **argv)
 {
     const char *file = NULL;
     const char *mesh_name = NULL;
+    const char *group = NULL;
+    const char *terrain_path = NULL;
+    bool list_groups = false;
     const char *snapshot = NULL;
     int lod_arg = -1;
     int resize_w = 0;
@@ -1254,7 +1317,16 @@ int main(int argc, char **argv)
     bool software = false;
     bool wire = false;
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--snapshot") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--group") == 0 && i + 1 < argc && !group) {
+            group = argv[++i];
+        } else if (strcmp(argv[i], "--terrain") == 0 && i + 1 < argc && !terrain_path) {
+            terrain_path = argv[++i];
+        } else if (strcmp(argv[i], "--list-groups") == 0) {
+            list_groups = true;
+        } else if (strcmp(argv[i], "--help") == 0) {
+            usage(argv[0]);
+            return 0;
+        } else if (strcmp(argv[i], "--snapshot") == 0 && i + 1 < argc) {
             snapshot = argv[++i];
         } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
             if (!parse_size(argv[++i], &width, &height)) {
@@ -1277,6 +1349,9 @@ int main(int argc, char **argv)
                 return 2;
             }
             lod_arg = value;
+        } else if (argv[i][0] == '-') {
+            usage(argv[0]);
+            return 2;
         } else if (!file) {
             file = argv[i];
         } else if (!mesh_name) {
@@ -1286,7 +1361,8 @@ int main(int argc, char **argv)
             break;
         }
     }
-    if (!file) {
+    if (!file || (terrain_path && !group) || (mesh_name && (group || list_groups)) ||
+        (list_groups && (group || snapshot || lod_arg >= 0))) {
         usage(argv[0]);
         return 2;
     }
@@ -1308,11 +1384,44 @@ int main(int argc, char **argv)
     int lod = 0;
     int prefer = lod_arg >= 0 ? lod_arg : 0;
     int epoch = 0;
-    bool using_db = kind == 1;
-    if (using_db) {
-        if (db_open(file, &database) != 0) {
+    Instance single = {.placement = {.x.x = 1, .y.y = 1, .z.z = 1}};
+    Scene scene = {0};
+    bool browsing = kind == 1 && !group;
+    if (kind != 1 && (group || list_groups)) {
+        usage(argv[0]);
+        return 2;
+    }
+    if (kind == 1 && db_open(file, &database) != 0) {
+        return 1;
+    }
+    if (list_groups) {
+        for (int i = 0; i < database.ngroups; ++i) {
+            puts(database.groups[i].name);
+        }
+        db_close(&database);
+        return 0;
+    }
+    if (group) {
+        DbFile terrain = {0};
+        if (terrain_path && db_open(terrain_path, &terrain) != 0) {
+            db_close(&database);
             return 1;
         }
+        int loaded = db_load_group(&database, group, prefer, terrain_path ? &terrain : NULL,
+                                   &scene);
+        db_close(&terrain);
+        if (loaded != 0) {
+            db_close(&database);
+            return 1;
+        }
+        printf("%s: %d instance%s, %d mesh%s, radius %.2f\n", group, scene.ninstances,
+               scene.ninstances == 1 ? "" : "s", scene.nmeshes,
+               scene.nmeshes == 1 ? "" : "es", scene.radius);
+        cam = camera_fit(scene.center, scene.radius, width, height);
+        cam.pitch = 0.75f;
+        home = cam;
+        epoch = 1;
+    } else if (browsing) {
         if (mesh_name) {
             index = db_find(&database, mesh_name);
             if (index < 0) {
@@ -1350,8 +1459,14 @@ int main(int argc, char **argv)
         epoch = 1;
         printf("%s: %d vertices, %d triangles, radius %.2f\n", file, mesh.nverts,
                mesh.ntris, mesh.radius);
-        cam = camera_fit(&mesh, width, height);
+        cam = camera_fit(mesh.center, mesh.radius, width, height);
         home = cam;
+    }
+
+    if (!group) {
+        scene = (Scene){.meshes = &mesh, .nmeshes = 1, .instances = &single,
+                        .ninstances = 1, .center = mesh.center, .radius = mesh.radius,
+                        .extent = mesh.radius};
     }
 
     int sdl = 0;
@@ -1369,10 +1484,15 @@ int main(int argc, char **argv)
     view.height = height;
     view.epoch = epoch;
     if (software && snapshot && resize_w == 0) {
-        rc = software_snapshot(&mesh, &cam, width, height, cull, wire, snapshot);
+        rc = software_snapshot(&scene, &cam, width, height, cull, wire, snapshot);
         goto done;
     }
-    if (using_db) {
+    if (group) {
+        snprintf(title, sizeof title, "%s  %d instances  %d meshes", group,
+                 scene.ninstances, scene.nmeshes);
+        status_line = title;
+        help_line = "Left drag: orbit   Right drag: pan   Wheel: zoom   R: reset   C: cull   W: wire";
+    } else if (browsing) {
         snprintf(title, sizeof title, "%s  LOD %d", database.meshes[index].name, lod);
     } else {
         snprintf(title, sizeof title, "A-10 Cuba! model viewer");
@@ -1381,7 +1501,7 @@ int main(int argc, char **argv)
         if (snapshot && resize_w == 0) {
             fprintf(stderr, "OpenGL unavailable (%s); using the software renderer\n",
                     SDL_GetError());
-            rc = software_snapshot(&mesh, &cam, width, height, cull, wire, snapshot);
+            rc = software_snapshot(&scene, &cam, width, height, cull, wire, snapshot);
             goto done;
         }
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -1403,7 +1523,7 @@ int main(int argc, char **argv)
         printf("renderer: %s (%s)\n", gl_view_name(view.gl), gl_view_detail(view.gl));
         fflush(stdout);
     } else if (snapshot && resize_w == 0) {
-        rc = software_snapshot(&mesh, &cam, width, height, cull, wire, snapshot);
+        rc = software_snapshot(&scene, &cam, width, height, cull, wire, snapshot);
         goto done;
     } else {
         printf("renderer: software\n");
@@ -1427,7 +1547,7 @@ int main(int argc, char **argv)
             goto done;
         }
     }
-    if (using_db && !snapshot) {
+    if (browsing && !snapshot) {
         printf("%d meshes. Left/right steps, skipping a mesh that cannot be drawn.\n"
                "Page up/down jumps 10, Home and End jump to the ends, and up/down\n"
                "changes LOD.\n",
@@ -1439,7 +1559,7 @@ int main(int argc, char **argv)
         status_line = status;
         help_line = help;
     }
-    if (redraw(&view, &mesh, &cam, cull, wire, status_line, help_line, snapshot ? 0 : 1) != 0) {
+    if (redraw(&view, &scene, &cam, cull, wire, status_line, help_line, snapshot ? 0 : 1) != 0) {
         rc = 1;
         goto done;
     }
@@ -1451,6 +1571,7 @@ int main(int argc, char **argv)
         char query[64];
         int qlen = 0;
         bool dragging = false;
+        bool panning = false;
         bool running = true;
         Browse browse = {
             &database, &index, &lod, &prefer, &mesh, &cam, &home, view.width, view.height,
@@ -1471,7 +1592,7 @@ int main(int argc, char **argv)
                 } else if (event.type == SDL_EVENT_WINDOW_RESIZED ||
                            event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                     resized = 1;
-                } else if (event.type == SDL_EVENT_KEY_DOWN && using_db) {
+                } else if (event.type == SDL_EVENT_KEY_DOWN && browsing) {
                     db_key(&browse, &event.key);
                 } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                     if (event.key.key == SDLK_ESCAPE) {
@@ -1486,7 +1607,7 @@ int main(int argc, char **argv)
                         wire = !wire;
                         dirty = true;
                     }
-                } else if (event.type == SDL_EVENT_TEXT_INPUT && using_db && searching) {
+                } else if (event.type == SDL_EVENT_TEXT_INPUT && browsing && searching) {
                     int before = qlen;
                     query_append(query, &qlen, event.text.text);
                     if (qlen != before) {
@@ -1498,6 +1619,20 @@ int main(int argc, char **argv)
                 } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP &&
                            event.button.button == SDL_BUTTON_LEFT) {
                     dragging = false;
+                } else if ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                            event.type == SDL_EVENT_MOUSE_BUTTON_UP) && group &&
+                           event.button.button == SDL_BUTTON_RIGHT) {
+                    panning = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+                } else if (event.type == SDL_EVENT_MOUSE_MOTION && panning) {
+                    Vec3 eye, right, up, forward;
+                    camera_basis(&cam, &eye, &right, &up, &forward);
+                    float scale = cam.distance / (0.9f * view.width);
+                    float x = -event.motion.xrel * scale;
+                    float y = event.motion.yrel * scale;
+                    cam.target.x += right.x * x + up.x * y;
+                    cam.target.y += right.y * x + up.y * y;
+                    cam.target.z += right.z * x + up.z * y;
+                    dirty = true;
                 } else if (event.type == SDL_EVENT_MOUSE_MOTION && dragging) {
                     cam.yaw += event.motion.xrel * 0.01f;
                     cam.pitch -= event.motion.yrel * 0.01f;
@@ -1507,9 +1642,9 @@ int main(int argc, char **argv)
                 } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
                     float step = event.wheel.y < 0 ? 1.1f : 0.9f;
                     cam.distance *= step;
-                    if (cam.distance < mesh.radius * 0.2f) {
-                        cam.distance = mesh.radius * 0.2f;
-                    }
+                    float limit = group ? fmaxf(0.5f, scene.radius * 0.00001f)
+                                        : mesh.radius * 0.2f;
+                    cam.distance = fminf(scene.radius * 100, fmaxf(limit, cam.distance));
                     dirty = true;
                 }
             }
@@ -1525,14 +1660,16 @@ int main(int argc, char **argv)
                     dirty = true;
                 }
             }
-            if (using_db && (dirty || hud)) {
+            if (browsing && (dirty || hud)) {
+                scene.center = mesh.center;
+                scene.radius = scene.extent = mesh.radius;
                 overlay(&database, index, lod, &mesh, query, searching, status,
                         sizeof status, help, sizeof help);
                 status_line = status;
                 help_line = help;
             }
             if (dirty) {
-                if (redraw(&view, &mesh, &cam, cull, wire, status_line, help_line, 1) != 0) {
+                if (redraw(&view, &scene, &cam, cull, wire, status_line, help_line, 1) != 0) {
                     rc = 1;
                     break;
                 }
@@ -1553,7 +1690,11 @@ done:
     if (sdl) {
         SDL_Quit();
     }
-    mesh_free(&mesh);
+    if (group) {
+        scene_free(&scene);
+    } else {
+        mesh_free(&mesh);
+    }
     db_close(&database);
     return rc;
 }

@@ -180,6 +180,83 @@ f 1 2 3 4
         run_viewer([viewer, str(db_path), 'green', '--size', '64x48',
                     '--snapshot', str(blue)])
         blue_rows = read_bmp(blue)
+        # The two leaves sort in the opposite order from their placement.
+        # Only the first has LOD 1. Both must draw into one framebuffer.
+        group = bytearray(build_quad_db())
+        struct.pack_into('<i', group, 0x34 + 20, -2)
+        struct.pack_into('<i', group, 0x58 + 20, 2)
+        scene_db = root / 'scene.db'
+        scene_db.write_bytes(group)
+        listing = run_viewer([viewer, str(scene_db), '--list-groups'])
+        if listing.stdout.splitlines() != ['root']:
+            raise AssertionError(listing.stdout)
+        for backend in ([], ['--software']):
+            proc = run_viewer([viewer, str(scene_db), '--group', 'root', '--lod', '1',
+                               '--size', '160x120', '--snapshot', str(snapshot)] + backend)
+            if 'root: 2 instances, 2 meshes' not in proc.stdout:
+                raise AssertionError(proc.stdout)
+            scene_rows = read_bmp(snapshot)
+            assert_pixel(scene_rows, (59, 51), (0, 255, 0), 'group LOD 1')
+            assert_pixel(scene_rows, (104, 70), (0, 0, 255), 'group fallback LOD')
+            assert_pixel(scene_rows, (80, 60), BACKGROUND, 'group gap')
+
+            # Terrain draws last. A closer quad from the group must occlude it.
+            behind = bytearray(build_quad_db())
+            struct.pack_into('<H', behind, 0x14 + 4, 1)
+            struct.pack_into('<I', behind, 0x14 + 12, 0x58)
+            struct.pack_into('<i', behind, 0x58 + 28, -1)
+            terrain = root / 'terrain.db'
+            terrain.write_bytes(behind)
+            run_viewer([viewer, str(db_path), '--group', 'root', '--terrain', str(terrain),
+                        '--size', '160x120', '--snapshot', str(snapshot)] + backend)
+            assert_pixel(read_bmp(snapshot), (80, 60), RED, 'group depth')
+
+            # Expand the rear blue quad across the eye plane. Its clipped
+            # edges should surround the red quad without obscuring it.
+            lod = struct.unpack_from('<I', behind, 0x9C + 0x14)[0]
+            verts = struct.unpack_from('<I', behind, lod + 0x10)[0]
+            struct.pack_into('<12h', behind, verts, -64, -64, 0, 64, -64, 0,
+                             64, 64, 0, -64, 64, 0)
+            terrain.write_bytes(behind)
+            run_viewer([viewer, str(db_path), '--group', 'root', '--terrain', str(terrain),
+                        '--size', '160x120', '--snapshot', str(snapshot)] + backend)
+            clipped = read_bmp(snapshot)
+            assert_pixel(clipped, (80, 60), RED, 'foreground')
+            assert_pixel(clipped, (20, 90), (0, 0, 255), 'clipped terrain')
+        # Two transforms referencing one leaf share one uploaded mesh.
+        shared = bytearray(group)
+        struct.pack_into('<I', shared, 0x58 + 32, 0x7C)
+        scene_db.write_bytes(shared)
+        proc = run_viewer([viewer, str(scene_db), '--group', 'root', '--size', '160x120',
+                           '--snapshot', str(snapshot)])
+        if 'root: 2 instances, 1 mesh' not in proc.stdout:
+            raise AssertionError(proc.stdout)
+        shared_rows = read_bmp(snapshot)
+        assert_pixel(shared_rows, (59, 51), RED, 'first instance')
+        assert_pixel(shared_rows, (104, 70), RED, 'second instance')
+
+        # A polygon whose script begins with a waypoint is a route.
+        route = bytearray(group)
+        symoff = struct.unpack_from('<I', route, 10)[0]
+        route[symoff + 9:symoff + 12] = b'V1\0'
+        leaf = len(route)
+        route.extend(route[0x9C:0xBC] + bytes(4))
+        struct.pack_into('<I', route, 0x58 + 32, leaf)
+        struct.pack_into('<H', route, leaf + 6, 1)
+        struct.pack_into('<I', route, leaf + 32, len(route))
+        route.extend(struct.pack('<I', 9))
+        scene_db.write_bytes(route)
+        proc = run_viewer([viewer, str(scene_db), '--group', 'root', '--software',
+                           '--size', '160x120', '--snapshot', str(snapshot)])
+        if 'root: 1 instance, 1 mesh' not in proc.stdout:
+            raise AssertionError(proc.stdout)
+        assert_pixel(read_bmp(snapshot), (80, 60), RED, 'route excluded')
+        for args in (['--group', 'missing'], ['red', '--group', 'root'],
+                     ['--terrain', str(scene_db)]):
+            proc = subprocess.run([viewer, str(db_path), '--snapshot', str(snapshot)] + args,
+                                  capture_output=True, text=True)
+            if proc.returncode == 0:
+                raise AssertionError('unexpectedly accepted %s' % args)
         resized = root / 'resized.bmp'
         env = os.environ.copy()
         env['SDL_VIDEODRIVER'] = 'dummy'

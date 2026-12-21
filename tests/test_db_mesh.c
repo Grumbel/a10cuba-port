@@ -430,6 +430,87 @@ static void check_hidden_pair(void)
     mesh_free(&mesh);
 }
 
+static void check_scene(void)
+{
+    size_t size;
+    unsigned char *buf = build_tri(&size, 0, 0, 0x80, 0, 0, 0, 1, 0, 0, 0, 1, 0);
+    DbFile terrain = {0}, db = {0};
+    Scene scene = {0};
+    CHECK(buf && db_open_memory(buf, size, &terrain) == 0);
+    if (!buf) return;
+
+    /* Parent rotates X into Z. Both references to the original root
+       must survive, even though its leaf only needs one mesh. */
+    unsigned parent = (unsigned)size;
+    unsigned first = parent + 0x20, second = first + 0x24;
+    size += 0x20 + 2 * 0x24;
+    unsigned char *next = realloc(buf, size);
+    CHECK(next);
+    if (!next) {
+        free(buf);
+        db_close(&terrain);
+        return;
+    }
+    buf = next;
+    memset(buf + parent, 0, size - parent);
+    w32(buf + 4, parent);
+    buf[parent] = 1;
+    w16(buf + parent + 2, 9); /* mgColor */
+    w16(buf + parent + 4, 2);
+    w32(buf + parent + 12, first);
+    w16(buf + first, 7);
+    w16(buf + first + 6, 16384);
+    w16(buf + first + 10, 16384);
+    w16(buf + first + 14, -16384);
+    w32(buf + first + 20, 100);
+    w32(buf + first + 32, 0x14);
+    memcpy(buf + second, buf + first, 0x24);
+    w32(buf + second + 20, 200);
+
+    /* Child rotates Y into Z, so its transformed Y axis points to -X. */
+    unsigned child = 0x34;
+    w16(buf + child, 7);
+    w16(buf + child + 10, 0);
+    w16(buf + child + 12, 16384);
+    w16(buf + child + 16, -16384);
+    w16(buf + child + 18, 0);
+    w32(buf + child + 20, 3);
+    w32(buf + child + 24, 4);
+    w32(buf + child + 28, 5);
+    CHECK(db_open_memory(buf, size, &db) == 0);
+    CHECK(db.ngroups == 2);
+    CHECK(db_load_group(&db, "mgColor", 2, NULL, &scene) == 0);
+    CHECK(scene.ninstances == 2 && scene.nmeshes == 1);
+    if (scene.ninstances == 2) {
+        const Placement *p = &scene.instances[0].placement;
+        CHECK(near(p->pos.x, 95) && near(p->pos.y, 4) && near(p->pos.z, 3));
+        CHECK(near(p->x.z, 1) && near(p->y.x, -1) && near(p->z.y, -1));
+        CHECK(near(scene.instances[1].placement.pos.x, 195));
+        CHECK(scene.instances[0].mesh == scene.instances[1].mesh);
+        CHECK(near(scene.center.x, 144.5f) && near(scene.radius, 51));
+    }
+    CHECK(db_load_group(&db, "root", 0, &terrain, &scene) == 0);
+    CHECK(scene.nmeshes == 2 && scene.ninstances == 2);
+    if (scene.ninstances == 2) {
+        CHECK(near(scene.instances[0].placement.pos.x, 95));
+        CHECK(near(scene.instances[1].placement.pos.x, 0));
+        CHECK(near(scene.center.x, 94.5f) && near(scene.radius, 1));
+        CHECK(scene.extent > 90);
+    }
+    CHECK(db_load_group(&db, "missing", 0, NULL, &scene) != 0);
+    CHECK(!scene.meshes && !scene.instances);
+    db_close(&db);
+
+    w32(buf + second + 32, parent);
+    CHECK(db_open_memory(buf, size, &db) == 0);
+    CHECK(db_load_group(&db, "mgColor", 0, NULL, &scene) != 0);
+    CHECK(!scene.meshes && !scene.instances);
+    scene_free(&scene);
+    db_close(&db);
+    db_close(&terrain);
+    free(buf);
+}
+
 static void check_bad_magic(void)
 {
     unsigned char junk[32];
@@ -449,6 +530,7 @@ int main(void)
     check_frame();
     check_points();
     check_hidden_pair();
+    check_scene();
     check_bad_magic();
     if (failures) {
         fprintf(stderr, "%d checks failed\n", failures);

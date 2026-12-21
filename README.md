@@ -14,7 +14,7 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 - Mapping the EXE and simulation DLL with the freestanding i386 loader (inspection only).
 - Displaying extracted indexed bitmaps with the SDL3 probe (`a10-bitmap-viewer`).
 - Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`, and dumping a whole database to text with `tools/a10export.py` (symbols, colours, every node, placements, tokens and mesh LODs). The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
-- Inspecting 3D meshes in those databases with `nix run .#a10-model-viewer` (OpenGL ES 2 or OpenGL 3.3; open a `.db` and a mesh name directly) and extracting OBJ/MTL with `nix run .#a10mesh`.
+- Viewing individual meshes and [static scenes with terrain](#view-a-mission-scene) in OpenGL ES 2 or OpenGL 3.3, and extracting OBJ/MTL with `nix run .#a10mesh`.
 - Unit tests for the Python tools and launcher (`python3 -m unittest discover -s tests -v`). They use synthetic data, not game files.
 
 **Incomplete or untested**
@@ -37,6 +37,27 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 ## Development environment
 
 Install Nix with flakes enabled, then run `nix develop` from this directory. The shell supplies SDL3, C/C++ build tools, binary inspection tools, Python, and 7-Zip. Ghidra can be used separately to inspect the executable and DLL. There is no native game build yet. Run `python3 -m unittest discover -s tests -v` to run the Python tests.
+
+## View a mission scene
+
+With the disc extracted, open the harbor on the campaign terrain.
+
+```sh
+missions=data/disc/A-10Cuba/Missions
+nix run .#a10-model-viewer -- "$missions/CubaModels.db" --group HARBOR \
+    --terrain "$missions/CubaTerrain.db"
+```
+
+Try `AIR_1` for an airfield or `miss0` for a whole mission. Use
+`--list-groups` on a database to find more names. Omit `--terrain` to
+isolate the group, or open `CubaTerrain.db --group TCUBA` for the terrain
+alone. A bare mesh name such as `a10` opens the single-model browser.
+
+Drag left to orbit, drag right to pan a scene, scroll to zoom and press
+`R` to reset. `C` toggles culling and `W` toggles wireframe. Use
+`--snapshot OUT.bmp` to save a view or `--software` for the CPU renderer.
+Scenes show static database placements. Mission scripts and the flight
+simulation do not run in the viewer.
 
 ## Native PE32 execution bootstrap
 

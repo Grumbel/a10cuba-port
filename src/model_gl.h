@@ -21,9 +21,11 @@ const char *gl_view_name(const GlView *view);
 const char *gl_view_detail(const GlView *view);
 
 /* epoch changes when the mesh data changes. mvp is column-major. */
-int gl_view_draw(GlView *view, const Mesh *mesh, int epoch, const float mvp[16],
-                 Vec3 right, Vec3 up, Vec3 forward, int width, int height,
-                 bool cull, bool wire);
+int gl_view_begin(GlView *view, const Scene *scene, int epoch, int width, int height,
+                  Vec3 lamp, bool wire);
+void gl_view_instance(GlView *view, int mesh, const float mvp[16],
+                      Vec3 right, Vec3 up, Vec3 forward, bool cull, bool wire);
+int gl_view_end(GlView *view);
 int gl_view_read(const GlView *view, unsigned char *pix, int width, int height);
 int gl_view_present(GlView *view, const char *status, const char *help);
 
