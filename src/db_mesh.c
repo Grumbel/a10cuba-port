@@ -696,6 +696,151 @@ static int triangulate(Mesh *mesh, int *vcap, int *tcap, const int *poly, int n,
     return 0;
 }
 
+static float dist3(Vec3 a, Vec3 b)
+{
+    float dx = a.x - b.x;
+    float dy = a.y - b.y;
+    float dz = a.z - b.z;
+    return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
+static int remember(int **ids, int *n, int *cap, int ix)
+{
+    for (int i = 0; i < *n; ++i) {
+        if ((*ids)[i] == ix) {
+            return 0;
+        }
+    }
+    void *fresh = grow(*ids, *n, cap, sizeof(int));
+    if (!fresh) {
+        return -1;
+    }
+    *ids = fresh;
+    (*ids)[(*n)++] = ix;
+    return 0;
+}
+
+/* Bits 5 and 6 select the point dashes in FUN_10034260. At the fitted
+   camera, 0.02 of the mesh radius is a few pixels. A tighter cloud, such
+   as a flare, uses a smaller marker so the dashes stay separate. */
+static int sprite_radius(const DbFile *db, const LodHdr *hdr, const Mesh *mesh,
+                         float bounds, int draw_hidden, float *out)
+{
+    int *ids = NULL;
+    int n = 0;
+    int cap = 0;
+    float cap_r = bounds * 0.02f;
+    int f;
+    if (cap_r < 1e-4f) {
+        cap_r = 1e-4f;
+    }
+    for (f = 0; f < hdr->faces; ++f) {
+        const unsigned char *rec = db->data + hdr->fptr + (size_t)f * 0x12u;
+        unsigned flags = ru16(rec);
+        uint32_t ip = ru32(rec + 4);
+        unsigned nvert = ru16(rec + 8);
+        unsigned k;
+        if ((flags & 2u) && !draw_hidden) {
+            continue;
+        }
+        if ((flags & 0x60u) == 0 || (flags & 0x08u) != 0) {
+            continue;
+        }
+        if (nvert < 1 || !in_range(db->size, ip, (size_t)nvert * 2u)) {
+            continue;
+        }
+        for (k = 0; k < nvert; ++k) {
+            unsigned ix = ru16(db->data + ip + k * 2u);
+            if (ix >= (unsigned)mesh->nverts) {
+                continue;
+            }
+            if (remember(&ids, &n, &cap, (int)ix) != 0) {
+                free(ids);
+                fprintf(stderr, "out of memory\n");
+                return -1;
+            }
+        }
+    }
+    if (n < 2) {
+        free(ids);
+        *out = cap_r;
+        return 0;
+    }
+    float *nn = malloc((size_t)n * sizeof(float));
+    if (!nn) {
+        free(ids);
+        fprintf(stderr, "out of memory\n");
+        return -1;
+    }
+    for (int i = 0; i < n; ++i) {
+        float best = 0.0f;
+        int any = 0;
+        for (int j = 0; j < n; ++j) {
+            float d;
+            if (i == j) {
+                continue;
+            }
+            d = dist3(mesh->verts[ids[i]], mesh->verts[ids[j]]);
+            if (!any || d < best) {
+                best = d;
+                any = 1;
+            }
+        }
+        nn[i] = best;
+    }
+    qsort(nn, (size_t)n, sizeof(float), cmp_float);
+    {
+        float sized = nn[n / 2] * 0.22f;
+        if (sized < 1e-4f || sized > cap_r) {
+            sized = cap_r;
+        }
+        *out = sized;
+    }
+    free(nn);
+    free(ids);
+    return 0;
+}
+
+/* Bit 6 with bit 5 is the larger fixed dash. Every other point list is the
+   small dash, including the depth-scaled lights. */
+static int dash_scale(unsigned flags)
+{
+    if ((flags & 0x40u) != 0 && (flags & 0x20u) != 0) {
+        return 2;
+    }
+    return 1;
+}
+
+static int emit_marker(Mesh *mesh, int *vcap, int *tcap, int index, float radius,
+                       Rgb color)
+{
+    static const int faces[8][3] = {
+        {0, 2, 4}, {2, 1, 4}, {1, 3, 4}, {3, 0, 4},
+        {2, 0, 5}, {1, 2, 5}, {3, 1, 5}, {0, 3, 5}
+    };
+    Vec3 p = mesh->verts[index];
+    float s = radius;
+    Vec3 corner[6] = {
+        {p.x + s, p.y, p.z}, {p.x - s, p.y, p.z},
+        {p.x, p.y + s, p.z}, {p.x, p.y - s, p.z},
+        {p.x, p.y, p.z + s}, {p.x, p.y, p.z - s}
+    };
+    int v[6];
+    Vec3 normal = {0, 0, 0};
+    for (int i = 0; i < 6; ++i) {
+        if (add_vert(mesh, vcap, corner[i], &v[i]) != 0) {
+            return -1;
+        }
+    }
+    for (int f = 0; f < 8; ++f) {
+        if (add_tri(mesh, tcap, v[faces[f][0]], v[faces[f][1]], v[faces[f][2]],
+                    normal, false, true, color) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int db_load(const DbFile *db, int index, int lod, Mesh *mesh)
 {
     /* mesh must be zeroed, or a mesh previously returned by db_load. */
@@ -729,83 +874,113 @@ int db_load(const DbFile *db, int index, int lod, Mesh *mesh)
         mesh->verts[mesh->nverts++] = (Vec3){
             ri16(p) * scale, ri16(p + 2) * scale, ri16(p + 4) * scale};
     }
+    mesh_finish(mesh);
+    float bounds = mesh->radius;
     int tcap = 0;
     int *poly = NULL;
     int poly_cap = 0;
-    const unsigned char *faces = db->data + hdr.fptr;
-    for (int f = 0; f < hdr.faces; ++f) {
-        const unsigned char *rec = faces + (size_t)f * 0x12u;
-        unsigned flags = ru16(rec);
-        unsigned color = ru16(rec + 2);
-        uint32_t ip = ru32(rec + 4);
-        unsigned nvert = ru16(rec + 8);
-        /* Bit 1 is the hidden half of a control-surface pair. */
-        if (flags & 2u) {
-            continue;
-        }
-        if (nvert < 1 || !in_range(db->size, ip, (size_t)nvert * 2u)) {
-            fprintf(stderr, "%s LOD %d face %d index list is outside the file\n",
-                    shown(info->name), lod, f);
+    int draw_hidden = 0;
+    for (;;) {
+        int before = mesh->ntris;
+        float base = bounds * 0.02f;
+        const unsigned char *faces = db->data + hdr.fptr;
+        if (sprite_radius(db, &hdr, mesh, bounds, draw_hidden, &base) != 0) {
             free(poly);
             mesh_free(mesh);
             return -1;
         }
-        if ((int)nvert > poly_cap) {
-            int *fresh = realloc(poly, (size_t)nvert * sizeof(int));
-            if (!fresh) {
-                fprintf(stderr, "out of memory\n");
-                free(poly);
-                mesh_free(mesh);
-                return -1;
+        for (int f = 0; f < hdr.faces; ++f) {
+            const unsigned char *rec = faces + (size_t)f * 0x12u;
+            unsigned flags = ru16(rec);
+            unsigned color = ru16(rec + 2);
+            uint32_t ip = ru32(rec + 4);
+            unsigned nvert = ru16(rec + 8);
+            /* Bit 1 is the hidden half of a control-surface pair. When that
+               is every face, draw them so the LOD can still be inspected. */
+            if ((flags & 2u) && !draw_hidden) {
+                continue;
             }
-            poly = fresh;
-            poly_cap = (int)nvert;
-        }
-        int n = 0;
-        int limit = (int)nvert;
-        if (limit >= 2 &&
-            ru16(db->data + ip) == ru16(db->data + ip + (nvert - 1u) * 2u)) {
-            --limit;
-        }
-        for (int k = 0; k < limit; ++k) {
-            unsigned ix = ru16(db->data + ip + (unsigned)k * 2u);
-            if (ix >= (unsigned)hdr.count) {
-                fprintf(stderr, "%s LOD %d face %d indexes a missing vertex\n",
+            if (nvert < 1 || !in_range(db->size, ip, (size_t)nvert * 2u)) {
+                fprintf(stderr, "%s LOD %d face %d index list is outside the file\n",
                         shown(info->name), lod, f);
                 free(poly);
                 mesh_free(mesh);
                 return -1;
             }
-            if (n == 0 || poly[n - 1] != (int)ix) {
-                poly[n++] = (int)ix;
+            if ((int)nvert > poly_cap) {
+                int *fresh = realloc(poly, (size_t)nvert * sizeof(int));
+                if (!fresh) {
+                    fprintf(stderr, "out of memory\n");
+                    free(poly);
+                    mesh_free(mesh);
+                    return -1;
+                }
+                poly = fresh;
+                poly_cap = (int)nvert;
+            }
+            int n = 0;
+            int limit = (int)nvert;
+            if (limit >= 2 &&
+                ru16(db->data + ip) == ru16(db->data + ip + (nvert - 1u) * 2u)) {
+                --limit;
+            }
+            for (int k = 0; k < limit; ++k) {
+                unsigned ix = ru16(db->data + ip + (unsigned)k * 2u);
+                if (ix >= (unsigned)hdr.count) {
+                    fprintf(stderr, "%s LOD %d face %d indexes a missing vertex\n",
+                            shown(info->name), lod, f);
+                    free(poly);
+                    mesh_free(mesh);
+                    return -1;
+                }
+                if (n == 0 || poly[n - 1] != (int)ix) {
+                    poly[n++] = (int)ix;
+                }
+            }
+            Rgb rgb = {0.5f, 0.5f, 0.5f};
+            if (color < db->footer_count) {
+                const unsigned char *c = db->data + db->footer_off + (size_t)color * 6u;
+                rgb = (Rgb){c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f};
+            }
+            /* Bits 5 and 6 are one dash per index, not a filled outline.
+               Bit 3 would keep the polygon filler in FUN_10034020. */
+            if ((flags & 0x60u) != 0 && (flags & 0x08u) == 0) {
+                float radius = base * (float)dash_scale(flags);
+                for (int k = 0; k < n; ++k) {
+                    if (emit_marker(mesh, &vcap, &tcap, poly[k], radius, rgb) != 0) {
+                        free(poly);
+                        mesh_free(mesh);
+                        return -1;
+                    }
+                }
+                continue;
+            }
+            if (n < 3) {
+                continue;
+            }
+            const unsigned char *np = db->data + hdr.vptr +
+                                      (size_t)(hdr.count + f) * 6u;
+            float nx = ri16(np);
+            float ny = ri16(np + 2);
+            float nz = ri16(np + 4);
+            float len = sqrtf(nx * nx + ny * ny + nz * nz);
+            Vec3 normal = {0, 0, 0};
+            /* Bit 2 keeps the stored colour. Bit 0 draws the back side too. */
+            bool lit = len > 0.0f && (flags & 4u) == 0;
+            bool two_sided = (flags & 1u) != 0;
+            if (len > 0.0f) {
+                normal = (Vec3){nx / len, ny / len, nz / len};
+            }
+            if (triangulate(mesh, &vcap, &tcap, poly, n, normal, lit, two_sided, rgb) != 0) {
+                free(poly);
+                mesh_free(mesh);
+                return -1;
             }
         }
-        if (n < 3) {
-            continue;
+        if (mesh->ntris > before || draw_hidden) {
+            break;
         }
-        const unsigned char *np = db->data + hdr.vptr +
-                                  (size_t)(hdr.count + f) * 6u;
-        float nx = ri16(np);
-        float ny = ri16(np + 2);
-        float nz = ri16(np + 4);
-        float len = sqrtf(nx * nx + ny * ny + nz * nz);
-        Vec3 normal = {0, 0, 0};
-        /* Bit 2 keeps the stored colour. Bit 0 draws the back side too. */
-        bool lit = len > 0.0f && (flags & 4u) == 0;
-        bool two_sided = (flags & 1u) != 0;
-        if (len > 0.0f) {
-            normal = (Vec3){nx / len, ny / len, nz / len};
-        }
-        Rgb rgb = {0.5f, 0.5f, 0.5f};
-        if (color < db->footer_count) {
-            const unsigned char *c = db->data + db->footer_off + (size_t)color * 6u;
-            rgb = (Rgb){c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f};
-        }
-        if (triangulate(mesh, &vcap, &tcap, poly, n, normal, lit, two_sided, rgb) != 0) {
-            free(poly);
-            mesh_free(mesh);
-            return -1;
-        }
+        draw_hidden = 1;
     }
     free(poly);
     if (!mesh->nverts || !mesh->ntris) {

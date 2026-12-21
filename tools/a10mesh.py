@@ -133,16 +133,34 @@ def find_leaf(db, name):
     return found[0]
 
 
-def polygon(face):
-    """Outline with the repeated closing index and consecutive duplicates removed."""
-    idxs = list(face.indices)
+def is_sprite(face):
+    """Flag bits 5 and 6 are one point per index. Bit 3 keeps a polygon fill."""
+    return (face.flags & 0x60) != 0 and (face.flags & 0x08) == 0
+
+
+def _outline(indices, min_count):
+    idxs = list(indices)
     if len(idxs) >= 2 and idxs[0] == idxs[-1]:
         idxs.pop()
     out = []
     for ix in idxs:
         if not out or out[-1] != ix:
             out.append(ix)
-    return out if len(out) >= 3 else []
+    return out if len(out) >= min_count else []
+
+
+def polygon(face):
+    """Outline with the repeated closing index and consecutive duplicates removed."""
+    if is_sprite(face):
+        return []
+    return _outline(face.indices, 3)
+
+
+def point_indices(face):
+    """Point-list indices, or an empty list when the face is a polygon."""
+    if not is_sprite(face):
+        return []
+    return _outline(face.indices, 1)
 
 
 def _mtl_name(color):
@@ -164,6 +182,11 @@ def write_obj(lod, palette, obj_path, name):
     for xyz in lod.vertices:
         pos = lod.positioned(xyz)
         lines.append('v %.6f %.6f %.6f' % pos)
+    point_count = 0
+    for face in lod.faces:
+        for ix in point_indices(face):
+            lines.append('p %d' % (ix + 1))
+            point_count += 1
     normal_ids = []
     for face, normal in zip(lod.faces, lod.normals):
         outline = polygon(face)
@@ -215,7 +238,7 @@ def write_obj(lod, palette, obj_path, name):
         mtl.append('')
     with open(mtl_path, 'w', encoding='ascii') as fh:
         fh.write('\n'.join(mtl) + '\n')
-    return nv
+    return nv, point_count
 
 
 def _safe_name(name, used):
@@ -282,9 +305,9 @@ def main(argv=None):
     if args.cmd == 'extract':
         node = find_leaf(db, args.name)
         lod = _select(lods(db, node), args.lod)
-        count = write_obj(lod, palette, args.output, node.name)
-        print('%s lod %d: %d vertices, %d polygons -> %s' % (
-            node.name, lod.index, len(lod.vertices), count, args.output))
+        count, points = write_obj(lod, palette, args.output, node.name)
+        print('%s lod %d: %d vertices, %d polygons, %d points -> %s' % (
+            node.name, lod.index, len(lod.vertices), count, points, args.output))
         return 0
     os.makedirs(args.output, exist_ok=True)
     used = set()

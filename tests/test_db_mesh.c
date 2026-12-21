@@ -3,6 +3,7 @@
 
 #include "db_mesh.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -209,11 +210,13 @@ static void check_face_flags(void)
     db_close(&db);
     free(buf);
 
+    /* A LOD whose only face is hidden is still drawn, so it can be inspected. */
     buf = build_tri(&size, 0, 0, 0x82, 0, 0, 0, 2, 0, 0, 0, 2, 0);
     memset(&db, 0, sizeof db);
     memset(&mesh, 0, sizeof mesh);
     CHECK(buf && db_open_memory(buf, size, &db) == 0);
-    CHECK(db_load(&db, 0, 0, &mesh) != 0);
+    CHECK(db_load(&db, 0, 0, &mesh) == 0);
+    CHECK(mesh.ntris == 1);
     mesh_free(&mesh);
     db_close(&db);
     free(buf);
@@ -250,18 +253,22 @@ static float tri_area(const Mesh *mesh)
     return area * 0.5f;
 }
 
-/* One face in the XY plane, normal +Z. indices may repeat the first vertex. */
+/* One or two faces in the XY plane, normal +Z. nidx2 == 0 omits the second.
+   Indices may repeat the first vertex. */
 static int load_outline(const int *xyz, int nvert, const int *idx, int nidx,
+                        int flags, const int *idx2, int nidx2, int flags2,
                         Mesh *mesh)
 {
+    const int nfaces = nidx2 > 0 ? 2 : 1;
     const int root = 0x14;
     const int child = root + 0x20;
     const int leaf = child + 0x24;
     const int lod = leaf + 0x20;
     const int verts = lod + 0x1c;
-    const int indices = verts + (nvert + 1) * 6;
-    const int face = indices + nidx * 2;
-    const int footer = face + 0x12;
+    const int indices = verts + (nvert + nfaces) * 6;
+    const int indices2 = indices + nidx * 2;
+    const int face = nidx2 > 0 ? indices2 + nidx2 * 2 : indices + nidx * 2;
+    const int footer = face + nfaces * 0x12;
     const int symoff = footer + 6;
     const char syms[] = "root\0cee\0";
     size_t size = (size_t)symoff + sizeof syms;
@@ -294,19 +301,29 @@ static int load_outline(const int *xyz, int nvert, const int *idx, int nidx,
     w16(buf + lod + 0x0c, nvert);
     w16(buf + lod + 0x0e, 0);
     w32(buf + lod + 0x10, (unsigned)verts);
-    w16(buf + lod + 0x14, 1);
-    w16(buf + lod + 0x16, 1);
+    w16(buf + lod + 0x14, nfaces);
+    w16(buf + lod + 0x16, nfaces);
     w32(buf + lod + 0x18, (unsigned)face);
     for (t = 0; t < nvert * 3; ++t) {
         w16(buf + verts + t * 2, xyz[t]);
     }
-    w16(buf + verts + nvert * 6 + 4, 16384);
+    for (t = 0; t < nfaces; ++t) {
+        w16(buf + verts + (nvert + t) * 6 + 4, 16384);
+    }
     for (t = 0; t < nidx; ++t) {
         w16(buf + indices + t * 2, idx[t]);
     }
-    w16(buf + face, 0x80);
+    w16(buf + face, flags);
     w32(buf + face + 4, (unsigned)indices);
     w16(buf + face + 8, nidx);
+    if (nidx2 > 0) {
+        for (t = 0; t < nidx2; ++t) {
+            w16(buf + indices2 + t * 2, idx2[t]);
+        }
+        w16(buf + face + 0x12, flags2);
+        w32(buf + face + 0x12 + 4, (unsigned)indices2);
+        w16(buf + face + 0x12 + 8, nidx2);
+    }
     buf[footer] = 200;
     buf[footer + 1] = 200;
     buf[footer + 2] = 200;
@@ -330,7 +347,7 @@ static void check_concave(void)
     };
     const int idx[] = {0, 1, 2, 3, 4, 5, 6, 7, 0};
     Mesh mesh;
-    CHECK(load_outline(xyz, 8, idx, 9, &mesh) == 0);
+    CHECK(load_outline(xyz, 8, idx, 9, 0x80, NULL, 0, 0, &mesh) == 0);
     CHECK(near(tri_area(&mesh), 7.0f));
     CHECK(covers_point(&mesh, 0.5f, 0.5f));
     CHECK(covers_point(&mesh, 0.5f, 1.5f));
@@ -348,11 +365,68 @@ static void check_frame(void)
     };
     const int idx[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0};
     Mesh mesh;
-    CHECK(load_outline(xyz, 12, idx, 12, &mesh) == 0);
+    CHECK(load_outline(xyz, 12, idx, 12, 0x80, NULL, 0, 0, &mesh) == 0);
     CHECK(near(tri_area(&mesh), 16.0f));
     CHECK(covers_point(&mesh, 0.5f, 2.5f));
     CHECK(covers_point(&mesh, 2.5f, 0.5f));
     CHECK(!covers_point(&mesh, 2.5f, 2.5f));
+    mesh_free(&mesh);
+}
+
+static float edge_len(Vec3 a, Vec3 b)
+{
+    float dx = a.x - b.x;
+    float dy = a.y - b.y;
+    float dz = a.z - b.z;
+    return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
+/* Four corners of a square, stored as a point list. Filling them as one
+   polygon would join opposite corners; each dash stays on its own corner. */
+static void check_points(void)
+{
+    const int xyz[] = {0, 0, 0, 100, 0, 0, 100, 100, 0, 0, 100, 0};
+    const int idx[] = {0, 1, 2, 3};
+    const Vec3 src[4] = {{0, 0, 0}, {100, 0, 0}, {100, 100, 0}, {0, 100, 0}};
+    int hits[4] = {0, 0, 0, 0};
+    int t;
+    Mesh mesh;
+    CHECK(load_outline(xyz, 4, idx, 4, 0xc1, NULL, 0, 0, &mesh) == 0);
+    CHECK(mesh.ntris == 32);
+    for (t = 0; t < mesh.ntris; ++t) {
+        Vec3 a = mesh.verts[mesh.tris[t].i0];
+        Vec3 b = mesh.verts[mesh.tris[t].i1];
+        Vec3 c = mesh.verts[mesh.tris[t].i2];
+        Vec3 mid = {(a.x + b.x + c.x) / 3.0f, (a.y + b.y + c.y) / 3.0f,
+                    (a.z + b.z + c.z) / 3.0f};
+        int which = 0;
+        int s;
+        CHECK(edge_len(a, b) < 10.0f);
+        CHECK(edge_len(b, c) < 10.0f);
+        CHECK(edge_len(c, a) < 10.0f);
+        CHECK(!mesh.tris[t].lit && mesh.tris[t].two_sided);
+        for (s = 1; s < 4; ++s) {
+            if (edge_len(mid, src[s]) < edge_len(mid, src[which])) {
+                which = s;
+            }
+        }
+        CHECK(edge_len(mid, src[which]) < 5.0f);
+        hits[which]++;
+    }
+    CHECK(hits[0] == 8 && hits[1] == 8 && hits[2] == 8 && hits[3] == 8);
+    mesh_free(&mesh);
+}
+
+/* The hidden twin of a visible face stays out. A lone hidden face is drawn. */
+static void check_hidden_pair(void)
+{
+    const int xyz[] = {0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 2, 0};
+    const int shown[] = {0, 1, 2};
+    const int hidden[] = {0, 2, 3};
+    Mesh mesh;
+    CHECK(load_outline(xyz, 4, shown, 3, 0x80, hidden, 3, 0x82, &mesh) == 0);
+    CHECK(mesh.ntris == 1);
+    CHECK(mesh.tris[0].i0 == 0 && mesh.tris[0].i1 == 1 && mesh.tris[0].i2 == 2);
     mesh_free(&mesh);
 }
 
@@ -373,6 +447,8 @@ int main(void)
     check_face_flags();
     check_concave();
     check_frame();
+    check_points();
+    check_hidden_pair();
     check_bad_magic();
     if (failures) {
         fprintf(stderr, "%d checks failed\n", failures);

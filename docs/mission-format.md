@@ -88,7 +88,8 @@ A-10 that structure is LOD 2, which is filed before LOD 0.
 Extractor: `nix run .#a10mesh` (`tools/a10mesh.py`). It writes Wavefront
 OBJ/MTL in file position units. `nix run .#a10-model-viewer` reads a `.db`
 directly (`FILE.db [NAME]`, left/right to change mesh, up/down to change
-LOD, `/` or Tab to find a name) and still draws an OBJ. Each leaf is shown
+LOD, `/` or Tab to find a name). Left and right skip a mesh whose LOD
+cannot be read. The viewer still draws an OBJ. Each leaf is shown
 in model space with OpenGL ES 2, or OpenGL 3.3 when ES is unavailable.
 `--software` selects the CPU rasterizer. Orbit with the left button, wheel
 to zoom, `C` toggles back-face culling, `W` toggles wireframe, `R` resets
@@ -145,8 +146,22 @@ leaves are often one face whose indices are `0 .. n-1` and whose `y` is 0.
 `FUN_100212f0` walks the BSP. Bit 0 of the flags draws the back side as well
 as the front (the A-10 wing is flagged this way). Bit 2 skips the lighting
 in `FUN_10020ec0` (the colour is used as stored). Bit 1 makes that walker
-skip emitting the polygon. The model viewer follows those three bits. Every
-face in the six shipped databases has in-range indices (67,451 faces checked).
+skip emitting the polygon. The model viewer does the same when the LOD also
+has a face the game would emit, which is the hidden half of a control
+surface. A LOD whose every face has bit 1, such as `cubag578`, is drawn
+anyway. Left and right skip a mesh whose selected LOD still cannot be read.
+
+Bits 5 and 6 (`0x60`) are not a polygon. `FUN_10020ce0` stores a back-face
+link of `0x7fff` when either bit is set (bit 3 is clear on every shipped
+face), and `FUN_100345c0` then calls `FUN_10034260`, which plots one
+screen-space dash per index. Bit 6 fixes that dash at 1 pixel, or 2 when
+bit 5 is also set. Bit 5 without bit 6 picks 1, 2 or 3 from the point's
+depth. The star fields `STARS00`–`STARS14`, the runway and taxi lights, and
+the A-10's nav lights are stored this way. Filling the index list as one
+outline turns a constellation into a tangle of triangles. The model viewer
+draws a small octahedron at each index. `a10mesh` writes those indices as
+Wavefront points. Every face in the six shipped databases has in-range
+indices (67,451 faces checked).
 
 `FUN_10020ce0` builds the drawable kept at runtime. Vertex shorts stay in the
 mapped file. Each face is copied to a 20-byte record: flags, a back-face

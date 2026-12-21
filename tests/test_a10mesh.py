@@ -71,15 +71,36 @@ class A10MeshTest(unittest.TestCase):
         lod = a10mesh.lods(db, leaf)[0]
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, 'tri.obj')
-            self.assertEqual(a10mesh.write_obj(lod, a10mesh.colors(db), path, 'tri'), 1)
+            self.assertEqual(a10mesh.write_obj(lod, a10mesh.colors(db), path, 'tri'),
+                             (1, 0))
             with open(path, encoding='ascii') as obj_file:
                 text = obj_file.read()
             with open(os.path.join(directory, 'tri.mtl'), encoding='ascii') as mtl_file:
                 mtl = mtl_file.read()
         self.assertIn('v 0.000000 0.000000 0.000000', text)
+        self.assertNotIn('\np ', '\n' + text)
         self.assertIn('v 1.000000 0.000000 0.000000', text)
         self.assertIn('f 1//1 2//1 3//1', text)
         self.assertIn('Kd 0.180392 0.223529 0.105882', mtl)
+
+    def test_sprite_exports_points(self):
+        face = a10mesh.Face(0xC1, 0, (0, 1, 2, 0), 0, 0, 0, 0)
+        self.assertEqual(a10mesh.point_indices(face), [0, 1, 2])
+        self.assertEqual(a10mesh.polygon(face), [])
+        lod = a10mesh.Lod(
+            0, 0, 100, 0,
+            [(0, 0, 0), (100, 0, 0), (0, 100, 0)],
+            [(0, 0, 0)],
+            [face], 1)
+        palette = [a10mesh.Color(255, 255, 255, 1, 'mgColor')]
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'stars.obj')
+            self.assertEqual(
+                a10mesh.write_obj(lod, palette, path, 'stars'), (0, 3))
+            with open(path, encoding='ascii') as obj_file:
+                text = obj_file.read()
+        self.assertIn('p 1\np 2\np 3\n', text)
+        self.assertNotIn('\nf ', '\n' + text)
 
 
 if __name__ == '__main__':

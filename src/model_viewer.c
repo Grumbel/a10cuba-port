@@ -596,7 +596,8 @@ static void usage(const char *argv0)
             "Drag with the left button to orbit, scroll to zoom, C toggles culling, W toggles\n"
             "wireframe, R resets. Faces flagged double-sided stay visible from both sides.\n"
             "The window can be resized.\n"
-            "In a database, left/right changes mesh, up/down changes LOD, / or Tab finds a name.\n"
+            "In a database, left/right changes mesh, skipping one that cannot be drawn.\n"
+            "Up/down changes LOD, / or Tab finds a name. Point lists are drawn as dots.\n"
             "With no NAME, the viewer opens a10 when that mesh is present.\n",
             argv0, argv0);
 }
@@ -760,35 +761,73 @@ typedef struct {
     bool *running;
 } Browse;
 
-static void show_index(Browse *b, int index)
+static int neighbor(const Browse *b, int index, int dir, int wrap)
 {
-    if (index < 0 || index == *b->index) {
-        return;
+    return wrap ? step_wrap(b->db, index, dir, b->query)
+                : step_stop(b->db, index, dir, b->query);
+}
+
+/* Returns 1 when index is on screen. A mesh that is already current counts
+   as shown, so a search that lands on it does not reload. */
+static int present_index(Browse *b, int index)
+{
+    int lod;
+    if (index < 0 || index >= b->db->nmeshes) {
+        return 0;
     }
-    int lod = lod_on(&b->db->meshes[index], *b->prefer);
+    if (index == *b->index) {
+        return 1;
+    }
+    lod = lod_on(&b->db->meshes[index], *b->prefer);
     if (lod < 0 ||
         select_mesh(b->db, index, lod, b->mesh, b->cam, b->home, b->width,
                     b->height, b->epoch) != 0) {
-        return;
+        return 0;
     }
     *b->index = index;
     *b->lod = lod;
     *b->dirty = true;
     set_title(b->window, b->db, index, lod);
+    return 1;
+}
+
+/* Walk past a mesh whose LOD fails to load. dir is +1 or -1. */
+static void show_index(Browse *b, int index, int dir)
+{
+    int guard;
+    if (index < 0) {
+        return;
+    }
+    if (present_index(b, index)) {
+        return;
+    }
+    for (guard = 0; guard < b->db->nmeshes; ++guard) {
+        int next = step_wrap(b->db, index, dir, b->query);
+        if (next == index) {
+            return;
+        }
+        index = next;
+        if (present_index(b, index)) {
+            return;
+        }
+    }
 }
 
 static void go_steps(Browse *b, int dir, int steps, int wrap)
 {
     int index = *b->index;
-    for (int s = 0; s < steps; ++s) {
-        int next = wrap ? step_wrap(b->db, index, dir, b->query)
-                        : step_stop(b->db, index, dir, b->query);
+    int shown = 0;
+    int guard;
+    for (guard = 0; guard < b->db->nmeshes && shown < steps; ++guard) {
+        int next = neighbor(b, index, dir, wrap);
         if (next == index) {
             break;
         }
         index = next;
+        if (present_index(b, index)) {
+            shown++;
+        }
     }
-    show_index(b, index);
 }
 
 static void retarget(Browse *b)
@@ -802,7 +841,7 @@ static void retarget(Browse *b)
         *b->hud = true;
         return;
     }
-    show_index(b, found);
+    show_index(b, found, 1);
     if (!*b->dirty) {
         *b->hud = true;
     }
@@ -904,9 +943,9 @@ static void db_key(Browse *b, const SDL_KeyboardEvent *ev)
     } else if (key == SDLK_PAGEDOWN) {
         go_steps(b, 1, 10, 0);
     } else if (key == SDLK_HOME) {
-        show_index(b, first_match(b->db, b->query, 1));
+        show_index(b, first_match(b->db, b->query, 1), 1);
     } else if (key == SDLK_END) {
-        show_index(b, first_match(b->db, b->query, -1));
+        show_index(b, first_match(b->db, b->query, -1), -1);
     } else if (key == SDLK_UP || key == SDLK_DOWN) {
         int lod = step_lod(&b->db->meshes[*b->index], *b->lod, key == SDLK_UP ? -1 : 1);
         if (lod == *b->lod) {
@@ -1389,8 +1428,9 @@ int main(int argc, char **argv)
         }
     }
     if (using_db && !snapshot) {
-        printf("%d meshes. Left/right steps, page up/down jumps 10, Home and End\n"
-               "jump to the ends, and up/down changes LOD.\n",
+        printf("%d meshes. Left/right steps, skipping a mesh that cannot be drawn.\n"
+               "Page up/down jumps 10, Home and End jump to the ends, and up/down\n"
+               "changes LOD.\n",
                database.nmeshes);
         printf("/ or Tab finds a name, ignoring case. C toggles culling, W toggles wireframe,\n"
                "R resets the camera.\n");

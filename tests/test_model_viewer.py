@@ -74,6 +74,50 @@ def build_quad_db():
     return bytes(buf) + bytes(payloads)
 
 
+def build_point_db():
+    """``stars`` is three point dashes. ``gone`` is one hidden triangle."""
+    magic = 0x1A4F92ED
+    one = 0x40000000
+    syms = b'root\0stars\0gone\0'
+    base = 0xBC
+    buf = bytearray(base)
+    payloads = bytearray()
+
+    def add(blob):
+        off = base + len(payloads)
+        payloads.extend(blob)
+        return off
+
+    def add_lod(flags, color, coords, indices):
+        hdr = add(bytes(0x1C))
+        nvert = len(coords) // 3
+        # A zero normal leaves the stored colour unlit, as the quad fixture does.
+        vptr = add(struct.pack('<' + 'h' * len(coords), *coords) +
+                   struct.pack('<3h', 0, 0, 0))
+        ip = add(struct.pack('<' + 'H' * len(indices), *indices))
+        face = add(struct.pack('<HHIHHHHH', flags, color, ip, len(indices),
+                               0, 0, 0, 0))
+        struct.pack_into('<BBHiihhIhhI', payloads, hdr - base, 3, 0, 0, 0, 1000,
+                         nvert, 0, vptr, 1, 1, face)
+        return hdr
+
+    stars = add_lod(0xC1, 0, [0, 0, 0, 100, 0, 0, 0, 100, 0], [0, 1, 2])
+    gone = add_lod(0x82, 1, [0, 0, 0, 2, 0, 0, 0, 2, 0], [0, 1, 2])
+    struct.pack_into('<IIHIHI', buf, 0, magic, 0x14, len(syms), 0, 2, 0)
+    struct.pack_into('<BBHHHIIIII', buf, 0x14, 1, 0, 0, 2, 0, 2, 0x34, 0, 0, 0)
+    struct.pack_into('<9i', buf, 0x34, one, 0, one, 0, one, 0, 0, 0, 0x7C)
+    struct.pack_into('<9i', buf, 0x58, one, 0, one, 0, one, 0, 0, 0, 0x9C)
+    struct.pack_into('<BBHHH', buf, 0x7C, 2, 0, syms.index(b'stars\0'), 0, 0)
+    struct.pack_into('<III', buf, 0x7C + 0x14, stars, 0, 0)
+    struct.pack_into('<BBHHH', buf, 0x9C, 2, 0, syms.index(b'gone\0'), 0, 0)
+    struct.pack_into('<III', buf, 0x9C + 0x14, gone, 0, 0)
+    footer = add(struct.pack('<BBBBH', 255, 255, 255, 1, 0))
+    add(struct.pack('<BBBBH', 255, 0, 0, 0, 0))
+    symoff = add(syms)
+    struct.pack_into('<IIHIHI', buf, 0, magic, 0x14, len(syms), symoff, 2, footer)
+    return bytes(buf) + bytes(payloads)
+
+
 def run_viewer(args, env=None):
     proc = subprocess.run(args, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
@@ -151,6 +195,20 @@ f 1 2 3 4
         run_viewer([viewer, str(root / 'quad.obj'), '--wireframe',
                     '--size', '64x48', '--snapshot', str(wire_gl)])
         wire_gl_rows = read_bmp(wire_gl)
+        points = root / 'points.db'
+        points.write_bytes(build_point_db())
+        star_snap = root / 'stars.bmp'
+        star_proc = run_viewer([viewer, str(points), 'stars', '--software',
+                                '--size', '640x480', '--snapshot', str(star_snap)])
+        if 'stars lod 0: 21 vertices, 24 triangles' not in star_proc.stdout:
+            raise AssertionError(star_proc.stdout)
+        star_rows = read_bmp(star_snap)
+        gone_snap = root / 'gone.bmp'
+        gone_proc = run_viewer([viewer, str(points), 'gone', '--software',
+                                '--size', '64x48', '--snapshot', str(gone_snap)])
+        if 'gone lod 0: 3 vertices, 1 triangles' not in gone_proc.stdout:
+            raise AssertionError(gone_proc.stdout)
+        gone_rows = read_bmp(gone_snap)
         missing = subprocess.run([viewer, str(db_path), 'nope', '--snapshot',
                                   str(root / 'missing.bmp')],
                                  capture_output=True, text=True)
@@ -183,6 +241,13 @@ f 1 2 3 4
         if painted < 8 or painted * 3 >= solid_red:
             raise AssertionError('%s painted %d red pixels, solid painted %d' %
                                  (label, painted, solid_red))
+    white = count_color(star_rows, (255, 255, 255))
+    if white < 3 or white > 800:
+        raise AssertionError('star field painted %d pixels\n%s' %
+                             (white, star_proc.stdout))
+    if count_color(gone_rows, (255, 0, 0)) < 10:
+        raise AssertionError('hidden-only mesh painted nothing\n%s' %
+                             gone_proc.stdout)
     if missing.returncode == 0 or 'no mesh named nope' not in missing.stderr:
         raise AssertionError('missing mesh was accepted: %s' % missing.stderr)
     if absent.returncode == 0 or 'LOD 1 is not present' not in absent.stderr:
