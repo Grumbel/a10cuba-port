@@ -157,11 +157,13 @@ nix run .#a10cuba -- --screen 1920x1080        # a window of that size
 nix run .#a10cuba -- --help                    # all options
 ```
 
-The game renders at the largest cockpit-art size that fits (640×480,
-832×624, 1024×768 or 1152×870) and is scaled up. On screens wider than 4:3
-it keeps that height and widens the 3D view to the screen's aspect, with the
-cockpit centred (1920×1080 renders at 1544×870). In a window, resizing takes
-effect when the next mission starts. See [docs/renderer-vr.md](docs/renderer-vr.md).
+Resize or maximise the window during a mission. A wider window shows
+more scenery on either side of the centred cockpit. `--screen` sets the
+initial window size. The game picks the largest cockpit art that fits
+(640×480, 832×624, 1024×768 or 1152×870) and scales it for the rest
+of the mission. Tall windows and views beyond the game's 2040-column
+limit have black bars to keep the instruments in proportion. See
+[the viewport notes](docs/renderer-vr.md#resizing-in-flight).
 
 ### OpenGL flight renderer
 

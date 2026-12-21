@@ -257,21 +257,42 @@ Implemented in the native runner and the SDL host:
     then forwards `SetCursor` to the host. Holding Ctrl selects the
     cockpit hand; Caps Lock leaves that hand on. `GetKeyState` keeps
     the Caps Lock, Num Lock and Scroll Lock toggles.
-* `a10-sdl-host --screen WxH|auto` uses `auto` by default; `--fullscreen`
-  takes the desktop size instead of the window's. Both an explicit size and
-  auto go through `a10_screen_for_window` (`src/screen_tiers.h`), and the
-  window scales the result up. A window wider than 4:3 gets
-  the tallest tier that fits, widened to the window's aspect (a multiple of 8).
-  Any other window gets the largest tier that fits. When the window is
-  resized, the host sends input record 8 `{w, h}`, and the runner applies the
-  same rule. The game cannot switch modes in flight, so the new size takes
-  effect when the runner restarts for the next mission (`restart_mission`).
+
+### Resizing in flight
+
+`a10-sdl-host --screen WxH` sets the initial window size. The default
+`auto` uses `--scale` for a window or the desktop size in fullscreen.
+The host sends the drawable size in pixels per eye as input record 8
+after a resize and on return from native menus. Both the software
+and OpenGL renderers use the same SDL presentation rectangle for flight
+and mouse input. OpenXR controls its own eye sizes.
+
+* The host passes `--resizable` to the runner for desktop flight.
+  DirectDraw reserves 2040 columns per eye and keeps the cockpit art
+  centred on this fixed surface. Its pitch, instrument addresses, art
+  height and vertical field of view stay fixed throughout the mission.
+  The next mission selects the art tier again using the latest window size.
+* At the start of the next primary draw, `resize_view` updates the
+  bounds and base of the 3D pixmap and calls `FUN_100297f0` to refresh
+  the quarter-pixel clip rectangle. Stereo applies the change once
+  before drawing either eye. The host receives only the active columns
+  of each eye. The runner adds the omitted left margin to mouse X.
+* The previous frame's spans describe the pixels that the software
+  filler can reuse. `resize_spans` translates and clips those spans into
+  the idle list, clears newly visible strips and records them as zero.
+  The panel's layout method (`FUN_1000c090`) clips its mask again.
+  This preserves the instruments and the XOR tint on the HUD without
+  repeating the two-frame panel setup on every drag event.
+* `a10_view_width` rounds the required width up to a multiple of eight
+  for aligned margins. SDL crops the extra columns at presentation.
+  For example, 1920×1080 uses a 1552×870 game view and OpenGL draws at
+  the window's pixel density. The view stays between the cockpit width
+  and 2040 columns. SDL adds bars beyond those limits.
 
 ### Open issues on wide screens
 
-* Only the first-person cockpit views of missions 1 and 2 have been checked.
-  Other view modes (external, padlock, map) and other windows of the view
-  manager are not widened and may still be 4:3 or misplaced.
+* The primary cockpit and chase views support live resizing. Auxiliary
+  views and the map can retain their original aspect ratios.
 * The 3D cockpit shell (canopy frame) shows beside the 2D panel. That is
   the same model as at 4:3, now seen at a wider angle.
 
@@ -326,7 +347,7 @@ the current aircraft pose, damage, LOD, lighting and palette remaps. A
 mission needs no separate database selection or reconstruction from
 static placements.
 
-* In the i386 runner, `live_view` wraps the call at `0x1004a503` and
+* In the i386 runner, `desktop_view` wraps the call at `0x1004a503` and
   selects the main single-window pixmap. `install_live` verifies every
   relative call before changing the loaded DLL. The files stay untouched.
 * The mono face walkers call the software clipper at `0x10033eeb` and
@@ -354,7 +375,7 @@ static placements.
   pixels distinguish the background, tinted glass, panel and remaining
   overlays. The runner sends this mask, indexed picture, palette and
   geometry together (`src/live_frame.h`).
-* On wide screens `live_view` clears the cached panel height limit at
+* On wide screens `resize_view` clears the cached panel height limit at
   panel +0x30. Otherwise `FUN_1007ce20` shortens the viewport on the
   second frame, assuming the opaque panel covers the full width. The
   side margins need live scenery all the way to the bottom.
@@ -388,7 +409,7 @@ static placements.
 CTest's `flight-gl` checks perspective, near clipping, mixed screen and
 camera priorities, and overlay masks using synthetic frames.
 With local game files, `python3 -m unittest discover -s tests -v` also
-checks the camera stream, uniform background and HUD tint in the runner
+checks the camera stream, background and HUD tint across live resizes
 and verifies that terrain fills the lower corners of a widescreen window.
 
 ## Side-by-side prototype
@@ -401,7 +422,7 @@ of 16 camera units exaggerates depth so the shift of the hangar is visible.
 The camera's physical scale still needs calibration.
 
 The SDL host fits a game screen into half the window width and the full
-height. For example, `--screen 3840x1080` gives two 1544×870 images.
+height. For example, `--screen 3840x1080` gives two 1552×870 images.
 Mouse coordinates in either half map to the same cockpit. The runner's
 own `--screen` argument is the size of one eye. Its frame pipe and PPM
 dump contain the combined image. Native SDL menus stay monoscopic.

@@ -49,33 +49,35 @@ static inline int a10_screen_tier_fit(unsigned width, unsigned height)
  * span lengths below 2048). */
 #define A10_SCREEN_MAX_WIDTH 2040u
 
-/* Game screen for a window of WIDTH x HEIGHT. A window wider than 4:3 gets
- * the tallest tier that fits, widened to the window's aspect (Hor+), so the
- * 3D view fills it; any other window gets the largest tier that fits. */
+/* During a mission the art and vertical FOV stay fixed. Round outwards
+ * so presentation can trim the extra columns without stretching the image.
+ * The i386 runner has no 64-bit division helper. Limit the input before
+ * multiplying by the tier height. */
+static inline unsigned a10_view_width(unsigned width, unsigned height,
+                                      unsigned art_height)
+{
+    unsigned art_width = a10_screen_tiers[
+        a10_screen_tier_fit(A10_SCREEN_MAX_WIDTH, art_height)].width;
+    if (!height || !width) return art_width;
+    while (width > 65535 || height > 65535) {
+        width >>= 1;
+        height >>= 1;
+    }
+    if (!height) return A10_SCREEN_MAX_WIDTH;
+    unsigned w = ((width * art_height + height - 1) / height + 7) & ~7u;
+    if (w < art_width) return art_width;
+    return w > A10_SCREEN_MAX_WIDTH ? A10_SCREEN_MAX_WIDTH : w;
+}
+
+/* Select the cockpit art once per mission, then fit the viewport using
+ * the same rule as for subsequent window resizes. */
 static inline void a10_screen_for_window(unsigned width, unsigned height,
                                          unsigned *screen_width,
                                          unsigned *screen_height)
 {
     int tier = a10_screen_tier_fit(width, height);
-    unsigned w = a10_screen_tiers[tier].width;
     unsigned h = a10_screen_tiers[tier].height;
-    if (height > 0 && width * 3 > height * 4) {
-        int i;
-        for (i = 0; i < A10_SCREEN_TIER_COUNT; i++) {
-            if (a10_screen_tiers[i].height <= height) {
-                tier = i;
-            }
-        }
-        h = a10_screen_tiers[tier].height;
-        w = (h * width / height) & ~7u;
-        if (w > A10_SCREEN_MAX_WIDTH) {
-            w = A10_SCREEN_MAX_WIDTH;
-        }
-        if (w < a10_screen_tiers[tier].width) {
-            w = a10_screen_tiers[tier].width;
-        }
-    }
-    *screen_width = w;
+    *screen_width = a10_view_width(width, height, h);
     *screen_height = h;
 }
 

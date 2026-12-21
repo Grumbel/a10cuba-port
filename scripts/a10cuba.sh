@@ -20,7 +20,7 @@ usage() {
     '' \
     'Display:' \
     '  --fullscreen       fill the desktop at its aspect (16:9 etc.)' \
-    '  --screen auto|WxH  window size the game is fitted to (default auto)' \
+    '  --screen auto|WxH  initial window size (auto uses --scale)' \
     '  --scale N          window size 640x480 * N (default 2)' \
     '  --opengl           draw live flight polygons in OpenGL 3.3 (mono)' \
     '  --vr               follow the OpenXR eye resolution (Ctrl+R to recenter)' \
@@ -32,10 +32,8 @@ usage() {
     '  --eye-offset N     stereo with -128 to 128 camera units per eye (default 16)' \
     '  Negative offsets swap the eyes for cross-eye viewing.' \
     '  In stereo, --screen covers both eyes together.' \
-    '  The game renders at the tallest cockpit-art size that fits (up to' \
-    '  1152x870) and is scaled up; wider than 4:3 the 3D view widens to the' \
-    '  aspect with the cockpit centred (1920x1080 -> 1544x870). With auto,' \
-    '  resizing the window applies when the next mission starts.' \
+    '  Resize in flight to change the 3D view. The cockpit stays centred.' \
+    '  The game picks the cockpit art resolution at each mission start.' \
     '' \
     'Missions:' \
     '  --mission N        start list entry N (1-16: 4 training missions, then' \

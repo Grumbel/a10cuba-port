@@ -125,18 +125,26 @@ HOST = ROOT / "build/a10-sdl-host"
                      "requires i386 runner, qemu-i386 and game files")
 class FlightTests(unittest.TestCase):
 
-    def test_camera_stream(self):
+    def cockpit(self, *sizes):
         read_fd, write_fd = os.pipe()
-        with os.fdopen(read_fd, 'rb') as frames, os.fdopen(write_fd, 'wb') as output:
+        keys, send = os.pipe2(os.O_NONBLOCK)
+        with (os.fdopen(read_fd, 'rb') as frames, os.fdopen(write_fd, 'wb') as output,
+              os.fdopen(keys, 'rb') as inputs, os.fdopen(send, 'wb', buffering=0) as events):
+            options = ["--resizable", "--input-fd", "0"] if sizes else []
             with subprocess.Popen(
                     ["qemu-i386", RUNNER, GAME / "A10Cuba.exe", GAME / "A10Sim.dll",
                      "--run-entry", "--auto-accept", "--mission", "1", "--screen", "640x480",
-                     "--opengl", "--frame-fd", str(write_fd)], pass_fds=(write_fd,),
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as game:
+                     "--opengl", "--frame-fd", str(write_fd), *options], pass_fds=(write_fd,),
+                    stdin=inputs, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as game:
                 output.close()
+                results = []
+                expected = 640
                 try:
-                    for _ in range(32):
+                    for _ in range(40):
                         tag, w, h = struct.unpack('<III', frames.read(12))
+                        if tag == 0xa10f0002:
+                            events.write(struct.pack('<4I', 7, w, 0, 0))
+                            continue
                         if tag == 0xa10f0003:  # cursor
                             if w == 2:
                                 rows, _, _ = struct.unpack('<III', frames.read(12))
@@ -145,18 +153,44 @@ class FlightTests(unittest.TestCase):
                         self.assertIn(tag, (0xa10f0001, 0xa10f0005))
                         frames.read(1024)
                         pixels = frames.read(w * h)
-                        if tag == 0xa10f0005:
-                            words, tint = struct.unpack('<II', frames.read(8))
-                            stream = frames.read(4 * words)
-                            mask = frames.read(w * h)
-                            # The first panel setup frame has no glass.
-                            if 2 in mask:
-                                break
-                    else:
-                        self.fail("no OpenGL cockpit with HUD glass")
+                        if tag != 0xa10f0005:
+                            self.assertFalse(results, "lost GL during resize")
+                            continue
+                        words, tint = struct.unpack('<II', frames.read(8))
+                        stream = frames.read(4 * words)
+                        mask = frames.read(w * h)
+                        # Allow initial panel setup and old frames in transit.
+                        if w != expected or (not results and 2 not in mask):
+                            continue
+                        results.append((w, h, pixels, mask, stream, tint))
+                        if len(results) > len(sizes):
+                            return results
+                        width, height, expected = sizes[len(results) - 1]
+                        events.write(struct.pack('<4I', 8, width, height, 0))
+                    self.fail(f"no OpenGL cockpit at width {expected}")
                 finally:
                     game.terminate()
 
+    def test_resize_in_flight(self):
+        frames = self.cockpit((1920, 1080, 856), (2000, 900, 1072), (700, 900, 640))
+        for w, h, pixels, mask, stream, _ in frames:
+            self.assertEqual(h, 480)
+            self.assertEqual(struct.unpack_from('<hhhhI', stream), (-2*w, -424, 188, -188, 16))
+            # The first frame at every new width retains both the glass
+            # and the persistent instrument pixels at the same offsets.
+            self.assertEqual(mask.count(2), frames[0][3].count(2))
+            self.assertEqual(mask.count(1), frames[0][3].count(1))
+            self.assertGreater(len(set(pixels)), 15)
+            margin = (w - 640) // 2
+            for y in (70, 235, 380):
+                start = y*w + margin
+                self.assertEqual(mask[start:start+640], frames[0][3][y*640:(y+1)*640])
+                if margin:
+                    self.assertEqual(mask[y*w], 0)
+                    self.assertEqual(mask[y*w+w-1], 0)
+
+    def test_camera_stream(self):
+        (w, h, pixels, mask, stream, tint), = self.cockpit()
         # Software draws the instruments over a single flat backdrop.
         # Only the glass bit should distinguish its two exposed regions.
         self.assertEqual(len(mask), w * h)
@@ -204,7 +238,7 @@ class FlightTests(unittest.TestCase):
             data = path.read_bytes()
         start, = struct.unpack_from("<I", data, 10)
         width, height, _, bits = struct.unpack_from("<iiHH", data, 18)
-        # An indexed fallback snapshot would have the 1544x870 game size.
+        # An indexed fallback snapshot would have the 1552x870 game size.
         self.assertEqual((width, abs(height), bits), (1920, 1080, 32))
 
         def colours(y):

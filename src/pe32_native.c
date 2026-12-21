@@ -815,6 +815,19 @@ static int ui_ready;
  * current --screen). The host sends its window size whenever it changes. */
 static char requested_screen[24];
 
+/* Reserve a full-width DirectDraw surface once. The art stays centred on
+ * it, while the 3D pixmap and the frame sent to SDL use only the active
+ * centre strip. Commit a pending width at the start of a draw, never
+ * while the game is submitting edges or between the two stereo passes. */
+static struct {
+    u32 width, pending, height, eyes;
+} viewport;
+
+static u32 view_inset(void)
+{
+    return viewport.width ? (A10_SCREEN_MAX_WIDTH - viewport.width) / 2 : 0;
+}
+
 static int format_screen(char *out, u32 width, u32 height)
 {
     char tmp[12];
@@ -844,6 +857,9 @@ static int format_screen(char *out, u32 width, u32 height)
 static void request_screen(u32 width, u32 height)
 {
     u32 screen_width, screen_height;
+    if (!width || !height) return;
+    if (viewport.height)
+        viewport.pending = a10_view_width(width, height, viewport.height);
     a10_screen_for_window(width, height, &screen_width, &screen_height);
     format_screen(requested_screen, screen_width, screen_height);
 }
@@ -912,6 +928,7 @@ static const u8 focal_code[62] = {
 static s32 wide_margin, narrow_width;
 static u32 (*install_screens)(u8 *descriptors);
 static void (__attribute__((fastcall)) *reset_pixmap)(u8 *pixmap);
+static void (__attribute__((fastcall)) *update_clip)(u8 *window);
 static u8 wide_descriptors[5 * 0x11c];
 
 static u32 __attribute__((cdecl, used)) screens_hook(u8 *descriptors)
@@ -938,7 +955,7 @@ static void (*tint_rect)(u32 start, u32 pitch, u32 width, u32 height);
 static u32 target_margin(void)
 {
     return wide_pixmap && *draw_target == (u32)(unsigned long)wide_pixmap
-        ? (u32)wide_margin : 0;
+        ? (u32)wide_margin - view_inset() : 0;
 }
 
 /* The cockpit panel is drawn into the 3D view's pixmap, now widened. */
@@ -977,7 +994,7 @@ static void __attribute__((fastcall, used)) pixmap_base_hook(u8 *pixmap, u32 unu
 {
     (void)unused;
     if (pixmap == wide_pixmap) {
-        base -= (u32)wide_margin;
+        base -= (u32)wide_margin - view_inset();
     }
     write32(pixmap + 8, base);
 }
@@ -989,41 +1006,104 @@ static void swap_span_lists(u8 *pixmap)
     write32(pixmap + 0x1c, t);
 }
 
-/* Called from the patched DLL with the view manager; returns the focal
- * length in AX. The manager's rect at +0x10 (top, left, bottom, right,
- * relative to the centre) is also the rect of its first window, whose
- * pixmap (a dirty-span object, see docs/renderer-vr.md) is at +0x18. */
+/* The filler only writes changed runs and XORs the HUD band. Keep its
+ * previous spans aligned with the pixels already on the surface. Use the
+ * idle list as scratch and clear newly exposed strips to index zero. */
+static int resize_spans(u8 *p, s32 width, s32 delta)
+{
+    u32 *prev = (u32 *)read32(p + 0x1c);
+    u32 *out = (u32 *)read32(p + 0x18);
+    u32 *end = out + read16(p) * read16(p + 0x54);
+    u8 *row = (u8 *)read32(p + 8);
+    for (u32 y = 0; y < read16(p + 0xe); ++y) {
+        u32 n = *prev++;
+        if ((u32)(end - out) < n + 3) return 0;
+        u32 *count = out++;
+        if (delta > 0) {
+            for (s32 x = 0; x < delta; ++x)
+                row[x] = row[width - 1 - x] = 0;
+            *out++ = (u32)delta << 16;
+        }
+        s32 left = 0;
+        while (n--) {
+            u32 run = *prev++;
+            s32 right = (s32)(run >> 16) + delta;
+            if (right > width) right = width;
+            if (right <= left) continue;
+            *out++ = ((u32)right << 16) | (u16)run;
+            left = right;
+        }
+        if (left < width) *out++ = (u32)width << 16;
+        *count = out - count - 1;
+        row += read16(p + 0x48);
+    }
+    swap_span_lists(p);
+    return 1;
+}
+
+/* The manager's rect (+0x10) is window 0's rect, relative to the
+ * projection centre. Move the pixmap edges by equal amounts. Its pitch
+ * (+0x48) and the position of the cockpit on the surface do not change. */
+static void set_view_width(u8 *view, u8 *pixmap, s32 width, int preserve)
+{
+    short *rect = (short *)(view + 0x10);
+    s32 delta = (width - (s32)read16(pixmap + 0x52)) / 2;
+    if (!delta) return;
+    write32(pixmap + 8, read32(pixmap + 8) - delta);
+    write32(pixmap + 0x44, read32(pixmap + 0x44) - delta);
+    *(short *)(pixmap + 0xc) = *(short *)(pixmap + 0x52) = (short)width;
+    *(short *)(pixmap + 0x4c) -= delta;
+    *(short *)(pixmap + 0x50) += delta;
+    rect[1] -= delta;
+    rect[3] += delta;
+    update_clip(view + 6);
+    if (preserve && resize_spans(pixmap, width, delta)) return;
+    /* Both dirty-span histories must end at the new right edge. */
+    reset_pixmap(pixmap);
+    swap_span_lists(pixmap);
+    reset_pixmap(pixmap);
+    swap_span_lists(pixmap);
+}
+
+/* Called from the patched DLL during layout. Return the focal length
+ * of the original art in AX even if the view has already been widened. */
 static u32 __attribute__((cdecl, used)) focal_hook(u8 *view)
 {
     short *rect = (short *)(view + 0x10);
     s32 width = (s32)rect[3] - (s32)rect[1];
-    s32 focal;
+    s32 active = viewport.width ? (s32)viewport.width : narrow_width + 2 * wide_margin;
     u8 *pixmap = (u8 *)(unsigned long)read32(view + 0x18);
-    if (wide_margin > 0 && width == narrow_width + 2 * wide_margin) {
-        width = narrow_width;   /* already widened */
-    }
-    focal = width * 0x12d8;
-    focal = (focal + (focal < 0 ? 0xfff : 0)) >> 12;
-    if (wide_margin > 0 && width == narrow_width && pixmap
-            && *(short *)(pixmap + 0x52) == width
-            && (s32)rect[3] - (s32)rect[1] == width) {
-        /* base (+8, +0x44) and width (+0xc, right +0x50, +0x52) */
-        write32(pixmap + 8, read32(pixmap + 8) - (u32)wide_margin);
-        write32(pixmap + 0x44, read32(pixmap + 0x44) - (u32)wide_margin);
-        *(short *)(pixmap + 0xc) = (short)(*(short *)(pixmap + 0xc) + 2 * wide_margin);
-        *(short *)(pixmap + 0x4c) = (short)(*(short *)(pixmap + 0x4c) - wide_margin);
-        *(short *)(pixmap + 0x50) = (short)(*(short *)(pixmap + 0x50) + wide_margin);
-        *(short *)(pixmap + 0x52) = (short)(*(short *)(pixmap + 0x52) + 2 * wide_margin);
-        rect[1] = (short)(rect[1] - wide_margin);
-        rect[3] = (short)(rect[3] + wide_margin);
+    if (wide_margin > 0 && width == narrow_width && pixmap &&
+        read16(pixmap + 0x52) == width) {
         wide_pixmap = pixmap;
-        /* Rebuild both (swapped) span lists for the new width. */
-        reset_pixmap(pixmap);
-        swap_span_lists(pixmap);
-        reset_pixmap(pixmap);
-        swap_span_lists(pixmap);
+        set_view_width(view, pixmap, active, 0);
     }
+    if (wide_margin > 0 && width == active) width = narrow_width;
+    s32 focal = width * 0x12d8;
+    focal = (focal + (focal < 0 ? 0xfff : 0)) >> 12;
     return (u32)focal & ~3u;
+}
+
+static void resize_view(u8 *view)
+{
+    u8 *p = (u8 *)read32(view + 0x18);
+    if (!p || p != wide_pixmap || !read32(p + 8) || !read16(p + 2) ||
+        read16(view + 0x178) != 1) return;
+    u8 *panel = (u8 *)read32(view + 0x4c);
+    if (viewport.pending != viewport.width && read16(p + 0x52) == viewport.width) {
+        viewport.width = viewport.pending;
+        set_view_width(view, p, (s32)viewport.width, !read16(p + 4));
+        /* Reclip the panel mask (FUN_1000c090) without restarting the
+         * two-frame instrument setup during a continuous drag. */
+        if (!read16(p + 4) && panel && read16(panel + 4)) {
+            typedef void (__attribute__((fastcall)) *panel_layout)(u8 *, u32, u8 *);
+            panel_layout layout = (panel_layout)read32((u8 *)read32(panel) + 4);
+            layout(panel, 0, view + 6);
+        }
+    }
+    /* FUN_1007ce20 would shorten the view at the opaque part of the
+     * panel, leaving the newly exposed margins empty below it. */
+    if (panel) *(u16 *)(panel + 0x30) = 0;
 }
 
 static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
@@ -1060,6 +1140,7 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
         install_screens = (u32 (*)(u8 *))(dll->image + (0x1003cdb0u - preferred));
         reset_pixmap = (void (__attribute__((fastcall)) *)(u8 *))
             (dll->image + (0x1001c620u - preferred));
+        update_clip = (void (__attribute__((fastcall)) *)(u8 *))(dll->image + 0x297f0);
         write32(thunk + 1, (u32)screens_hook - (u32)(thunk + 5));
         draw_sprite = (void (*)(u32, u32, u32, u32, u32))
             (dll->image + (0x100750e0u - preferred));
@@ -1542,11 +1623,13 @@ live_scaled(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *x
     return live_points(p, record, colour, count, xy, sizes, 1);
 }
 
-static void __attribute__((fastcall)) live_view(u8 *view, u32 unused, u8 *camera)
+static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *camera)
 {
+    resize_view(view);
     u8 *registry = (u8 *)read32(live.image + 0xb1a4c);
     u8 *p = (u8 *)read32(view + 0x18);
-    if (p && registry && p == (u8 *)read32(registry)) {
+    if (live.width && p && registry && p == (u8 *)read32(registry)) {
+        u32 width = viewport.width ? viewport.width : live.width;
         /* Match the primary view setup in FUN_10039b90. The game
          * divides by z >> shift, with near distance 1 << shift. */
         live.count = LIVE_PROJECTION;
@@ -1556,14 +1639,9 @@ static void __attribute__((fastcall)) live_view(u8 *view, u32 unused, u8 *camera
         live.words[2] = 1u << ((read16(view + 0x44) + 4) & 31);
         live.saved = 0;
         live.target = read16(view + 0x178) == 1 && !read32(view + 0x17e) &&
-                      read32(p + 8) && read16(p + 0xc) == live.width &&
+                      read32(p + 8) && read16(p + 0xc) == width &&
                       read16(p + 0xe) <= live.height &&
                       live.words[2] <= 32767 ? p : 0;
-        /* FUN_1007ce20 normally shortens the viewport once it knows
-         * where the opaque panel starts. A centred panel leaves both
-         * margins exposed all the way to the bottom of a wide window. */
-        u8 *panel = (u8 *)read32(view + 0x4c);
-        if (live.target && wide_margin && panel) *(u16 *)(panel + 0x30) = 0;
     }
     ((sim_draw_view)(live.image + 0x39b90))(view, unused, camera);
 }
@@ -1601,13 +1679,13 @@ static void __attribute__((fastcall)) live_fill(u8 *p)
     ((sim_method)(live.image + 0x1c510))(p);
 }
 
-static int install_live(struct pe32_module *dll, u32 width, u32 height)
+static int install_desktop(struct pe32_module *dll, u32 width, u32 height, int opengl)
 {
     /* Leave the panel mask at 0x7cf66 to the span resolver. Rasterizing
      * it again would put key-coloured fringes around the instruments.
      * Verify every call before changing the loaded image. */
     static const struct { u32 site, original, hook; } calls[] = {
-        {0x4a503, 0x39b90, (u32)live_view},
+        {0x4a503, 0x39b90, (u32)desktop_view},
         {0x1d468, 0x1c510, (u32)live_fill},
         {MODEL16, 0x1c6d0, (u32)live_model},
         {MODEL32, 0x1c6d0, (u32)live_model},
@@ -1619,16 +1697,18 @@ static int install_live(struct pe32_module *dll, u32 width, u32 height)
         {0x1ccf0, 0x1cfe0, (u32)live_fixed},
         {0x1cdba, 0x1d1e0, (u32)live_scaled},
     };
+    /* Software flight only needs the first hook, before each draw. */
+    unsigned count = opengl ? sizeof calls / sizeof *calls : 1;
     if (dll->size < 0xc377a) return -1;
-    for (unsigned i = 0; i < sizeof calls / sizeof *calls; ++i) {
+    for (unsigned i = 0; i < count; ++i) {
         u8 *site = dll->image + calls[i].site;
         if (*site != 0xe8 || read32(site + 1) != calls[i].original - calls[i].site - 5)
             return -1;
     }
     live.image = dll->image;
-    live.width = width ? width : 640;
+    live.width = opengl ? (width ? width : 640) : 0;
     live.height = height ? height : 480;
-    for (unsigned i = 0; i < sizeof calls / sizeof *calls; ++i) {
+    for (unsigned i = 0; i < count; ++i) {
         u8 *site = live.image + calls[i].site;
         write32(site + 1, calls[i].hook - (u32)(site + 5));
     }
@@ -1683,6 +1763,7 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
     u8 *pixmaps = (u8 *)read32(stereo.image + 0xb1a4c);
     (void)unused;
 
+    resize_view(view);
     /* Only the first full-screen pixmap. Allow the DLL to finish layout
      * and initialise its panel before replaying a view. */
     if (read16(view + 0x178) != 1 || !pixmap ||
@@ -1706,7 +1787,7 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
     stereo.cached_position = camera + 0x66;
     stereo.draw(view, 0, camera);
     stereo.fill(pixmap);
-    pe32_ddraw_capture_left((u8 *)read32(pixmap + 8));
+    pe32_ddraw_capture_left((u8 *)read32(pixmap + 8) - view_inset());
 
     /* The caller performs the normal palette update and final span fill. */
     copy_bytes(stereo.cached_position, stereo.centre, sizeof stereo.centre);
@@ -1788,6 +1869,7 @@ static void host_input_poll(void)
                 ui_ready = 1;
                 continue;
             }
+            if (rec[i / 4] == PE32_INPUT_MOVE) rec[i / 4 + 1] += view_inset();
             pe32_user_input_event(rec[i / 4], rec[i / 4 + 1], rec[i / 4 + 2]);
         }
     }
@@ -1926,6 +2008,13 @@ static void host_cursor(const struct pe32_cursor_desc *cursor)
 
 static void host_present(const struct pe32_ddraw_frame *frame)
 {
+    u32 eyes = 1, inset = 0, width = frame->width;
+    if (viewport.width && frame->width == viewport.eyes * A10_SCREEN_MAX_WIDTH &&
+        frame->height == viewport.height) {
+        eyes = viewport.eyes;
+        inset = view_inset();
+        width = viewport.width;
+    }
     u32 header[3], y;
     /* The sim has already stored this frame's hover cursor. Send
      * WM_SETCURSOR before the frame bytes, so the host can read it as its
@@ -1933,7 +2022,7 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     pe32_wnd_refresh_cursor();
     static unsigned char palette[1024];
     header[0] = 0xa10f0001u;
-    header[1] = frame->width;
+    header[1] = width * eyes;
     header[2] = frame->height;
     for (y = 0; y < 1024; y++) {
         palette[y] = frame->palette ? frame->palette[y] : (unsigned char)(y / 4);
@@ -1941,23 +2030,25 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     if (vr_desktop) vr_finish(palette);
     static u8 mask[A10_SCREEN_MAX_WIDTH * 870];
     if (live.target && live.count > LIVE_PROJECTION &&
-        frame->width == read16(live.target + 0xc) &&
+        width == read16(live.target + 0xc) &&
         frame->height >= read16(live.target + 0xe) &&
-        frame->width <= A10_SCREEN_MAX_WIDTH && frame->height <= 870) {
+        width <= A10_SCREEN_MAX_WIDTH && frame->height <= 870) {
         header[0] = A10_LIVE_FRAME;
-        capture_mask(live.image, live.target, frame->pixels, frame->pitch,
-                     frame->width, frame->height, mask);
+        capture_mask(live.image, live.target, frame->pixels + inset, frame->pitch,
+                     width, frame->height, mask);
     }
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
     for (y = 0; y < frame->height; y++) {
-        write_all(frame_fd, frame->pixels + y * frame->pitch, frame->width);
+        const u8 *row = frame->pixels + y * frame->pitch + inset;
+        write_all(frame_fd, row, width);
+        if (eyes == 2) write_all(frame_fd, row + A10_SCREEN_MAX_WIDTH, width);
     }
     if (header[0] == A10_LIVE_FRAME) {
         u32 info[2] = {live.count, live.target[0x92]};
         write_all(frame_fd, info, sizeof info);
         write_all(frame_fd, live.words, live.count * sizeof *live.words);
-        write_all(frame_fd, mask, frame->width * frame->height);
+        write_all(frame_fd, mask, width * frame->height);
     }
     live.target = 0;
     audio_pump();
@@ -2004,6 +2095,7 @@ static const char runner_usage[] =
     "  --dump-frame PPM  write each presented frame to PPM\n"
     "  --frame-fd N, --input-fd N, --audio-fd N\n"
     "                    pipes to a host (a10-sdl-host)\n"
+    "  --resizable       follow host window aspect changes in flight\n"
     "  --sync-gamepad    request gamepad state over the host pipes at mission start\n"
     "  -h, --help        show this help\n";
 
@@ -2011,7 +2103,7 @@ int pe32_main(int argc, char **argv)
 {
     struct pe32_module modules[2] = { {0}, {0} };
     int module_count = 0, link = 0, execute = 0, i;
-    int opengl = 0, stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
+    int opengl = 0, resizable = 0, stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
     unsigned screen_width = 0, screen_height = 0;
     saved_argc = argc;
     saved_argv = argv;
@@ -2037,6 +2129,8 @@ int pe32_main(int argc, char **argv)
         if (strings_equal(argv[i], "--run-entry")) {
             execute = 1;
             link = 1;
+        } else if (strings_equal(argv[i], "--resizable")) {
+            resizable = 1;
         } else if (strings_equal(argv[i], "--opengl")) {
             opengl = 1;
         } else if (strings_equal(argv[i], "--stereo")) {
@@ -2105,13 +2199,23 @@ int pe32_main(int argc, char **argv)
         print_error("PE32: missing IMAGE\n");
         return 2;
     }
-    if (opengl) {
+    if (resizable) {
+        if (module_count != 2 || !screen_width || vr || frame_fd < 0 || input_fd < 0) {
+            print_error("PE32: --resizable needs a desktop game, --screen and host pipes\n");
+            return 2;
+        }
+        viewport.width = viewport.pending = screen_width;
+        viewport.height = screen_height;
+        viewport.eyes = stereo_enabled ? 2 : 1;
+        screen_width = A10_SCREEN_MAX_WIDTH;
+    }
+    if (opengl || (resizable && !stereo_enabled)) {
         if (stereo_enabled || vr || module_count != 2 || frame_fd < 0) {
             print_error("PE32: --opengl requires the game and a mono desktop frame pipe\n");
             return 2;
         }
-        if (install_live(&modules[1], screen_width, screen_height) < 0) {
-            print_error("PE32: unexpected A10Sim.dll, cannot install OpenGL hooks\n");
+        if (install_desktop(&modules[1], screen_width, screen_height, opengl) < 0) {
+            print_error("PE32: unexpected A10Sim.dll, cannot install desktop view hooks\n");
             return 1;
         }
     }
@@ -2138,6 +2242,10 @@ int pe32_main(int argc, char **argv)
     }
     if (screen_width && module_count == 2 &&
         install_focal_hook(&modules[1], screen_width, screen_height) < 0) {
+        if (resizable) {
+            print_error("PE32: unexpected A10Sim.dll, cannot install resizable viewport\n");
+            return 1;
+        }
         print_error("PE32: unexpected A10Sim.dll, keeping its field of view\n");
     } else if (screen_width && module_count == 2 &&
                install_cockpit_mouse_hook(&modules[0]) < 0) {

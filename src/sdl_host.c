@@ -198,6 +198,35 @@ static void send_input(int fd, uint32_t type, uint32_t a, uint32_t b)
     }
 }
 
+/* Keep mouse conversion, SDL blits and the GL viewport on the same
+ * rectangle. Only crop the alignment padding the runner added at the
+ * sides. Letterbox tall windows, extreme widths and frames in transit. */
+static void fit_frame(SDL_Renderer *renderer, int width, int height, int eyes)
+{
+    int w, h;
+    SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_LETTERBOX;
+    if (eyes && SDL_GetRenderOutputSize(renderer, &w, &h) && w > 0 && h > 0) {
+        int64_t extra = (int64_t)width * h - (int64_t)w * height;
+        if (extra >= 0 && extra < (int64_t)8 * eyes * h &&
+            a10_cockpit_margin(width / eyes, height))
+            mode = SDL_LOGICAL_PRESENTATION_OVERSCAN;
+    }
+    SDL_SetRenderLogicalPresentation(renderer, width, height, mode);
+}
+
+static void send_window_size(SDL_Window *window, int fd, unsigned eyes)
+{
+    int w, h;
+    if (SDL_GetWindowSizeInPixels(window, &w, &h) && w > 0 && h > 0)
+        send_input(fd, INPUT_SCREEN, (unsigned)w / eyes, (unsigned)h);
+}
+
+static void send_pointer(SDL_Renderer *renderer, int fd, int eyes, int width, float x, float y)
+{
+    SDL_RenderCoordinatesFromWindow(renderer, x, y, &x, &y);
+    if (eyes == 2 && x >= width / 2) x -= width / 2;
+    send_input(fd, INPUT_MOVE, (uint32_t)(x < 0 ? 0 : x), (uint32_t)(y < 0 ? 0 : y));
+}
 
 /* SDL gamepad bridge: sticks become joystick axes, buttons become keys. */
 struct pad_state {
@@ -325,18 +354,12 @@ static int usage(const char *program, int status)
             "it passes these options on.\n"
             "\n"
             "Display:\n"
-            "  --fullscreen       fill the desktop; with --screen auto the game\n"
-            "                     takes the desktop's aspect (16:9 etc.)\n"
-            "  --screen auto|WxH  window/display size the game is fitted to\n"
-            "                     (default auto: the window, 640x480 * --scale).\n"
-            "                     The game renders at the tallest cockpit-art\n"
-            "                     height that fits (480, 624, 768 or 870) and is\n"
-            "                     scaled up. Wider than 4:3 it keeps that height,\n"
-            "                     widens the 3D view to the aspect (Hor+, at most\n"
-            "                     2040 wide) and centres the cockpit:\n"
-            "                     1920x1080 renders at 1544x870.\n"
-            "                     With auto, resizing the window takes effect\n"
-            "                     when the next mission starts.\n"
+            "  --fullscreen       fill the desktop at its aspect ratio\n"
+            "  --screen auto|WxH  initial window size (auto uses --scale)\n"
+            "                     Resize in flight to change the 3D view. The\n"
+            "                     cockpit stays centred at the art resolution\n"
+            "                     chosen for the mission (480, 624, 768 or 870\n"
+            "                     lines). The game supports up to 2040 columns.\n"
             "  --scale N          window size 640x480 * N (default 2)\n"
             "  --vr               follow OpenXR resolution, Ctrl+R to recenter. The desktop\n"
             "                     view cycles with Ctrl+M.\n"
@@ -400,7 +423,7 @@ int main(int argc, char **argv)
     struct vr_mailbox *mailbox = NULL;
     int fullscreen = 0;
     unsigned want_w, want_h;
-    SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE;
+    SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     int frame_pipe[2], input_pipe[2], audio_pipe[2];
     SDL_AudioStream *audio = NULL;
     pid_t child;
@@ -484,8 +507,7 @@ int main(int argc, char **argv)
     win_w = (int)want_w;
     win_h = (int)want_h;
     if (fullscreen) {
-        /* Size the window, and with auto the game, for the desktop before
-         * the runner starts. */
+        /* Pick the initial cockpit art from the desktop in auto mode. */
         const SDL_DisplayMode *mode;
         window_flags |= SDL_WINDOW_FULLSCREEN;
         if (SDL_Init(SDL_INIT_VIDEO) &&
@@ -517,7 +539,7 @@ int main(int argc, char **argv)
         SDL_Renderer *r;
         int value = 0, sel[UI_STATIONS], fuel = 0, accepted = 0, rc = 1;
         if (!SDL_Init(SDL_INIT_VIDEO) ||
-            !(w = SDL_CreateWindow("A-10 Cuba!", 640 * scale, 480 * scale, 0)) ||
+            !(w = SDL_CreateWindow("A-10 Cuba!", 640 * scale, 480 * scale, SDL_WINDOW_RESIZABLE)) ||
             !(r = SDL_CreateRenderer(w, NULL))) {
             fprintf(stderr, "SDL: %s\n", SDL_GetError());
             return 1;
@@ -600,6 +622,7 @@ int main(int argc, char **argv)
             argv_out[n++] = "--audio-fd"; argv_out[n++] = fd_audio;
             if (mission > 0) { argv_out[n++] = "--mission"; argv_out[n++] = mission_arg; }
             argv_out[n++] = "--screen"; argv_out[n++] = screen_arg;
+            if (!vr_enabled) argv_out[n++] = "--resizable";
             if (opengl) argv_out[n++] = "--opengl";
             if (vr_enabled) {
                 argv_out[n++] = "--vr-fd"; argv_out[n++] = "6";
@@ -660,17 +683,14 @@ int main(int argc, char **argv)
         uint32_t header[3];
         unsigned char palette[1024];
         SDL_Event event;
+        bool resized = false;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
                 status = 0;
                 goto done;
             }
-            if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED &&
-                !vr_enabled && !strcmp(screen, "auto")) {
-                /* The game cannot change its screen in flight; the runner
-                 * uses the new size when it restarts for the next mission. */
-                send_input(input_pipe[1], INPUT_SCREEN, (uint32_t)event.window.data1 / eyes,
-                           (uint32_t)event.window.data2);
+            if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && !vr_enabled) {
+                resized = true;
             } else if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
                 pad_open(&pad, event.gdevice.which);
             } else if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
@@ -702,21 +722,24 @@ int main(int argc, char **argv)
                     send_input(input_pipe[1], INPUT_KEY, vk, event.type == SDL_EVENT_KEY_DOWN);
                 }
             } else if (event.type == SDL_EVENT_MOUSE_MOTION && renderer) {
-                float x = event.motion.x, y = event.motion.y;
-                SDL_RenderCoordinatesFromWindow(renderer, x, y, &x, &y);
-                if (eyes == 2 && x >= width / 2) x -= width / 2;
-                send_input(input_pipe[1], INPUT_MOVE, (uint32_t)(x < 0 ? 0 : x),
-                           (uint32_t)(y < 0 ? 0 : y));
+                send_pointer(renderer, input_pipe[1], eyes, width, event.motion.x, event.motion.y);
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                        event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                 unsigned vk = event.button.button == SDL_BUTTON_LEFT ? 1
                             : event.button.button == SDL_BUTTON_RIGHT ? 2
                             : event.button.button == SDL_BUTTON_MIDDLE ? 4 : 0;
                 if (vk) {
+                    /* A resize can move a control under a stationary cursor. */
+                    if (renderer && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+                        send_pointer(renderer, input_pipe[1], eyes, width, event.button.x, event.button.y);
                     send_input(input_pipe[1], INPUT_BUTTON, vk,
                                event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
                 }
             }
+        }
+        if (resized && window) {
+            send_window_size(window, input_pipe[1], eyes);
+            if (width && height) fit_frame(renderer, width, height, eyes);
         }
         for (;;) {
             unsigned char pcm[16384];
@@ -803,9 +826,10 @@ int main(int argc, char **argv)
                 status = 0;
                 break;
             }
-            if (width && height)
-                SDL_SetRenderLogicalPresentation(renderer, width, height,
-                                                 SDL_LOGICAL_PRESENTATION_LETTERBOX);
+            /* Native menus run their own event loop. Forward the current
+             * size before the reply can start the next mission. */
+            if (!vr_enabled) send_window_size(window, input_pipe[1], eyes);
+            if (width && height) fit_frame(renderer, width, height, vr_enabled ? 0 : eyes);
             if (got < 0) value = -2;
             pad_refresh(&pad);
             send_input(input_pipe[1], INPUT_UI_RESULT, header[1], (uint32_t)value);
@@ -839,8 +863,7 @@ int main(int argc, char **argv)
                 }
                 apply_host_cursor(window);
             }
-            SDL_SetRenderLogicalPresentation(renderer, width, height,
-                                             SDL_LOGICAL_PRESENTATION_LETTERBOX);
+            fit_frame(renderer, width, height, vr_enabled ? 0 : eyes);
             texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                                         SDL_TEXTUREACCESS_STREAMING, width, height);
             if (!texture || !pixels || !rgba) break;
