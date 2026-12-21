@@ -38,12 +38,12 @@ def build_db():
     struct.pack_into('<IIHIHI', buf, 0, a10db.MAGIC, root, len(syms), symoff,
                      1, footer)
     struct.pack_into('<BBHHHIIIIII', buf, root, 1, 0, off['root'], 2, 0,
-                     3, root_arr, 0, 0, 0, 211200)
+                     4, root_arr, 0, 0, 0, 211200)
     struct.pack_into('<9i', buf, root_arr, ONE, 0, ONE, 0, ONE, 100, 200, 300,
                      unit)
     struct.pack_into('<9i', buf, root_arr + 0x24, ONE, 0, ONE, 0, ONE, 5, 6, 7,
                      unit)
-    struct.pack_into('<BBHHHIIIIII', buf, unit, 1, 0, off['unit'], 1, 0,
+    struct.pack_into('<BBHHHIIIIII', buf, unit, 1, 0, off['unit'], 1, 2,
                      1, unit_arr, props, 0, 0, 0)
     struct.pack_into('<9i', buf, unit_arr, ONE, 0, ONE, 0, ONE, 0, 0, 0, leaf)
     struct.pack_into('<%dI' % len(prop_words), buf, props, *prop_words)

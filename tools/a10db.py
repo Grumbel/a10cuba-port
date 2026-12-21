@@ -118,15 +118,15 @@ class Database:
         tokens, _rest = self.decode_span(start, end)
         return tokens
 
-    def decode_span(self, start, end):
+    def decode_span(self, start, end, token_count=None):
         """Tokens in ``[start, end)``, and the raw words that did not decode.
 
         A token name is any symbol whose characters are letters, digits,
         ``_``, ``~``, or one of the punctuation tokens ``{``, ``}`` and ``|``.
         """
-        words = [self.u32(o) for o in range(start, end, 4)]
+        words = [self.u32(o) for o in range(start, end - 3, 4)]
         out, i = [], 0
-        while i < len(words):
+        while i < len(words) and (token_count is None or len(out) < token_count):
             w = words[i]
             name = self.symbol(w & 0xFFFF)
             nargs = w >> 16
@@ -137,32 +137,24 @@ class Database:
             i += 1 + nargs
         return out, [_signed(x) for x in words[i:]]
 
-    def properties(self, node):
-        """Property tokens of a group node (empty list if none)."""
-        if node.kind != NODE_GROUP or not node.prop_ptr:
-            return []
-        bounds = self._boundaries()
-        end = bounds[bisect.bisect_right(bounds, node.prop_ptr)]
-        return self.decode_tokens(node.prop_ptr, end)
-
-    def path_script(self, node):
-        """Token stream at leaf +0x20.
-
-        Model leaves store hardpoints, armour and the damage prototype
-        here. Path leaves store the waypoint script. The stream has no
-        length of its own; it ends at the next file structure. On the
-        A-10 that structure is LOD 2, which sits before LOD 0.
-        """
-        if node.kind != NODE_LEAF:
-            return []
-        start = self.u32(node.offset + 0x20)
-        if start <= 0:
+    def _node_tokens(self, node, start):
+        if not start or not node.aux:
             return []
         bounds = self._boundaries()
         index = bisect.bisect_right(bounds, start)
         if index >= len(bounds):
             return []
-        return self.decode_tokens(start, bounds[index])
+        return self.decode_span(start, bounds[index], node.aux)[0]
+
+    def properties(self, node):
+        """Property tokens of a group node (empty list if none)."""
+        return self._node_tokens(node, node.prop_ptr)
+
+    def path_script(self, node):
+        """Leaf script at +0x20, with the token count at +6."""
+        if node.kind != NODE_LEAF:
+            return []
+        return self._node_tokens(node, self.u32(node.offset + 0x20))
 
 
 def _signed(word):
@@ -179,11 +171,16 @@ def _token_name_ok(name):
 
 
 class Transform:
-    """Child placement: Y rotation (2.30 fixed point) plus position."""
+    """Child placement: flags, three Q14 basis vectors and a position."""
 
     def __init__(self, words):
         self.words = words
-        self.cos, self.sin = words[0] / 2**30, words[1] / 2**30
+        # Keep the five packed words for the version 1 text dump.
+        fields = struct.unpack('<H9h', struct.pack('<5i', *words[:5]))
+        self.flags = fields[0]
+        self.basis = tuple(tuple(v / 16384 for v in fields[i:i + 3])
+                           for i in (1, 4, 7))
+        self.cos, _, self.sin = self.basis[0]
         self.pos = tuple(words[5:8])
 
     @property

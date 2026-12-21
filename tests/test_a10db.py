@@ -26,7 +26,7 @@ def build_db():
     struct.pack_into('<IIHIHI', buf, 0, a10db.MAGIC, 0x14, len(syms), symoff, 0, 0)
     struct.pack_into('<BBHHHI I', buf, root, 1, 0, off['root'], 1, 0, 2, root_arr)
     struct.pack_into('<9i', buf, root_arr, ONE, 0, ONE, 0, ONE, 100, 200, 300, unit)
-    struct.pack_into('<BBHHHI I I', buf, unit, 1, 0, off['unit'], 0, 0, 1,
+    struct.pack_into('<BBHHHI I I', buf, unit, 1, 0, off['unit'], 0, 2, 0,
                      unit_arr, props)
     struct.pack_into('<%dI' % len(prop_words), buf, props, *prop_words)
     buf[symoff:] = syms
@@ -48,6 +48,22 @@ class A10DbTest(unittest.TestCase):
         self.assertEqual(unit.name, 'unit')
         self.assertEqual(tr.pos, (100, 200, 300))
         self.assertAlmostEqual(tr.heading_deg, 0.0)
+
+    def test_tilted_placement(self):
+        buf = bytearray(build_db())
+        struct.pack_into('<H9h', buf, 0x34, 7, 0, 0, -16384, 16384, 0, 0, 0, -16384, 0)
+        tr, _ = a10db.Database(buf).root.children[0]
+        self.assertEqual(tr.flags, 7)
+        self.assertEqual(tr.basis, ((0, 0, -1), (1, 0, 0), (0, -1, 0)))
+        self.assertEqual(tr.heading_deg, -90)
+        self.assertEqual(tr.pos, (100, 200, 300))
+
+    def test_token_count_limits_valid_looking_tail(self):
+        buf = bytearray(build_db())
+        struct.pack_into('<H', buf, 0x58 + 6, 1)
+        db = a10db.Database(buf)
+        _, unit = db.root.children[0]
+        self.assertEqual(db.properties(unit), [('pilot', [])])
 
     def test_properties(self):
         _, unit = self.db.root.children[0]
@@ -83,7 +99,7 @@ def build_leaf_db():
     struct.pack_into('<IIHIHI', buf, 0, a10db.MAGIC, root, len(syms), symoff, 0, 0)
     struct.pack_into('<BBHHHII', buf, root, 1, 0, off['root'], 1, 0, 1, root_arr)
     struct.pack_into('<9i', buf, root_arr, ONE, 0, ONE, 0, ONE, 0, 0, 0, leaf)
-    struct.pack_into('<BBHHH', buf, leaf, 2, 0, off['craft'], 0, 0)
+    struct.pack_into('<BBHHH', buf, leaf, 2, 0, off['craft'], 0, 2)
     struct.pack_into('<IIII', buf, leaf + 0x14, lod0, 0, lod2, script)
     struct.pack_into('<%dI' % len(words), buf, script, *words)
     struct.pack_into('<I', buf, lod2, off['bogus'])
@@ -121,7 +137,7 @@ def build_brace_db():
     struct.pack_into('<IIHIHI', buf, 0, a10db.MAGIC, root, len(syms), symoff, 0, 0)
     struct.pack_into('<BBHHHII', buf, root, 1, 0, off['root'], 1, 0, 1, root_arr)
     struct.pack_into('<9i', buf, root_arr, ONE, 0, ONE, 0, ONE, 0, 0, 0, leaf)
-    struct.pack_into('<BBHHH', buf, leaf, 2, 0, off['egg'], 0, 0)
+    struct.pack_into('<BBHHH', buf, leaf, 2, 0, off['egg'], 0, 4)
     struct.pack_into('<I', buf, leaf + 0x20, script)
     struct.pack_into('<%dI' % len(words), buf, script, *words)
     buf[symoff:] = syms

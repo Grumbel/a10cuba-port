@@ -27,8 +27,9 @@ _BARE = re.compile(r'[A-Za-z_][A-Za-z0-9_~]*\Z')
 _HEADER = """\
 # A-10 Cuba! database text dump, version 1.
 # Nodes are listed once, in file order. A child ref points at another node.
-# rot is the stored placement (cos, sin, 1, -sin, cos) in 2.30 fixed point.
-# heading is degrees derived from those first two words.
+# rot packs a u16 flag and nine signed Q14 matrix entries into five words.
+# heading is the angle of the local X axis in the XZ plane, in degrees.
+# aux counts property or script tokens, excluding their arguments.
 # word values are the raw header fields that are not pointers.
 # gap records are bytes that no known structure claims.
 """
@@ -270,7 +271,7 @@ def export_text(db):
             if node.prop_ptr:
                 end = _span_end(db, node.prop_ptr)
                 if end is not None:
-                    tokens, rest = db.decode_span(node.prop_ptr, end)
+                    tokens, rest = db.decode_span(node.prop_ptr, end, node.aux)
                     lines.extend(_token_block('prop', tokens, rest))
             for transform, child in node.children:
                 child_sid = struct.unpack_from(
@@ -294,7 +295,7 @@ def export_text(db):
             if script:
                 end = _span_end(db, script)
                 if end is not None:
-                    tokens, rest = db.decode_span(script, end)
+                    tokens, rest = db.decode_span(script, end, node.aux)
                     lines.extend(_token_block('script', tokens, rest))
             for index, ptr in enumerate(lod_ptrs):
                 if ptr:

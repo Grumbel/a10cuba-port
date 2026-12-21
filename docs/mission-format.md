@@ -40,23 +40,37 @@ script-stream pointer, so a leaf record is 0x24 bytes. In the shipped files
 every group child array starts at the byte after the 0x20-byte record.
 
 `count` is the child-array length on a group. On a leaf the same field takes
-other values (0, 1, 96 and 256 on the shipped files); the text dump keeps
-the raw number. `aux` is a small integer. Terrain leaves store `1`, and symbol 1 in
-`CubaTerrain.db` is `CTerrain`. Group `+0x1c` is a bounding value, often a
-multiple of the 211200 terrain step. Group `+8` is a small descendant count;
-on a leaf the same word is a larger raw value. Leaf `+0xc` matches the far
+other values (including 0, 1, 96 and 256). The text dump keeps the raw
+number. `aux` counts property tokens on a group and script tokens on a
+leaf. Group `+0x1c` is a bounding value, often a multiple of the 211200
+terrain step. Group `+8` counts all descendants, including intermediate
+groups and every occurrence of shared nodes. This matches all 765 groups
+across the six databases. `FUN_1001f090` uses that count to advance the
+instance number past a subtree. Leaf `+8` remains unknown. Leaf `+0xc` matches the far
 distance of the coarsest LOD. Leaf `+0x10` is a bound the loader overwrites
 with `1000000000` for `alwaysActive` leaves.
 
 Nodes are shared: one node may be referenced by many parents (e.g. `Ga10g1`),
 so treat the tree as a DAG.
 
-Group children: array of 0x24-byte entries
-`i32 rot[5]; i32 x, y, z; u32 child_ptr`.
-`rot` = Y-axis rotation in 2.30 fixed point: `cos, sin, 1.0, -sin, cos`
-(identity = `40000000 0 40000000 0 40000000`). `x,y,z` are signed 32-bit
-position units (believed feet: terrain tiles are 211200 apart = 40 miles;
-**unit scale still to be confirmed in-game**).
+Group children are an array of 0x24-byte entries at the group’s `+0xc`.
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0 | u16 | Rotation flags, 0 for identity and 7 for rotated placements in the files |
+| 2 | i16[3][3] | Local X, Y, Z axes in parent coordinates, signed Q14 |
+| 0x14 | i32[3] | Translation in parent coordinates |
+| 0x20 | u32 | Child node offset |
+
+For a local point `(x,y,z)`, add `x*X + y*Y + z*Z` to the translation,
+dividing the stored axes by 16384. `FUN_10044ce0` takes the X component
+from offsets 2, 8 and 14 (decimal). `FUN_1001f090` passes the child
+placement and then the parent to `FUN_100446b0`, which multiplies the
+matrices in that order and transforms the child's translation through the
+parent. Most rotations are yaw only. 85 entries mix Y with X or Z across
+the six databases, including tilted lights and training objects.
+Terrain tiles are 211200 position units apart. The physical unit still
+needs confirmation in-game.
 
 Typical hierarchy: `scenarios → WORLD → missN → cubaN → {cubaNgM groups…}`.
 `cubaN`'s children are the static world (`CUBA`: airports, cities, harbor,
@@ -67,8 +81,11 @@ instance's behaviour in its property block.
 ## Property blocks (verified for stream grammar)
 
 A token stream of u32 words. Word = `symbol | argcount << 16`; the next
-`argcount` words are raw i32 arguments. The block has no stored length; it
-ends where the next structure in the file begins (the parser derives that).
+`argcount` words are raw i32 arguments. The group pointer is at `+0x10`.
+The u16 at `+6` counts tokens, excluding argument words. This matches
+all 2,685 nodes in the six databases. `FUN_1001e640` passes that count
+to `FUN_1001d810`, which decrements once per token and skips its arguments.
+The reader also bounds the stream at the next known structure.
 A token name is a symbol made of letters, digits, `_` and `~`. `{`, `}` and
 `|` are tokens as well. Tokens with 0 args are flags or name references
 (e.g. `path` followed by the path-leaf symbol `cuba0o57`). In `CEgg` spawn
@@ -96,9 +113,8 @@ first. A zero pointer means that level is absent. `+0x0c` on the leaf matches
 the far distance of the coarsest level present (the loader clamps it to
 `0x7ffffff`). `+0x20` is a token stream in the same grammar as a property
 block. Model leaves store hardpoints, armour and the damage prototype
-there; path leaves store the waypoint script. The stream has no stored
-length. `a10db.path_script` stops at the next file structure. On the
-A-10 that structure is LOD 2, which is filed before LOD 0.
+there; path leaves store the waypoint script. The token count is at `+6` as on
+groups. On the A-10, LOD 2 follows the script and precedes LOD 0.
 
 Extractor: `nix run .#a10mesh` (`tools/a10mesh.py`). It writes Wavefront
 OBJ/MTL in file position units. `nix run .#a10-model-viewer` reads a `.db`
@@ -334,8 +350,9 @@ The text is a versioned line format (`a10db-text 1`):
 - `ptr child` / `ptr prop` or `ptr lod` / `ptr script` give the raw offsets.
 - `prop` and `script` list tokens. `{`, `}` and `|` are quoted. Arguments
   stay signed integers. A `raw` line is an undecoded tail.
-- `child` / `ref` / `rot` / `pos` / `heading`. `rot` is the stored 2.30
-  fixed-point row. `heading` is degrees derived from its first two words.
+- `child` / `ref` / `rot` / `pos` / `heading`. `rot` preserves the five
+  raw little-endian words packing the flags and nine Q14 components.
+  `heading` is the angle in degrees from +X toward +Z of the local X axis.
 - `lod` / `v` / `n` / `f` keep the integer mesh: stored int16 vertices and
   normals, then `f FLAGS COLOR CLASS LEFT RIGHT NEXT` and the index list.
   `u16 0x02` is the unknown LOD field.
@@ -361,11 +378,7 @@ that loads this text back into a `.db` is still to be built.
 - Unit scale/axes of `x,y,z` (feet assumed) and the mission-to-`missN`
   mapping (`Mission%02d` string 5010, `qs12/qs13`, `net14`..`net17`); which
   terrain DB each mode uses.
-- Property-block length is not stored; the parser infers the end from the
-  next known structure, for a leaf stream as well as a group. The loader's
-  real termination rule is unconfirmed. Stopping a leaf stream at LOD 0
-  reads into the coarser LODs on the A-10.
-- Node `+8` size/descendant count, and leaf `+0x10` (a bound the loader
+- Leaf `+8` and `+0x10` (a bound the loader
   overwrites with `1000000000` for `alwaysActive` leaves).
 - The live aircraft record beyond the fields named above (`+0x88` class and
   armour, `+0x8a` hit points, `+0x180` damage flags, `+0x2b6` gear
