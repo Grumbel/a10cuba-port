@@ -763,6 +763,7 @@ static void write_all(s32 fd, const void *data, u32 size)
 
 static void dump_frame(const struct pe32_ddraw_frame *frame)
 {
+    pe32_wnd_refresh_cursor();
     static unsigned char row[4096 * 3];
     char header[32];
     u32 x, y, n = 0, v;
@@ -1630,6 +1631,10 @@ static void host_cursor(const struct pe32_cursor_desc *cursor)
 static void host_present(const struct pe32_ddraw_frame *frame)
 {
     u32 header[3], y;
+    /* The sim has already stored this frame's hover cursor. Send
+     * WM_SETCURSOR before the frame bytes, so the host can read it as its
+     * own message. */
+    pe32_wnd_refresh_cursor();
     static unsigned char palette[1024];
     header[0] = 0xa10f0001u;
     header[1] = frame->width;

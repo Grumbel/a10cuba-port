@@ -188,6 +188,15 @@ static pe32_u32 mouse_lparam(void)
     return ((pe32_u32)cursor_y << 16) | ((pe32_u32)cursor_x & 0xffffu);
 }
 
+/* Windows sends WM_SETCURSOR (HTCLIENT in the low word, the mouse message
+ * in the high word) before the mouse message. The cockpit applies its
+ * stored cursor only from that message. Posted, so a handler that calls
+ * GetCursorPos cannot re-enter this poll. */
+static void post_set_cursor(pe32_u32 hwnd, pe32_u32 mouse_msg)
+{
+    pe32_wnd_post(hwnd, 0x20, hwnd, (mouse_msg << 16) | 1u);
+}
+
 void pe32_user_input_event(pe32_u32 type, pe32_u32 a, pe32_u32 b)
 {
     pe32_u32 target = pe32_wnd_input_target();
@@ -213,6 +222,7 @@ void pe32_user_input_event(pe32_u32 type, pe32_u32 a, pe32_u32 b)
         cursor_x = (int)a;
         cursor_y = (int)b;
         if (target) {
+            post_set_cursor(target, 0x200);
             pe32_wnd_post(target, 0x200, (key_down[1] ? 1u : 0) |
                           (key_down[2] ? 2u : 0), mouse_lparam());
         }
@@ -221,6 +231,7 @@ void pe32_user_input_event(pe32_u32 type, pe32_u32 a, pe32_u32 b)
         if (target && (a == 1 || a == 2 || a == 4)) {
             /* WM_xBUTTONDOWN = 0x201 + 3*(button index), UP = DOWN + 1. */
             pe32_u32 base = a == 1 ? 0x201 : a == 2 ? 0x204 : 0x207;
+            post_set_cursor(target, base + (b ? 0 : 1));
             pe32_wnd_post(target, base + (b ? 0 : 1),
                           (key_down[1] ? 1u : 0) | (key_down[2] ? 2u : 0),
                           mouse_lparam());

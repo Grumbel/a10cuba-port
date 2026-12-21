@@ -238,6 +238,19 @@ static pe32_u32 PE32_WINAPI user_unregister_class_a(const char *name,
 int pe32_wnd_post(pe32_u32 hwnd, pe32_u32 msg, pe32_u32 wparam, pe32_u32 lparam)
 {
     pe32_u32 next = (queue_tail + 1) % MAX_QUEUE;
+    /* WM_SETCURSOR reads the cursor stored so far. One pending message is
+     * enough, and mouse motion would otherwise fill the queue with them. */
+    if (msg == 0x20) {
+        pe32_u32 i = queue_head;
+        while (i != queue_tail) {
+            if (queue[i].message == 0x20 && queue[i].hwnd == hwnd) {
+                queue[i].wparam = wparam;
+                queue[i].lparam = lparam;
+                return 1;
+            }
+            i = (i + 1) % MAX_QUEUE;
+        }
+    }
     if (next == queue_head) {
         return 0;
     }
@@ -265,6 +278,33 @@ static pe32_u32 call_proc(pe32_u32 proc, pe32_u32 hwnd, pe32_u32 msg,
 #else
     (void)proc; (void)hwnd; (void)msg; (void)wparam; (void)lparam;
     return 0;
+#endif
+}
+
+pe32_u32 pe32_wnd_send(pe32_u32 hwnd, pe32_u32 msg, pe32_u32 wparam,
+                       pe32_u32 lparam)
+{
+    struct wnd *w = lookup(hwnd);
+    return w ? call_proc(w->proc, hwnd, msg, wparam, lparam) : 0;
+}
+
+/* The sim records the hover cursor and the flight window's WM_SETCURSOR
+ * handler (0x420120) is what calls SetCursor. Windows sends that message
+ * on mouse input; a presented frame sends it again so the hit test from
+ * this frame is applied without waiting for another move. nHitTest is
+ * HTCLIENT. The sim object lives at 0x45d558; the handler dereferences it. */
+void pe32_wnd_refresh_cursor(void)
+{
+#if defined(__i386__)
+    struct wnd *w;
+    if (!game_window) {
+        return;
+    }
+    w = lookup(game_window);
+    if (!w || !w->proc || !*(pe32_u32 *)0x45d558) {
+        return;
+    }
+    pe32_wnd_send(game_window, 0x20, game_window, 0x2000001u);
 #endif
 }
 

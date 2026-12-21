@@ -18,6 +18,12 @@ void pe32_wnd_set_idle(pe32_wnd_idle_fn idle);
 /* Queue a message from the host (e.g. SDL input), 0 on overflow. */
 int pe32_wnd_post(pe32_u32 hwnd, pe32_u32 msg, pe32_u32 wparam,
                   pe32_u32 lparam);
+/* Call the window procedure directly. WM_SETCURSOR is sent, not posted. */
+pe32_u32 pe32_wnd_send(pe32_u32 hwnd, pe32_u32 msg, pe32_u32 wparam,
+                       pe32_u32 lparam);
+/* Flight window: apply the cursor the sim stored. No-op until that window
+ * and its sim object exist. */
+void pe32_wnd_refresh_cursor(void);
 
 /* Window that should receive keyboard/mouse input (focus, else active), 0 if
  * none exists yet. */
