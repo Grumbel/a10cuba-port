@@ -135,9 +135,13 @@ The [scene viewer](../README.md#view-a-mission-scene) expands every path
 below `--group NAME`. A shared leaf has one mesh and one GPU buffer per
 database, with a separate transform for each instance. The viewer composes
 placements in floating point and uses a fixed sun direction for the group.
-It skips waypoint scripts beginning with a zero-argument `V<number>` and
-leaves without drawable geometry. Select a leaf directly to inspect it
-independently. `--lod N` requests a fixed level for each leaf. If that
+It skips waypoint scripts beginning with a zero-argument `V<number>` or
+`v<number>` and leaves without drawable geometry. It also omits a pair of
+horizontal quads repeated along the campaign runway. The script on
+`rtarg1u` declares a detectable class 9 target with zero hits and debris
+`rdam1u`. The adjacent `rundam1uo2` has 50 hits and kills that target.
+The viewer interprets these scripts on single flat quads as damage
+triggers. Select either leaf directly to inspect its geometry. `--lod N` requests a fixed level for each leaf. If that
 level is absent the group uses its first readable level.
 
 Without terrain the selected group is the origin. With `--terrain FILE.db`

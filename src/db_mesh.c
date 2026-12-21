@@ -926,31 +926,60 @@ void scene_free(Scene *scene)
     memset(scene, 0, sizeof *scene);
 }
 
-/* Waypoint outlines have a script starting with V<number>. Filling them
-   would turn a flight path into a solid polygon across the landscape. */
-static bool waypoint(const DbFile *db, uint32_t leaf)
+/* Token words pack the symbol offset below the argument count. */
+static const char *token_name(const DbFile *db, const unsigned char *word, int nargs)
 {
-    if (!ru16(db->data + leaf + 6) || !in_range(db->size, leaf, 0x24)) {
+    unsigned sid = ru16(word);
+    unsigned size = ru16(db->data + 8);
+    if (ru16(word + 2) != nargs || sid >= size) {
+        return "";
+    }
+    const char *name = (const char *)db->data + ru32(db->data + 10) + sid;
+    return memchr(name, 0, size - sid) ? name : "";
+}
+
+/* Static groups omit route outlines and runway damage triggers. Keep
+   these visible in the leaf browser for inspection. */
+static bool scene_marker(const DbFile *db, uint32_t leaf, uint32_t lod)
+{
+    int count = ru16(db->data + leaf + 6);
+    if (!count || !in_range(db->size, leaf, 0x24)) {
         return false;
     }
     uint32_t script = ru32(db->data + leaf + 0x20);
     if (!script || !in_range(db->size, script, 4)) {
         return false;
     }
-    uint32_t sid = ru32(db->data + script); /* A label takes no arguments. */
-    unsigned size = ru16(db->data + 8);
-    if (size < 3 || sid > size - 3) {
+    const unsigned char *s = db->data + script;
+    const char *first = token_name(db, s, 0);
+    if (*first == 'V' || *first == 'v') {
+        size_t digits = strspn(first + 1, "0123456789");
+        if (digits && !first[1 + digits]) {
+            return true;
+        }
+    }
+
+    /* The target and its hit box are single horizontal quads. Match
+       their scripts narrowly so normal destructible models survive. */
+    LodHdr hdr;
+    if (read_lod(db, lod, &hdr) != 0 || hdr.faces != 1 || hdr.count != 4 ||
+        (ru16(db->data + hdr.fptr) & 0x60u)) {
         return false;
     }
-    const unsigned char *symbols = db->data + ru32(db->data + 10);
-    if (symbols[sid] != 'V') {
-        return false;
+    const unsigned char *v = db->data + hdr.vptr;
+    for (int i = 1; i < 4; ++i) {
+        if (ri16(v + i * 6 + 2) != ri16(v + 2)) {
+            return false;
+        }
     }
-    unsigned end = sid + 1;
-    while (end < size && symbols[end] >= '0' && symbols[end] <= '9') {
-        ++end;
-    }
-    return end > sid + 1 && end < size && !symbols[end];
+    return (count == 5 && in_range(db->size, script, 28) &&
+            !strcmp(first, "detectable") && !strcmp(token_name(db, s + 4, 1), "class") &&
+            ru32(s + 8) == 9 && !strcmp(token_name(db, s + 12, 1), "hits") &&
+            ru32(s + 16) == 0 && !strcmp(token_name(db, s + 20, 0), "debris") &&
+            *token_name(db, s + 24, 0)) ||
+           (count == 3 && in_range(db->size, script, 16) &&
+            !strcmp(token_name(db, s, 1), "hits") && ru32(s + 4) == 50 &&
+            !strcmp(token_name(db, s + 8, 0), "kill") && *token_name(db, s + 12, 0));
 }
 
 typedef struct {
@@ -977,13 +1006,13 @@ static int add_instance(Builder *b, uint32_t off, Placement transform)
     int *slot = &b->slots[index];
     if (*slot == -1) {
         *slot = -2; /* Cache non-drawable leaves too. */
-        if (waypoint(db, off)) {
-            return 0;
-        }
         const uint32_t *levels = db->meshes[index].lod_off;
         int lod = levels[b->lod] ? b->lod : 0;
         while (!levels[lod]) {
             ++lod; /* record_leaf guarantees at least one level. */
+        }
+        if (scene_marker(db, off, levels[lod])) {
+            return 0;
         }
         int rc = load_mesh(db, index, lod, &scene->meshes[scene->nmeshes], true);
         if (rc < 0) {

@@ -251,6 +251,37 @@ f 1 2 3 4
         if 'root: 1 instance, 1 mesh' not in proc.stdout:
             raise AssertionError(proc.stdout)
         assert_pixel(read_bmp(snapshot), (80, 60), RED, 'route excluded')
+        # Scripted runway hit boxes are visible only in the leaf browser.
+        marker = bytearray(route)
+        names = b'hits\0kill\0detectable\0class\0debris\0'
+        names_at = len(marker) - symoff
+        marker.extend(names)
+        struct.pack_into('<H', marker, 8, len(marker) - symoff)
+
+        def token(name, args=0):
+            return (args << 16) | (names_at + names.index(name))
+
+        lod = struct.unpack_from('<I', marker, leaf + 20)[0]
+        verts = struct.unpack_from('<I', marker, lod + 16)[0]
+        struct.pack_into('<12h', marker, verts, -1, 0, -1, -1, 0, 1,
+                         1, 0, 1, 1, 0, -1)
+        for count, words in [
+            (3, [token(b'hits', 1), 50, token(b'kill'), 5]),
+            (5, [token(b'detectable'), token(b'class', 1), 9,
+                 token(b'hits', 1), 0, token(b'debris'), 5]),
+        ]:
+            struct.pack_into('<H', marker, leaf + 6, count)
+            struct.pack_into('<I', marker, leaf + 32, len(marker))
+            marker.extend(struct.pack('<%dI' % len(words), *words))
+            scene_db.write_bytes(marker)
+            proc = run_viewer([viewer, str(scene_db), '--group', 'root', '--software',
+                               '--size', '160x120', '--snapshot', str(snapshot)])
+            if 'root: 1 instance, 1 mesh' not in proc.stdout:
+                raise AssertionError(proc.stdout)
+            run_viewer([viewer, str(scene_db), 'V1', '--software',
+                        '--size', '160x120', '--snapshot', str(snapshot)])
+            if not count_color(read_bmp(snapshot), (0, 0, 255)):
+                raise AssertionError('missing trigger quad in leaf browser')
         for args in (['--group', 'missing'], ['red', '--group', 'root'],
                      ['--terrain', str(scene_db)]):
             proc = subprocess.run([viewer, str(db_path), '--snapshot', str(snapshot)] + args,
