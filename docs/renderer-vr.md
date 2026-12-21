@@ -134,9 +134,12 @@ changes, from `FUN_1000e110`:
   `0x1003952c`..`0x1003954d`, so the constant is not a patchable immediate.
   The same globals are reloaded in `FUN_10039b90`, which handles the
   secondary views. `FUN_10039880` builds an extra view from a rect argument.
-* The projection is `x' = DAT_100b1908 * x / z; y' = DAT_100b18b0 * y / z`
-  (`FUN_1003e820`). The frustum cull in `FUN_10030f60` and the setup in
-  `FUN_1002fb70` use the same globals.
+* The projection routines divide by `z >> shift`, where `shift` is the
+  short at view +0x44 plus four. For example, `FUN_10044ce0` computes
+  `x' = DAT_100b1908 * x / (z >> shift)` and likewise for y using the
+  negative `DAT_100b18b0`. The near plane is at `1 << shift`. The final
+  clipper `FUN_1003f070` subtracts the left and top of the view rect
+  to give quarter-pixel coordinates relative to the pixmap.
 
 Because the focal length is proportional to the width, the **horizontal FOV is
 the same at every resolution**: tan(hfov/2) = 0.5 / 1.178, which gives about
@@ -326,11 +329,20 @@ static placements.
 * In the i386 runner, `live_view` wraps the call at `0x1004a503` and
   selects the main single-window pixmap. `install_live` verifies every
   relative call before changing the loaded DLL. The files stay untouched.
+* The mono face walkers call the software clipper at `0x10033eeb` and
+  `0x1003502b`. Their special-colour helpers call it at `0x10033a6e`
+  and `0x10034bae`. At these boundaries the i386 hook retains the source
+  face through the call. Its count at +6 and index pointer at +8 select
+  the original camera-space triples. `FUN_10044ce0` and `FUN_10044ee0`
+  write signed shorts at `0x100b1ac0`. `FUN_10045020` writes signed
+  32-bit coordinates at `0x100b8248`. Both paths also write the game's
+  projected pairs at `0x100b49e8`.
 * Calls at `0x1001c7ad`, `0x1001c999` and `0x1003075e` submit clipped
   faces and backgrounds to `FUN_1001c9b0`. After it returns, each
   accepted record has a signed priority at +2 and the mapped colour at
-  +4. The vertex buffer holds signed x,y pairs in quarter pixels, relative
-  to the top left. The two calls at `0x1001ccf0` and `0x1001cdba` submit
+  +4. The runner copies the corresponding camera coordinates while the
+  arrays are current. Faces without a supported source use the final
+  quarter-pixel pairs. The calls at `0x1001ccf0` and `0x1001cdba` submit
   fixed and variable size point squares. The panel mask at `0x1007cf66`
   only participates in software composition.
 * The runner sends the stream with the corresponding DirectDraw picture
@@ -340,22 +352,31 @@ static placements.
   The runner compares the completed spans with the final indexed picture
   to obtain it. Frames without a supported view or exceeding the stream
   capacity use the regular indexed presentation.
-* `gl_flight_present` draws a streamed mesh at the display resolution.
+* `gl_flight_present` triangulates faces in camera space. The vertex
+  shader projects with the full depth, keeping the view's focal lengths
+  and off-centre origin. For example the 640×480 training cockpit has
+  its optical centre at (320,106) and focal length 752 pixels. The
+  shader uses clip coordinates `w = z` and `z_clip = z - 2 * near` so
+  OpenGL clips triangles crossing the near plane and viewport edges.
+  Point squares and other screen-space faces bypass perspective.
+* Camera units vary between models. The fragment shader writes the
+  face priority to the depth buffer independently of perspective.
   `FUN_10051dc0` chooses the highest priority among overlapping faces.
-  Encoding that priority as GL depth preserves the game's ordering even
-  when a later submission belongs behind an earlier one. The framebuffer
+  This preserves the game's ordering even when a later submission
+  belongs behind an earlier one. The framebuffer
   holds palette indices and a coverage flag. A full-screen pass keeps the
   original panel, overlays and uncovered pixels, applies the glass bit
   to the GL image and looks up the current palette. Flight snapshots
   capture the composited window including letterboxing.
-* Projection and clipping still use the game's fixed-point precision.
-  Edge rounding can differ by a pixel. The stream has no camera-space
-  depth for changing the viewpoint or drawing a second eye. Stereo and
-  OpenXR continue to use their existing paths.
+* The game still culls geometry and rejects faces before capture. The
+  stream only covers the current view and can differ from the original
+  along edges because of projection and rasterization precision. Stereo
+  and OpenXR continue to use their existing paths.
 
-CTest's `flight-gl` feeds the host synthetic overlapping faces and masks.
+CTest's `flight-gl` checks perspective, near clipping, mixed screen and
+camera priorities, and overlay masks using synthetic frames.
 With local game files, `python3 -m unittest discover -s tests -v` also
-checks a live mission at a resolution larger than the cockpit art.
+checks the camera stream and a live mission above the cockpit art resolution.
 
 ## Side-by-side prototype
 

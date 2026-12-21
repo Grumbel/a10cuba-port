@@ -23,18 +23,32 @@ def send_frames():
                        (3, (255, 0, 0)), (131, (255, 255, 0))]:
         palette[4 * index:4 * index + 3] = bytes(rgb)
     pixels = bytes([1]) * width * height
-    stream = bytearray()
+    # Principal point (160,120), focal length 160 pixels, near plane z=16.
+    stream = bytearray(struct.pack('<hhhhI', -640, -480, 40, -40, 16))
 
     def face(priority, colour, *points):
         stream.extend(struct.pack('<BBH', len(points), colour, priority))
         for x, y in points:
             stream.extend(struct.pack('<hh', x, y))
 
+    def camera(priority, colour, *points):
+        stream.extend(struct.pack('<IBBh', 0, len(points), colour, priority))
+        for point in points:
+            stream.extend(struct.pack('<iii', *point))
+
     # Red L in front of a green rectangle submitted later. Coordinates
     # are in quarter pixels. A half-pixel edge tests output resolution.
     face(12000, 3, (80, 80), (960, 80), (960, 320), (400, 320),
          (400, 640), (80, 640))
+    # Left edge behind the near plane. The clipped edge projects to
+    # x=130. A screen-space approximation would reach x=40.
+    camera(6, 3, (-6, -2, 8), (0, -2, 24), (0, -6, 24), (-6, -6, 8))
+    # A distant sloping face spans x=220..300. Its right edge is twice
+    # as far away, so the projected height halves from 80 to 40.
+    camera(7, 3, (60000, 40000, 160000), (280000, 40000, 320000),
+           (280000, -40000, 320000), (60000, -40000, 160000))
     face(5, 2, (0, 0), (1120, 0), (1120, 960), (0, 960))
+    camera(-1, 1, (-16, 12, 16), (16, 12, 16), (16, -12, 16), (-16, -12, 16))
     mask = bytearray(width * height)
     for y in range(height):
         for x, layer in [(40, 1), (80, 2), (120, 3)]:
@@ -42,7 +56,7 @@ def send_frames():
 
     with os.fdopen(fd, 'wb') as pipe:
         # Startup uses a normal indexed frame and SDL's own context.
-        for tag in (0xa10f0001, 0xa10f0004):
+        for tag in (0xa10f0001, 0xa10f0005):
             pipe.write(struct.pack('<III', tag, width, height))
             pipe.write(palette)
             pipe.write(pixels)
@@ -92,6 +106,11 @@ def check(host):
     pixel(600, 60, blue)  # uncovered
     pixel(478, 60, red)
     pixel(479, 60, green)
+    pixel(230, 300, green)  # clipped away
+    pixel(270, 300, red)  # survives near clipping and wins over the screen layer
+    pixel(450, 180, red)
+    pixel(540, 180, green)  # foreshortening
+    pixel(580, 240, red)
     return 0
 
 
@@ -101,11 +120,61 @@ RUNNER = Path(os.environ.get("A10_PE32_RUNNER", ROOT / "build/a10-pe32-native"))
 HOST = ROOT / "build/a10-sdl-host"
 
 
+@unittest.skipUnless(RUNNER.is_file() and shutil.which("qemu-i386")
+                     and (GAME / "A10Cuba.exe").is_file() and (GAME / "A10Sim.dll").is_file(),
+                     "requires i386 runner, qemu-i386 and game files")
 class FlightTests(unittest.TestCase):
 
-    @unittest.skipUnless(HOST.is_file() and RUNNER.is_file() and shutil.which("qemu-i386")
-                         and (GAME / "A10Cuba.exe").is_file() and (GAME / "A10Sim.dll").is_file(),
-                         "requires host, i386 runner, qemu-i386 and game files")
+    def test_camera_stream(self):
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, 'rb') as frames, os.fdopen(write_fd, 'wb') as output:
+            with subprocess.Popen(
+                    ["qemu-i386", RUNNER, GAME / "A10Cuba.exe", GAME / "A10Sim.dll",
+                     "--run-entry", "--auto-accept", "--mission", "1", "--screen", "640x480",
+                     "--opengl", "--frame-fd", str(write_fd)], pass_fds=(write_fd,),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as game:
+                output.close()
+                try:
+                    for _ in range(32):
+                        tag, w, h = struct.unpack('<III', frames.read(12))
+                        if tag == 0xa10f0003:  # cursor
+                            if w == 2:
+                                rows, _, _ = struct.unpack('<III', frames.read(12))
+                                frames.read(h * rows * 4)
+                            continue
+                        self.assertIn(tag, (0xa10f0001, 0xa10f0005))
+                        frames.read(1024 + w * h)
+                        if tag == 0xa10f0005:
+                            words, _ = struct.unpack('<II', frames.read(8))
+                            stream = frames.read(4 * words)
+                            break
+                    else:
+                        self.fail("no OpenGL flight frame")
+                finally:
+                    game.terminate()
+
+        # Off-centre cockpit projection, before the game rounds depth.
+        self.assertEqual(struct.unpack_from('<hhhhI', stream), (-1280, -424, 188, -188, 16))
+        offset = 12
+        depths = []
+        while offset < len(stream):
+            camera = stream[offset] == 0
+            if camera:
+                offset += 4
+            count = stream[offset]
+            self.assertTrue(3 <= count <= 150)
+            offset += 4
+            if camera:
+                for _ in range(count):
+                    depths.append(struct.unpack_from('<iii', stream, offset)[2])
+                    offset += 12
+            else:
+                offset += 4 * count
+        self.assertEqual(offset, len(stream))
+        self.assertLess(min(depths), 0)  # includes vertices behind the eye
+        self.assertGreater(max(depths), 65535)  # distant terrain needs wide coordinates
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_live_cockpit(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cockpit.bmp"

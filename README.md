@@ -170,10 +170,12 @@ nix run .#a10cuba -- --opengl --mission 1 --screen 1920x1080
 ```
 
 Press **3** for chase view and **1** to return to the cockpit. OpenGL 3.3
-draws the live scenery and aircraft at the window's pixel resolution.
-The game still projects and clips polygons, chooses colours and draws
-the instruments and HUD at the cockpit tier. Its software renderer also
-runs to identify those overlays. See the [rendering notes](docs/renderer-vr.md#desktop-opengl-flight).
+projects and clips the live scenery and aircraft at the window's pixel
+resolution, using the camera coordinates before the game rounds depth.
+The simulation still selects visible faces, colours and drawing order.
+Its software renderer runs alongside OpenGL to supply the instruments,
+HUD and overlay masks at the cockpit tier. See the
+[rendering notes](docs/renderer-vr.md#desktop-opengl-flight).
 
 This experiment supports a single desktop view. Omit `--opengl` for the
 original software renderer, side-by-side stereo or VR.

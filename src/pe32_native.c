@@ -1345,14 +1345,44 @@ static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
     stereo.draw(view, 0, camera);
 }
 
-/* Capture the primary view at the last polygon boundary, after clipping
- * and palette allocation. The original routines must still build their
- * edge lists for visibility bookkeeping and cockpit composition. */
+/* Keep the model face through the software clipper. Only accept it once
+ * the span builder has assigned a palette index and layer priority. */
 static struct {
     u8 *image, *target;
+    const u8 *face;
+    int wide_coords;
     u32 count, words[LIVE_WORDS];
     int overflow;
 } live;
+
+static u32 live_header(const u8 *record, u16 count)
+{
+    return ((u32)read16(record + 2) << 16) | ((u32)record[4] << 8) | count;
+}
+
+static int live_camera_polygon(const u8 *record)
+{
+    /* Both camera arrays share the projected pairs at 0xb49e8. The
+     * next global at 0xb78c8 bounds the usable range of indices. */
+    const u32 capacity = (0xb78c8 - 0xb49e8) / 8;
+    const u8 *indices = (const u8 *)read32(live.face + 8);
+    u16 count = read16(live.face + 6);
+    if (!indices || count < 3 || count > LIVE_CORNERS ||
+        2u + 3u * count > LIVE_WORDS - live.count) return 0;
+
+    u32 *out = live.words + live.count;
+    *out++ = 0;
+    *out++ = live_header(record, count);
+    for (u32 i = 0; i < count; ++i) {
+        u16 index = read16(indices + i * 2);
+        if (index >= capacity) return 0;
+        const u8 *v = live.image + (live.wide_coords ? 0xb8248 + 12 * index : 0xb1ac0 + 6 * index);
+        for (u32 j = 0; j < 3; ++j)
+            *out++ = live.wide_coords ? read32(v + 4 * j) : (u32)(short)read16(v + 2 * j);
+    }
+    live.count += 2 + 3 * count;
+    return 1;
+}
 
 static void live_polygon(const u8 *record, u16 count, const short *xy)
 {
@@ -1361,20 +1391,51 @@ static void live_polygon(const u8 *record, u16 count, const short *xy)
         live.overflow = 1;
         return;
     }
-    live.words[live.count++] = ((u32)read16(record + 2) << 16) |
-                               ((u32)record[4] << 8) | count;
+    live.words[live.count++] = live_header(record, count);
     copy_bytes((u8 *)(live.words + live.count), (const u8 *)xy, count * 4u);
     live.count += count;
 }
 
 typedef u8 *(__attribute__((fastcall)) *sim_polygon)(u8 *, u32, u8 *, u32, u32,
                                                     const short *);
+enum {
+    MODEL16 = 0x33eeb, MODEL32 = 0x3502b,
+    SPECIAL16 = 0x33a6e, SPECIAL32 = 0x34bae
+};
+
+/* Pass the caller's stack in the spare fastcall register, preserving
+ * the pixmap in ECX and all four arguments for the original clipper. */
+static void __attribute__((naked)) live_model(void)
+{
+    __asm__ volatile("movl %esp, %edx\n\t"
+                     "jmp live_clip");
+}
+
+static u8 *__attribute__((used, fastcall))
+live_clip(u8 *p, const u8 *stack, u8 *record, u32 colour, u32 count, const short *xy)
+{
+    sim_polygon clip = (sim_polygon)(live.image + 0x1c6d0);
+    u32 site = read32(stack) - (u32)live.image - 5;
+    /* The return address and four arguments occupy 0x14 bytes. Before
+     * the pushes the mono walkers keep their face at esp+0x1c, their
+     * special-colour helpers at esp+0x14. */
+    int special = site == SPECIAL16 || site == SPECIAL32;
+    live.face = (const u8 *)read32(stack + 0x14 + (special ? 0x14 : 0x1c));
+    live.wide_coords = site == MODEL32 || site == SPECIAL32;
+    u8 *result = clip(p, 0, record, colour, count, xy);
+    live.face = 0;
+    return result;
+}
+
 static u8 *__attribute__((fastcall))
 live_face(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy)
 {
     sim_polygon draw = (sim_polygon)(live.image + 0x1c9b0);
     u8 *result = draw(p, unused, record, colour, count, xy);
-    if (result && p == live.target) live_polygon(record, (u16)count, xy);
+    if (result && p == live.target && !live.overflow) {
+        if (!live.face || !live_camera_polygon(record))
+            live_polygon(record, (u16)count, xy);
+    }
     return result;
 }
 
@@ -1415,9 +1476,16 @@ static void __attribute__((fastcall)) live_view(u8 *view, u32 unused, u8 *camera
     u8 *registry = (u8 *)read32(live.image + 0xb1a4c);
     u8 *p = (u8 *)read32(view + 0x18);
     if (p && registry && p == (u8 *)read32(registry)) {
-        live.count = 0;
+        /* Match the primary view setup in FUN_10039b90. The game
+         * divides by z >> shift, with near distance 1 << shift. */
+        live.count = LIVE_PROJECTION;
+        live.words[0] = read16(view + 8) | ((u32)read16(view + 6) << 16);
+        live.words[1] = (u16)((short)read16(view + 0x3c) >> 2) |
+                        ((u32)((short)read16(view + 0x3e) >> 2) << 16);
+        live.words[2] = 1u << ((read16(view + 0x44) + 4) & 31);
         live.overflow = 0;
-        live.target = read16(view + 0x178) == 1 && read32(p + 8) ? p : 0;
+        live.target = read16(view + 0x178) == 1 && read32(p + 8) &&
+                      live.words[2] <= 32767 ? p : 0;
     }
     ((sim_draw_view)(live.image + 0x39b90))(view, unused, camera);
 }
@@ -1429,6 +1497,10 @@ static int install_live(struct pe32_module *dll)
      * Verify every call before changing the loaded image. */
     static const struct { u32 site, original, hook; } calls[] = {
         {0x4a503, 0x39b90, (u32)live_view},
+        {MODEL16, 0x1c6d0, (u32)live_model},
+        {MODEL32, 0x1c6d0, (u32)live_model},
+        {SPECIAL16, 0x1c6d0, (u32)live_model},
+        {SPECIAL32, 0x1c6d0, (u32)live_model},
         {0x1c7ad, 0x1c9b0, (u32)live_face},
         {0x1c999, 0x1c9b0, (u32)live_face},
         {0x3075e, 0x1c9b0, (u32)live_face},
@@ -1754,7 +1826,7 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     }
     if (vr_desktop) vr_finish(palette);
     static u8 mask[A10_SCREEN_MAX_WIDTH * 870];
-    if (live.target && live.count && !live.overflow &&
+    if (live.target && live.count > LIVE_PROJECTION && !live.overflow &&
         frame->width == read16(live.target + 0xc) &&
         frame->height >= read16(live.target + 0xe) &&
         frame->width <= A10_SCREEN_MAX_WIDTH && frame->height <= 870) {

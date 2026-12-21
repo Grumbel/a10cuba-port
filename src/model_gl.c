@@ -284,8 +284,8 @@ struct GlView {
     SDL_Window *window;
     SDL_GLContext ctx;
     bool owns_window;
-    unsigned flight_prog, flight_tex[3];
-    int u_tint;
+    unsigned flight_prog, scene_prog, flight_tex[3];
+    int u_tint, u_origin, u_focal, u_scale;
     GlMesh stream;
     Mesh frame;
     int vcap, tcap;
@@ -967,6 +967,7 @@ void gl_view_destroy(GlView *view)
         }
     }
     free_meshes(view);
+    if (view->scene_prog) view->gl.DeleteProgram(view->scene_prog);
     if (view->flight_prog) view->gl.DeleteProgram(view->flight_prog);
     if (view->flight_tex[0]) view->gl.DeleteTextures(3, view->flight_tex);
     if (view->stream.vbo) view->gl.DeleteBuffers(1, &view->stream.vbo);
@@ -1183,6 +1184,37 @@ int gl_view_present(GlView *view, const char *status, const char *help)
     return gl_ok(view, "present");
 }
 
+/* The flight mesh uses the three colour channels for palette index,
+ * span priority and a flag selecting camera-space vertices. Use the
+ * actual camera depth for perspective and near clipping. The original
+ * painter's layers determine visibility, including coplanar decals. */
+static const char *SCENE_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 a_pos;\n"
+    "layout(location=2) in vec3 a_face;\n"
+    "uniform vec3 origin, focal, scale;\n"
+    "flat out vec2 face;\n"
+    "void main() {\n"
+    "  vec2 xy = a_pos.xy;\n"
+    "  float w = 1.0, z = 0.0;\n"
+    "  if (a_face.z > 0.5) {\n"
+    "    w = a_pos.z;\n"
+    "    z = w - 2.0 * focal.z;\n"
+    "    xy = xy * focal.xy + origin.xy * w;\n"
+    "  }\n"
+    "  gl_Position = vec4(xy * scale.xy + vec2(-w, w), z, w);\n"
+    "  face = a_face.xy;\n"
+    "}\n";
+
+static const char *SCENE_FS =
+    "#version 330 core\n"
+    "flat in vec2 face;\n"
+    "out vec4 frag_color;\n"
+    "void main() {\n"
+    "  frag_color = vec4(face.x, 1.0, 0.0, 1.0);\n"
+    "  gl_FragDepth = face.y;\n"
+    "}\n";
+
 /* The mesh pass stores the index in R and coverage in G. Apply the
  * glass bit to the newly rasterized index before looking up the colour.
  * Preserve the indexed frame wherever the sim painted 2D artwork. */
@@ -1214,10 +1246,14 @@ GlView *gl_flight_open(SDL_Window *window)
     if (!ctx) return NULL;
     GlView *v = finish_view(window, ctx, 0, false);
     if (!v) return NULL;
-    if (link_program(v, TEX_VS_GL, FLIGHT_FS, attrib, 2, &v->flight_prog) != 0) {
+    if (link_program(v, SCENE_VS, SCENE_FS, NULL, 0, &v->scene_prog) != 0 ||
+        link_program(v, TEX_VS_GL, FLIGHT_FS, attrib, 2, &v->flight_prog) != 0) {
         fail_view(v);
         return NULL;
     }
+    v->u_origin = uniform_of(v, v->scene_prog, "origin");
+    v->u_focal = uniform_of(v, v->scene_prog, "focal");
+    v->u_scale = uniform_of(v, v->scene_prog, "scale");
     v->gl.UseProgram(v->flight_prog);
     for (int i = 0; i < 4; ++i)
         v->gl.Uniform1i(uniform_of(v, v->flight_prog, samplers[i]), i);
@@ -1234,21 +1270,34 @@ static int flight_mesh(GlView *v, const uint32_t *words, unsigned count)
 {
     Mesh *mesh = &v->frame;
     mesh->nverts = mesh->ntris = 0;
-    for (unsigned i = 0; i < count;) {
-        uint32_t header = words[i++];
+    if (count <= LIVE_PROJECTION || !words[2] || words[2] > 32767) {
+        SDL_SetError("bad live projection");
+        return -1;
+    }
+    for (unsigned i = LIVE_PROJECTION; i < count;) {
+        bool camera = words[i] == 0;
+        if (camera) ++i;
+        uint32_t header = i < count ? words[i++] : 0;
         unsigned n = header & 255;
-        if (n < 3 || n > LIVE_CORNERS || n > count - i) {
+        if (n < 3 || n > LIVE_CORNERS || n * (camera ? 3 : 1) > count - i) {
             SDL_SetError("bad live polygon size");
             return -1;
         }
-        /* The span resolver chooses the greatest signed priority.
-           It can revisit earlier layers, including inside one mesh. */
-        float z = -(float)(int16_t)(header >> 16) / 32768.0f;
-        Rgb index = {((header >> 8) & 255) / 255.0f, 1, 0};
+        /* The span resolver chooses the greatest signed priority. */
+        float depth = (32767 - (int16_t)(header >> 16)) / 65535.0f;
+        Rgb index = {((header >> 8) & 255) / 255.0f, depth, camera};
         Vec3 corners[LIVE_CORNERS];
         for (unsigned k = 0; k < n; ++k) {
-            uint32_t point = words[i++];
-            corners[k] = (Vec3){(int16_t)point * 0.25f, (int16_t)(point >> 16) * 0.25f, z};
+            if (camera) {
+                corners[k] = (Vec3){(int32_t)words[i], (int32_t)words[i + 1],
+                                    (int32_t)words[i + 2]};
+                i += 3;
+            } else {
+                /* Match the span filler's floor-x, ceil-y sampling. */
+                uint32_t point = words[i++];
+                corners[k] = (Vec3){(int16_t)point * 0.25f - 0.5f,
+                                    (int16_t)(point >> 16) * 0.25f + 0.5f, 0};
+            }
         }
         if (mesh_append_face(mesh, &v->vcap, &v->tcap, corners, (int)n, index) != 0) {
             SDL_SetError("could not triangulate flight scene");
@@ -1287,16 +1336,13 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     v->gl.Enable(GL_DEPTH_TEST);
     v->gl.ClearColor(0, 0, 0, 1);
     v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    v->gl.UseProgram(v->mesh_prog);
-    /* The span filler rounds x down and y up. Move its sample
-       locations onto GL pixel centres at the original resolution. */
-    const float mvp[16] = {
-        2.0f / width, 0, 0, 0,
-        0, -2.0f / height, 0, 0,
-        0, 0, 1, 0,
-        -1 - 1.0f / width, 1 - 1.0f / height, 0, 1
-    };
-    v->gl.UniformMatrix4fv(v->u_mvp, 1, 0, mvp);
+    v->gl.UseProgram(v->scene_prog);
+    float near_z = (float)words[2];
+    v->gl.Uniform3f(v->u_origin, -(int16_t)words[0] * 0.25f - 0.5f,
+                   -(int16_t)(words[0] >> 16) * 0.25f + 0.5f, 0);
+    v->gl.Uniform3f(v->u_focal, (int16_t)words[1] * near_z * 0.25f,
+                   (int16_t)(words[1] >> 16) * near_z * 0.25f, near_z);
+    v->gl.Uniform3f(v->u_scale, 2.0f / width, -2.0f / height, 0);
     bind_mesh_attribs(v, v->stream.vbo);
     v->gl.DrawArrays(GL_TRIANGLES, 0, v->stream.triangle_verts);
 
