@@ -64,7 +64,8 @@ Observed tokens (name, args): `pilot` / `chit` (AI brain: `pilot chit a10 a10`
 `detector`, `radar`, `side(n)`, `token` + `tok1|tok2` + target model name,
 `path <leaf>`, `skipTo(wp)` (start at waypoint), `vel0/vel/turnRate(n)`,
 `vrandom(n)`, `time(h, m, s)` / `wait(h, m, s)`, `takeOff`, `targets(n)`,
-`yaw(min,max)`, `spin(n)`, `directional/nondirectional(...)`, `class(n)`,
+`yaw(min,max)`, `spin(n)`, `directional/nondirectional(...)`, `class(n)`, `armour(hp, type)`,
+`debris` plus a prototype name, `blowUp`, `articulate`,
 turret/weapon parameters (`rounds`, `burst`, `muzzleVel`, `rate`, `cool`).
 **Loadout:** `Weapon(station, count)` (e.g. `AGM65B[3,3]` station 3 ×3;
 single-arg form `Mk83[4]` = station 4, count 1; `AIM9L[11,2]`) — same
@@ -79,8 +80,10 @@ Every type-2 leaf can carry up to three levels of detail. The pointers at
 first. A zero pointer means that level is absent. `+0x0c` on the leaf matches
 the far distance of the coarsest level present (the loader clamps it to
 `0x7ffffff`). `+0x20` is a token stream in the same grammar as a property
-block: model leaves store hardpoints (`sta(x, y, z)`), `class` and `gun`;
-path leaves store the waypoint script. The stream ends at the next structure.
+block. Model leaves store hardpoints, armour and the damage prototype
+there; path leaves store the waypoint script. The stream has no stored
+length. `a10db.path_script` stops at the next file structure. On the
+A-10 that structure is LOD 2, which is filed before LOD 0.
 
 Extractor: `nix run .#a10mesh` (`tools/a10mesh.py`). It writes Wavefront
 OBJ/MTL in file position units. `nix run .#a10-model-viewer` draws an OBJ
@@ -141,7 +144,115 @@ the six shipped databases has in-range indices (67,451 faces checked).
 mapped file. Each face is copied to a 20-byte record: flags, a back-face
 link initialised to `0x7fff` (or `0xffff` when bits `0x68` are clear), the
 colour, the index count, the index pointer, the two BSP children, the chain
-link, and the class (the low byte of the last disk field).
+link, and the class (the low byte of the last disk field). The high nibble
+of that class marks a control surface or a light; see below.
+
+## A-10 parts: damage, control surfaces, landing gear (verified)
+
+Mission instances point at `Ga10g1 → a10`, the intact airframe. The moving
+parts and the damaged airframes live once, under the `ORDNANCE` prototype
+group, and the A-10 flight object (`FUN_10057df0`) attaches them by name.
+`FUN_1001ec30` concatenates the model name with a suffix and looks the
+symbol up, so the DLL stores `lw~`, `rw~`, `lr~` and `rr~` rather than the
+full leaf names.
+
+| Leaf | Class token | Role |
+|---|---|---|
+| `a10` | `A10` | Intact airframe. `armour(60, 2)`, `gun(10)`, eleven `sta` hardpoints, `debris` / `a10X` |
+| `a10lw~`, `a10rw~` | `A10` | Whole airframe with the left or right wing torn down. Same hardpoints |
+| `a10lr~`, `a10rr~` | `A10` | Whole airframe with the left or right rudder torn down |
+| `a10lwDe`, `a10rwDe`, `a10lrDe`, `a10rrDe` | `CDebris` | The piece that falls off: `inertia(500, 8, 8, 2)`, `spin(7)`, `drag(10)` |
+| `a10SH`, `a10SHlw`, `a10SHrw`, `a10SHlr`, `a10SHrr` | `CShadow` | One flat polygon at `y = -21`, the planform of that damage state |
+| `a10ng`, `a10lg`, `a10rg` | `CMovingObject` | Nose, left and right gear. `alwaysActive` |
+| `a10X` | group | Seven breakup meshes spawned for the destroyed aircraft |
+| `a10cpito4`, `a10cpito14` | — | Cockpit shell and a one-triangle marker, parented by `a10cpitg2` |
+
+The gear group `Ga10g10` also holds the shadow group and the damage group.
+Its child offsets, composed with the prototype placement of `a10` at
+`(0, 80, 0)`, put the nose gear near `(15, -40, 170)` and the main gear
+near `(±82, -40, -20)` in airframe units. Each gear mesh is about 18 wide
+and hangs to `y = -40` in its own frame (exponent 6). LOD switches are at
+2000 and 10000; the far LOD is a single point. The same `ng` / `lg` / `rg`
+children exist for `an124`, `B52`, `b727`, `c5b`, `f15`, `f16`, `mig29` and
+`su25`. On the MiG-29 the child named `lg` is placed on the positive X
+side.
+
+No other aircraft in `CubaModels.db` has a `~` mesh. Destruction of those
+types is the shared `armour` / `blowUp` / `debris` path.
+
+### What the flight object does with them
+
+`class(n)` is stored in bits 11..15 of the word at object `+0x88`.
+`armour(hp, type)` stores `hp` at `+0x8a` and, when `type < 128`, `type` in
+the low 7 bits of that same word (`FUN_10020460`). The A-10 is
+class 1 with 60 hit points and armour type 2. `FUN_10060890` subtracts a hit
+from `hp + type`. A hit that drives that sum through zero, but not past
+-199, sets the hit points to 1 and calls the critical-damage method. One
+branch of that roll sets bit 0 on one of the three gear records.
+
+Those records are 70 bytes each (`0x46`), three of them, allocated by
+`FUN_10060cb0(3)` and kept at object `+0x2bc`. Bit 0 of the first byte is
+the failure flag. The caution display at `FUN_10066ec0` prints `Gear MALF`
+when any of the three bytes at `+0`, `+0x46` and `+0x8c` has that bit, and
+`Gear Okay` otherwise.
+
+`FUN_10056a60` runs the gear. The extension byte at object `+0x2b6` selects
+the pose. Zero despawns the gear mesh (`FUN_10061130`). Any other value
+spawns the `CMovingObject` (`FUN_100610a0`) and writes a strut angle at
+record `+6`: the nose is biased by `-0xa0`, the mains by `-0x50`, on top of
+the fraction of travel still remaining. Retracted gear is absent. There is
+no second, retracted mesh.
+
+Wing loss is `FUN_10059080`. Each wing has a channel in the articulate
+block at object `+0xee`. When that channel is marked and the sum of its
+three deflection samples is below `-0x9f`, the matching swap runs:
+
+- Left wing (`FUN_100591a0`): drawable becomes `a10lw~`, shadow becomes
+  `a10SHlw`, `a10lwDe` is spawned, and bit `0x40001` is set at object
+  `+0x180`.
+- Right wing (`FUN_10059250`): `a10rw~`, `a10SHrw`, `a10rwDe`, bit `0x80002`.
+
+Rudder loss shares one bit, so only one rudder mesh is installed.
+`FUN_10059300` selects `a10lr~` / `a10SHlr` / `a10lrDe` and
+`FUN_100593d0` selects `a10rr~` / `a10SHrr` / `a10rrDe`, each setting bit
+`0x100000` at `+0x180`. `FUN_10059470` is the random structural failure: it
+picks a rudder when bit `0x40000` or `0x80000` is already set, otherwise a
+wing at random. Each swap replaces the whole drawable. The states do not
+stack.
+
+`debris` followed by a prototype name is the breakup. On the intact leaf
+that name is `a10X`. `FUN_10020a20` walks the stream at activation and
+`FUN_10073760` spawns the named group.
+
+### Control surfaces are vertices
+
+The ailerons, elevators, rudders and speed brakes are faces of the
+airframe, tagged by the high nibble of the face class. `FUN_10056070`
+collects the vertices of one nibble and snaps each onto the nearest of 14
+rest positions compiled into `A10Sim.dll` at `0x100a7e70`. Those positions
+are model units; the constructor shifts them by the LOD exponent (5 for
+the A-10) so they match the stored int16 vertices. `FUN_10056240` then
+moves the snapped vertices every tick, and shows one face of a pair while
+hiding the other (flag bit 1) according to the sign of the stick.
+
+| Class nibble | Where the faces sit | Motion |
+|---|---|---|
+| 11 and 13 | Left wing trailing edge, about `x = -175..-274`, `z ≈ -50` | `Y` from the roll channel. Missing on `a10lw~`, and not animated once that mesh is installed |
+| 12 and 14 | Right wing trailing edge, `x ≈ +175..+274` | `Y`, opposite sign. Missing on `a10rw~` |
+| 8 | Both horizontal stabilizers, `y = -9`, `z ≈ -233..-256` | `Y` from the pitch channel |
+| 9 | Both vertical tails, `x = ±95`, `y` up to 68, `z ≈ -240` | `X` from the yaw channels |
+| 10 | Inboard trailing edge, both wings, `x ≈ ±98..±175`, `z ≈ -50` | Four vertices in `Y` from the speed-brake channel |
+| 1 | Two centreline faces, `y` from -31 to 22, `z` from 30 to 59 | Toggled by `FUN_10060760` on a 16-tick blink |
+
+The 14 rest positions, in model units, are the wing trail
+`(±274, -1, -49)`, `(±175, -11, -54)`, `(±97, -19, -59)`, the tailplane
+`(±84, -9, -256)` and `(±10, -9, -256)`, and the vertical tails
+`(±95, 68, -241)` and `(±95, -15, -255)`.
+
+Nibble 7 is a 19-face cluster on the nose (`z ≈ 160`, `y ≈ 35`). The
+generic spawn and weapon paths can hide class `0x70`; the A-10 constructor
+does not. Nibble 5 is a pair of faces at `x ≈ ±49`, `y ≈ 15`, `z = -167`.
+Neither nibble is part of the surface animation above.
 
 ### Footer colours (verified)
 
@@ -185,11 +296,19 @@ vertex list. Altitude comes from `alt(n)` tokens, not from the vertex `y`.
   mapping (`Mission%02d` string 5010, `qs12/qs13`, `net14`..`net17`); which
   terrain DB each mode uses.
 - Property-block length is not stored; the parser infers the end from the
-  next known structure. The loader's real termination rule is unconfirmed.
+  next known structure, for a leaf stream as well as a group. The loader's
+  real termination rule is unconfirmed. Stopping a leaf stream at LOD 0
+  reads into the coarser LODs on the A-10.
 - Node `+8` size/descendant count, and leaf `+0x10` (a bound the loader
   overwrites with `1000000000` for `alwaysActive` leaves).
+- The live aircraft record beyond the fields named above (`+0x88` class and
+  armour, `+0x8a` hit points, `+0x180` damage flags, `+0x2b6` gear
+  extension, `+0x2bc` gear records). Position, velocity and which mesh is
+  current still need a per-frame map.
+- Gear pivot endpoints. The file gives the extended placement; the strut
+  angle is computed, and the retracted mesh is not stored.
 - What footer colour flag bit 0 changes in the palette, beyond being tested
-  at draw time.
+  at draw time. Face class nibbles 5 and 7 are located but not named.
 - Token semantics still unconfirmed in-game: `side`, `targets`, `vrandom`,
   `token`/`tok1`/`tok2`, `discovered`, `skipTo`, `time` vs `wait`.
 - Some depth-3 walks of the `WORLD` children (`qs12`, `qs13`, others) hit

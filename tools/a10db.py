@@ -128,12 +128,23 @@ class Database:
         return self.decode_tokens(node.prop_ptr, end)
 
     def path_script(self, node):
-        """Waypoint script tokens of a leaf (data at node+0x20)."""
+        """Token stream at leaf +0x20.
+
+        Model leaves store hardpoints, armour and the damage prototype
+        here. Path leaves store the waypoint script. The stream has no
+        length of its own; it ends at the next file structure. On the
+        A-10 that structure is LOD 2, which sits before LOD 0.
+        """
         if node.kind != NODE_LEAF:
             return []
         start = self.u32(node.offset + 0x20)
-        end = self.u32(node.offset + 0x14)  # LOD0 follows the script
-        return self.decode_tokens(start, end) if 0 < start < end else []
+        if start <= 0:
+            return []
+        bounds = self._boundaries()
+        index = bisect.bisect_right(bounds, start)
+        if index >= len(bounds):
+            return []
+        return self.decode_tokens(start, bounds[index])
 
 
 class Transform:

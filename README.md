@@ -22,7 +22,7 @@ This project brings A-10 Cuba! to Linux. The game already runs under Wine throug
 - The launcher and surrounding UI are unfinished and have had little testing beyond basic runs.
 - Wine support is x86-64 Linux only and needs a graphical display.
 - Native execution without Wine is not there: most Windows imports are unresolved, so the native loader only inspects the binaries and `--link` is expected to fail. The SDL3 probe is not the game.
-- The mission format is only partly understood (position units and axes, mission-to-`missN` mapping, some tokens; `.dmo`/`.rec` unanalysed). Mesh LOD geometry and footer colours are decoded; see [docs/mission-format.md](docs/mission-format.md).
+- The mission format is only partly understood (position units and axes, mission-to-`missN` mapping, some tokens; `.dmo`/`.rec` unanalysed). Mesh LOD geometry, footer colours, the A-10 damage meshes and the landing gear are decoded; see [docs/mission-format.md](docs/mission-format.md).
 - There is no mission editor and no `.db` writer yet.
 
 ## Reference material

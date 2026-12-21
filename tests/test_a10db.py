@@ -58,5 +58,47 @@ class A10DbTest(unittest.TestCase):
         self.assertEqual(self.db.symbols()[0], 'root')
 
 
+def build_leaf_db():
+    """Leaf whose token stream is followed by a coarser LOD, then LOD 0.
+
+    The LOD header begins with a word that is itself a legal token, so a
+    reader that runs until LOD 0 swallows it.
+    """
+    names = ('root', 'craft', 'sta', 'bogus')
+    syms = b''.join(n.encode() + b'\0' for n in names)
+    off = {}
+    pos = 0
+    for name in names:
+        off[name] = pos
+        pos += len(name) + 1
+    root = 0x14
+    root_arr = root + 0x20
+    leaf = root_arr + 0x24
+    script = leaf + 0x24
+    words = [off['craft'], off['sta'] | 3 << 16, 1, 2, 3]
+    lod2 = script + 4 * len(words)
+    lod0 = lod2 + 4
+    symoff = lod0 + 4
+    buf = bytearray(symoff + len(syms))
+    struct.pack_into('<IIHIHI', buf, 0, a10db.MAGIC, root, len(syms), symoff, 0, 0)
+    struct.pack_into('<BBHHHII', buf, root, 1, 0, off['root'], 1, 0, 1, root_arr)
+    struct.pack_into('<9i', buf, root_arr, ONE, 0, ONE, 0, ONE, 0, 0, 0, leaf)
+    struct.pack_into('<BBHHH', buf, leaf, 2, 0, off['craft'], 0, 0)
+    struct.pack_into('<IIII', buf, leaf + 0x14, lod0, 0, lod2, script)
+    struct.pack_into('<%dI' % len(words), buf, script, *words)
+    struct.pack_into('<I', buf, lod2, off['bogus'])
+    buf[symoff:] = syms
+    return bytes(buf)
+
+
+class A10LeafScriptTest(unittest.TestCase):
+    def test_script_stops_before_the_coarser_lod(self):
+        db = a10db.Database(build_leaf_db())
+        _, leaf = db.root.children[0]
+        self.assertEqual(leaf.kind, a10db.NODE_LEAF)
+        self.assertEqual(db.path_script(leaf),
+                         [('craft', []), ('sta', [1, 2, 3])])
+
+
 if __name__ == '__main__':
     unittest.main()
