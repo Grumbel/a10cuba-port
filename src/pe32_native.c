@@ -1368,14 +1368,37 @@ static void vr_viewport(u8 *view, u8 *pixmap, const struct vr_eye *eye)
     *(short *)(pixmap + 0x50) = eye->width - eye->center_x;
 }
 
+/* Keep the model face through the software clipper. Only accept it once
+ * the span builder has assigned a palette index and layer priority. */
+static struct {
+    u8 *image, *target;
+    const u8 *face;
+    int wide_coords;
+    u32 count, words[LIVE_WORDS];
+    u32 saved, clipped[LIVE_WORDS];
+    u32 width, height;
+} live;
+
+/* Match the primary view setup in FUN_10039b90. The game divides
+ * by z >> shift, with near distance 1 << shift. */
+static void live_begin(u8 *view, u8 *p)
+{
+    live.count = LIVE_PROJECTION;
+    live.words[0] = read16(view + 8) | ((u32)read16(view + 6) << 16);
+    live.words[1] = (u16)((short)read16(view + 0x3c) >> 2) |
+                    ((u32)((short)read16(view + 0x3e) >> 2) << 16);
+    live.words[2] = 1u << ((read16(view + 0x44) + 4) & 31);
+    live.saved = 0;
+    live.target = live.words[2] <= 32767 ? p : 0;
+}
+
+static void __attribute__((fastcall)) live_fill(u8 *p);
+
 static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
 {
     static u8 pixmap[0xb0], surface[VR_MAX_SIZE * VR_MAX_SIZE];
     u8 eye_view[0x188];
-    if (!vr_claim(vr)) {
-        stereo.draw(view, 0, camera);
-        return;
-    }
+    if (!vr_claim(vr)) return;
     if (!vr_valid_eye(&vr->eyes[0]) || !vr_valid_eye(&vr->eyes[1])) {
         print_error("PE32: invalid VR eye dimensions\n");
         exit_process(1);
@@ -1408,10 +1431,20 @@ static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
          * Restore both list pointers after its swap so a viewport reset
          * for the next eye cannot overwrite the first eye's spans. */
         u32 current = read32(pixmap + 0x18), previous = read32(pixmap + 0x1c);
-        write32(pixmap + 0x18, (u32)vr->spans[eye]);
+        write32(pixmap + 0x18, (u32)vr->world[eye].spans);
+        if (live.width) live_begin(eye_view, pixmap);
         stereo.draw(eye_view, 0, camera);
         *(short *)(pixmap + 0xae) = 1;
-        stereo.fill(pixmap);
+        if (live.target) live_fill(pixmap);
+        else stereo.fill(pixmap);
+        /* The resolver recycles the records even for a flat backdrop.
+         * Only replace its spans when capture succeeded for this eye. */
+        vr->live_count[eye] = 0;
+        if (live.target && live.count > LIVE_PROJECTION) {
+            copy_bytes((u8 *)vr->world[eye].words, (u8 *)live.words, live.count * 4);
+            vr->live_count[eye] = live.count;
+        }
+        live.target = 0;
         write32(pixmap + 0x18, current);
         write32(pixmap + 0x1c, previous);
         copy_bytes(stereo.cached_position, stereo.centre, sizeof stereo.centre);
@@ -1423,19 +1456,7 @@ static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
     vr_desktop = desktop;
     vr->panel_top = (short)read16(view + 0x10);
     vr->panel_focal = read32(view + 0x4c) ? read16(view + 0x3c) : 0;
-    stereo.draw(view, 0, camera);
 }
-
-/* Keep the model face through the software clipper. Only accept it once
- * the span builder has assigned a palette index and layer priority. */
-static struct {
-    u8 *image, *target;
-    const u8 *face;
-    int wide_coords;
-    u32 count, words[LIVE_WORDS];
-    u32 saved, clipped[LIVE_WORDS];
-    u32 width, height;
-} live;
 
 static u32 live_header(const u8 *record, u16 count)
 {
@@ -1623,26 +1644,21 @@ live_scaled(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *x
     return live_points(p, record, colour, count, xy, sizes, 1);
 }
 
+static void live_desktop(u8 *view, u8 *p)
+{
+    u32 width = viewport.width ? viewport.width : live.width;
+    live.target = 0;
+    if (live.width && read16(view + 0x178) == 1 && !read32(view + 0x17e) &&
+        read32(p + 8) && read16(p + 0xc) == width && read16(p + 0xe) <= live.height)
+        live_begin(view, p);
+}
+
 static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *camera)
 {
     resize_view(view);
     u8 *registry = (u8 *)read32(live.image + 0xb1a4c);
     u8 *p = (u8 *)read32(view + 0x18);
-    if (live.width && p && registry && p == (u8 *)read32(registry)) {
-        u32 width = viewport.width ? viewport.width : live.width;
-        /* Match the primary view setup in FUN_10039b90. The game
-         * divides by z >> shift, with near distance 1 << shift. */
-        live.count = LIVE_PROJECTION;
-        live.words[0] = read16(view + 8) | ((u32)read16(view + 6) << 16);
-        live.words[1] = (u16)((short)read16(view + 0x3c) >> 2) |
-                        ((u32)((short)read16(view + 0x3e) >> 2) << 16);
-        live.words[2] = 1u << ((read16(view + 0x44) + 4) & 31);
-        live.saved = 0;
-        live.target = read16(view + 0x178) == 1 && !read32(view + 0x17e) &&
-                      read32(p + 8) && read16(p + 0xc) == width &&
-                      read16(p + 0xe) <= live.height &&
-                      live.words[2] <= 32767 ? p : 0;
-    }
+    if (p && registry && p == (u8 *)read32(registry)) live_desktop(view, p);
     ((sim_draw_view)(live.image + 0x39b90))(view, unused, camera);
 }
 
@@ -1679,7 +1695,7 @@ static void __attribute__((fastcall)) live_fill(u8 *p)
     ((sim_method)(live.image + 0x1c510))(p);
 }
 
-static int install_desktop(struct pe32_module *dll, u32 width, u32 height, int opengl)
+static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, int opengl)
 {
     /* Leave the panel mask at 0x7cf66 to the span resolver. Rasterizing
      * it again would put key-coloured fringes around the instruments.
@@ -1697,10 +1713,11 @@ static int install_desktop(struct pe32_module *dll, u32 width, u32 height, int o
         {0x1ccf0, 0x1cfe0, (u32)live_fixed},
         {0x1cdba, 0x1d1e0, (u32)live_scaled},
     };
-    /* Software flight only needs the first hook, before each draw. */
+    /* The stereo hook already owns the view call in VR. */
+    unsigned first = vr ? 1 : 0;
     unsigned count = opengl ? sizeof calls / sizeof *calls : 1;
     if (dll->size < 0xc377a) return -1;
-    for (unsigned i = 0; i < count; ++i) {
+    for (unsigned i = first; i < count; ++i) {
         u8 *site = dll->image + calls[i].site;
         if (*site != 0xe8 || read32(site + 1) != calls[i].original - calls[i].site - 5)
             return -1;
@@ -1708,7 +1725,7 @@ static int install_desktop(struct pe32_module *dll, u32 width, u32 height, int o
     live.image = dll->image;
     live.width = opengl ? (width ? width : 640) : 0;
     live.height = height ? height : 480;
-    for (unsigned i = 0; i < count; ++i) {
+    for (unsigned i = first; i < count; ++i) {
         u8 *site = live.image + calls[i].site;
         write32(site + 1, calls[i].hook - (u32)(site + 5));
     }
@@ -1781,6 +1798,8 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
             return;
         }
         vr_draw(view, camera, pixmap);
+        live_desktop(view, pixmap);
+        stereo.draw(view, 0, camera);
         return;
     }
     /* FUN_1004b630 caches the interpolated transform at camera +0x52. */
@@ -2027,15 +2046,24 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     for (y = 0; y < 1024; y++) {
         palette[y] = frame->palette ? frame->palette[y] : (unsigned char)(y / 4);
     }
-    if (vr_desktop) vr_finish(palette);
-    static u8 mask[A10_SCREEN_MAX_WIDTH * 870];
+    static u8 desktop_mask[A10_SCREEN_MAX_WIDTH * 870];
+    const u8 *mask = desktop_mask;
+    if (vr_desktop) {
+        /* Reuse the panel classification for the 2D mirror. The host
+         * only reads the mask until this runner draws another pair. */
+        if (vr->panel_focal && live.target == vr_desktop &&
+            width == VR_WIDTH && frame->height == VR_HEIGHT)
+            mask = vr->mask;
+        vr_finish(palette);
+    }
     if (live.target && live.count > LIVE_PROJECTION &&
         width == read16(live.target + 0xc) &&
         frame->height >= read16(live.target + 0xe) &&
         width <= A10_SCREEN_MAX_WIDTH && frame->height <= 870) {
         header[0] = A10_LIVE_FRAME;
-        capture_mask(live.image, live.target, frame->pixels + inset, frame->pitch,
-                     width, frame->height, mask);
+        if (mask == desktop_mask)
+            capture_mask(live.image, live.target, frame->pixels + inset, frame->pitch,
+                         width, frame->height, desktop_mask);
     }
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
@@ -2209,15 +2237,9 @@ int pe32_main(int argc, char **argv)
         viewport.eyes = stereo_enabled ? 2 : 1;
         screen_width = A10_SCREEN_MAX_WIDTH;
     }
-    if (opengl || (resizable && !stereo_enabled)) {
-        if (stereo_enabled || vr || module_count != 2 || frame_fd < 0) {
-            print_error("PE32: --opengl requires the game and a mono desktop frame pipe\n");
-            return 2;
-        }
-        if (install_desktop(&modules[1], screen_width, screen_height, opengl) < 0) {
-            print_error("PE32: unexpected A10Sim.dll, cannot install desktop view hooks\n");
-            return 1;
-        }
+    if (opengl && (stereo_enabled || module_count != 2 || frame_fd < 0)) {
+        print_error("PE32: --opengl requires the game and a frame pipe without --stereo\n");
+        return 2;
     }
     if (vr && (stereo_enabled || frame_fd < 0 ||
                screen_width != VR_WIDTH || screen_height != VR_HEIGHT)) {
@@ -2234,6 +2256,12 @@ int pe32_main(int argc, char **argv)
             screen_height = 480;
         }
         if (install_stereo(&modules[1], screen_width, screen_height, eye_offset) < 0) {
+            return 1;
+        }
+    }
+    if (opengl || (resizable && !stereo_enabled)) {
+        if (install_render_hooks(&modules[1], screen_width, screen_height, opengl) < 0) {
+            print_error("PE32: unexpected A10Sim.dll, cannot install render hooks\n");
             return 1;
         }
     }

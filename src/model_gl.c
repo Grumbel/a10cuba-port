@@ -285,7 +285,7 @@ struct GlView {
     SDL_GLContext ctx;
     bool owns_window;
     unsigned flight_prog, scene_prog, flight_tex[3];
-    int u_tint, u_origin, u_focal, u_scale;
+    int u_tint, u_origin, u_focal, u_scale, u_eye;
     GlMesh stream;
     Mesh frame;
     int vcap, tcap;
@@ -1011,6 +1011,11 @@ SDL_Window *gl_view_window(const GlView *view)
     return view->window;
 }
 
+SDL_GLContext gl_view_context(const GlView *view)
+{
+    return view->ctx;
+}
+
 const char *gl_view_name(const GlView *view)
 {
     return view->name;
@@ -1193,7 +1198,9 @@ static const char *SCENE_VS =
     "layout(location=0) in vec3 a_pos;\n"
     "layout(location=2) in vec3 a_face;\n"
     "uniform vec3 origin, focal, scale;\n"
-    "flat out vec2 face;\n"
+    "uniform bool eye;\n"
+    "uniform sampler2D palette;\n"
+    "flat out vec4 face;\n"
     "void main() {\n"
     "  vec2 xy = a_pos.xy;\n"
     "  float w = 1.0, z = 0.0;\n"
@@ -1203,16 +1210,22 @@ static const char *SCENE_VS =
     "    xy = xy * focal.xy + origin.xy * w;\n"
     "  }\n"
     "  gl_Position = vec4(xy * scale.xy + vec2(-w, w), z, w);\n"
-    "  face = a_face.xy;\n"
+    "  if (eye) {\n"
+    "    gl_Position.y = -gl_Position.y;\n"
+    "    int index = int(round(a_face.x * 255.0));\n"
+    "    face = vec4(texelFetch(palette, ivec2(index, 0), 0).rgb, a_face.y);\n"
+    "  } else {\n"
+    "    face = vec4(a_face.x, 1.0, 0.0, a_face.y);\n"
+    "  }\n"
     "}\n";
 
 static const char *SCENE_FS =
     "#version 330 core\n"
-    "flat in vec2 face;\n"
+    "flat in vec4 face;\n"
     "out vec4 frag_color;\n"
     "void main() {\n"
-    "  frag_color = vec4(face.x, 1.0, 0.0, 1.0);\n"
-    "  gl_FragDepth = face.y;\n"
+    "  frag_color = vec4(face.rgb, 1.0);\n"
+    "  gl_FragDepth = face.a;\n"
     "}\n";
 
 /* The mesh pass stores the index in R and coverage in G. Apply the
@@ -1236,11 +1249,22 @@ static const char *FLIGHT_FS =
     "  frag_color = vec4(texelFetch(palette, ivec2(index, 0), 0).rgb, 1.0);\n"
     "}\n";
 
-GlView *gl_flight_open(SDL_Window *window)
+/* VR uses the compatibility pipeline for spans and late composition. */
+static void flight_end(GlView *v)
+{
+    v->gl.UseProgram(0);
+    v->gl.BindVertexArray(0);
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, 0);
+    v->gl.ActiveTexture(GL_TEXTURE0);
+}
+
+GlView *gl_flight_open(SDL_Window *window, bool compatibility)
 {
     static const char *attrib[] = {"a_pos", "a_uv"};
     static const char *samplers[] = {"world", "picture", "mask", "palette"};
     set_attrs(0);
+    if (compatibility)
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
     SDL_GLContext ctx = SDL_GL_CreateContext(window);
     SDL_GL_ResetAttributes();
     if (!ctx) return NULL;
@@ -1251,6 +1275,9 @@ GlView *gl_flight_open(SDL_Window *window)
         fail_view(v);
         return NULL;
     }
+    v->gl.UseProgram(v->scene_prog);
+    v->gl.Uniform1i(uniform_of(v, v->scene_prog, "palette"), 3);
+    v->u_eye = uniform_of(v, v->scene_prog, "eye");
     v->u_origin = uniform_of(v, v->scene_prog, "origin");
     v->u_focal = uniform_of(v, v->scene_prog, "focal");
     v->u_scale = uniform_of(v, v->scene_prog, "scale");
@@ -1259,6 +1286,7 @@ GlView *gl_flight_open(SDL_Window *window)
         v->gl.Uniform1i(uniform_of(v, v->flight_prog, samplers[i]), i);
     v->u_tint = uniform_of(v, v->flight_prog, "tint");
     v->gl.GenTextures(3, v->flight_tex);
+    flight_end(v);
     if (gl_ok(v, "flight setup") != 0) {
         fail_view(v);
         return NULL;
@@ -1270,7 +1298,7 @@ static int flight_mesh(GlView *v, const uint32_t *words, unsigned count)
 {
     Mesh *mesh = &v->frame;
     mesh->nverts = mesh->ntris = 0;
-    if (count <= LIVE_PROJECTION || !words[2] || words[2] > 32767) {
+    if (count <= LIVE_PROJECTION || count > LIVE_WORDS || !words[2] || words[2] > 32767) {
         SDL_SetError("bad live projection");
         return -1;
     }
@@ -1318,6 +1346,43 @@ static int flight_snapshot(GlView *v, const char *path, int w, int h)
     return ok ? 0 : -1;
 }
 
+/* The desktop needs indices until the HUD glass pass. VR composites
+ * the panel later and needs RGB with row zero at the texture bottom. */
+static void flight_scene(GlView *v, int width, int height, const unsigned char *palette,
+                         const uint32_t *words, bool eye)
+{
+    v->gl.ActiveTexture(GL_TEXTURE0 + 3);
+    v->gl.BindTexture(GL_TEXTURE_2D, v->flight_tex[2]);
+    tex_params(v);
+    v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 1, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, palette);
+    v->gl.ActiveTexture(GL_TEXTURE0);
+    v->gl.Enable(GL_DEPTH_TEST);
+    v->gl.ClearColor(0, 0, 0, 1);
+    v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    v->gl.UseProgram(v->scene_prog);
+    v->gl.Uniform1i(v->u_eye, eye);
+    float near_z = (float)words[2];
+    v->gl.Uniform3f(v->u_origin, -(int16_t)words[0] * 0.25f - 0.5f,
+                   -(int16_t)(words[0] >> 16) * 0.25f + 0.5f, 0);
+    v->gl.Uniform3f(v->u_focal, (int16_t)words[1] * near_z * 0.25f,
+                   (int16_t)(words[1] >> 16) * near_z * 0.25f, near_z);
+    v->gl.Uniform3f(v->u_scale, 2.0f / width, -2.0f / height, 0);
+    bind_mesh_attribs(v, v->stream.vbo);
+    v->gl.DrawArrays(GL_TRIANGLES, 0, v->stream.triangle_verts);
+    v->gl.Disable(GL_DEPTH_TEST);
+}
+
+int gl_flight_eye(GlView *v, int width, int height, const unsigned char *palette,
+                  const uint32_t *words, unsigned count)
+{
+    if (flight_mesh(v, words, count) != 0) return -1;
+    v->gl.Viewport(0, 0, width, height);
+    flight_scene(v, width, height, palette, words, true);
+    flight_end(v);
+    return gl_ok(v, "flight eye");
+}
+
 int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
                       const unsigned char *palette, const unsigned char *pixels,
                       const unsigned char *mask, unsigned tint,
@@ -1333,39 +1398,23 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     if (ensure_fbo(v, dw, dh) != 0 || flight_mesh(v, words, count) != 0) return -1;
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
     v->gl.Viewport(0, 0, dw, dh);
-    v->gl.Enable(GL_DEPTH_TEST);
-    v->gl.ClearColor(0, 0, 0, 1);
-    v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    v->gl.UseProgram(v->scene_prog);
-    float near_z = (float)words[2];
-    v->gl.Uniform3f(v->u_origin, -(int16_t)words[0] * 0.25f - 0.5f,
-                   -(int16_t)(words[0] >> 16) * 0.25f + 0.5f, 0);
-    v->gl.Uniform3f(v->u_focal, (int16_t)words[1] * near_z * 0.25f,
-                   (int16_t)(words[1] >> 16) * near_z * 0.25f, near_z);
-    v->gl.Uniform3f(v->u_scale, 2.0f / width, -2.0f / height, 0);
-    bind_mesh_attribs(v, v->stream.vbo);
-    v->gl.DrawArrays(GL_TRIANGLES, 0, v->stream.triangle_verts);
+    flight_scene(v, width, height, palette, words, false);
 
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
-    v->gl.Disable(GL_DEPTH_TEST);
     v->gl.Clear(GL_COLOR_BUFFER_BIT);
     v->gl.Viewport((int)dest->x, h - dh - (int)dest->y, dw, dh);
     v->gl.UseProgram(v->flight_prog);
     v->gl.Uniform1i(v->u_tint, (int)tint);
     v->gl.BindTexture(GL_TEXTURE_2D, v->color);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 2; ++i) {
         v->gl.ActiveTexture(GL_TEXTURE0 + 1 + i);
         v->gl.BindTexture(GL_TEXTURE_2D, v->flight_tex[i]);
         tex_params(v);
-        if (i == 2) {
-            v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 1, 0, GL_RGBA,
-                             GL_UNSIGNED_BYTE, palette);
-        } else {
-            v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED,
-                             GL_UNSIGNED_BYTE, i == 0 ? pixels : mask);
-        }
+        v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED,
+                         GL_UNSIGNED_BYTE, i == 0 ? pixels : mask);
     }
     draw_quad(v, -1, -1, 1, 1, 0, 0, 1, 1);
+    flight_end(v);
     if (gl_ok(v, "flight composite") != 0 ||
         (snapshot && flight_snapshot(v, snapshot, w, h) != 0)) return -1;
     return SDL_GL_SwapWindow(v->window) ? 0 : -1;

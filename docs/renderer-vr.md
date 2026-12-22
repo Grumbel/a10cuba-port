@@ -348,7 +348,7 @@ mission needs no separate database selection or reconstruction from
 static placements.
 
 * In the i386 runner, `desktop_view` wraps the call at `0x1004a503` and
-  selects the main single-window pixmap. `install_live` verifies every
+  selects the main single-window pixmap. `install_render_hooks` verifies every
   relative call before changing the loaded DLL. The files stay untouched.
 * The mono face walkers call the software clipper at `0x10033eeb` and
   `0x1003502b`. Their special-colour helpers call it at `0x10033a6e`
@@ -403,8 +403,9 @@ static placements.
   capture the composited window including letterboxing.
 * The game still culls geometry and rejects faces before capture. The
   stream only covers the current view and can differ from the original
-  along edges because of projection and rasterization precision. Stereo
-  and OpenXR continue to use their existing paths.
+  along edges because of projection and rasterization precision. OpenXR
+  can capture a separate stream per eye. Side-by-side `--stereo` still
+  requires the software renderer.
 
 CTest's `flight-gl` checks perspective, near clipping, mixed screen and
 camera priorities, and overlay masks using synthetic frames.
@@ -502,6 +503,13 @@ SteamVR can load them by name. The host preloads these libraries when it
 starts OpenXR. CMake detects the dependencies outside Nix and supports
 `-DA10_OPENXR=OFF` for a desktop-only build.
 
+Add `--opengl` to `--vr` or `--vr-sim` to render the world and canopy
+with the flight shaders in an OpenGL 3.3 compatibility context.
+
+```sh
+nix run .#a10cuba -- --opengl --vr --mission 1
+```
+
 The cockpit uses the OpenXR LOCAL origin and heading. The game leaves
 the seat offset unchanged when a session starts or resumes and when
 the runtime changes its reference space. Only **Ctrl+R** in flight sets the
@@ -573,17 +581,25 @@ image to the requested output while preserving the field of view.
   lets `FUN_1001c510` stop after `FUN_10051dc0` writes the visible spans
   to the mailbox. OpenGL fills these spans in the world texture, bypassing
   the x86 filler's 2048-pixel limit. A row contains a count followed by
-  packed exclusive right edges and palette colours. The desktop still
-  uses the original filler.
-* The original desktop draw runs last and updates instruments once.
-  `vr_capture_panel` reads the completed spans at pixmap `+0x1c`. The
+  packed exclusive right edges and palette colours.
+* With `--opengl`, `stereo_view` owns the draw call at `0x1004a503`.
+  Each eye captures its own projection and polygons. The DLL resolves
+  a flat backdrop to recycle the polygon records. A successful capture
+  replaces the eye's spans in the mailbox with the polygon stream.
+  If a capture buffer fills, that eye keeps its software spans.
+  The host draws the polygons directly into the eye texture with
+  the current palette and a depth buffer for layer priorities. Both
+  paths use the same texture orientation and late projection.
+* The desktop draw runs last and updates instruments once. With
+  `--opengl`, the 2D mirror uses its own desktop polygon stream.
+  `capture_mask` reads the completed spans at pixmap `+0x1c`. The
   remapped mask colour from `0x100c3778` identifies panel artwork, and
   the tint bit at `+0x92` identifies the HUD glass. The host draws the
   live panel 75 cm ahead, approximates the tint and projects additional
   markings over the forward view at optical infinity.
 * For every valid headset frame the host projects the latest eye images
   into the runtime's asymmetric frusta at the recommended swapchain sizes.
-  Rotation since the software draw is applied before submission. The
+  Rotation since the game draw is applied before submission. The
   panel and dialogs use the latest eye positions as well.
 
 ### Verification and limits
@@ -602,7 +618,7 @@ SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
 ```
 
 CTest checks recentering, pose conversion, frustum coverage and mailbox
-ownership. The Python stereo tests use the local game and offscreen OpenGL
+ownership. The Python stereo tests use both rendering paths with the local game
 to check disparity of the canopy and instruments, a turn to the right
 and the sharpness of the canopy edge at 2160×2360 per eye.
 Monado's simulated HMD and null compositor exercised both EGL and GLX
@@ -614,7 +630,7 @@ changes, comfort, panel distance and aircraft scale still need hardware
 testing. This path targets the main
 single-window cockpit. The panel is flat, and the world and canopy have
 the game's integer position precision. Translation updates with each
-software pair. A fast turn can expose the edge of the last image before
+new pair. A fast turn can expose the edge of the last image before
 the next one arrives. Other view modes, targeting symbology and special
 effects need more flight testing.
 

@@ -22,7 +22,7 @@ usage() {
     '  --fullscreen       fill the desktop at its aspect (16:9 etc.)' \
     '  --screen auto|WxH  initial window size (auto uses --scale)' \
     '  --scale N          window size 640x480 * N (default 2)' \
-    '  --opengl           draw live flight polygons in OpenGL 3.3 (mono)' \
+    '  --opengl           draw live flight polygons in OpenGL 3.3 (desktop or VR)' \
     '  --vr               follow the OpenXR eye resolution (Ctrl+R to recenter)' \
     '  --vr-mirror MODE   desktop view, cycle with Ctrl+M in flight' \
     '                     2d (default), left, right, both (default for --vr-sim)' \

@@ -29,6 +29,9 @@ struct eye_target {
 static struct {
     SDL_Window *window;
     SDL_GLContext context;
+    GlView *flight;
+    GLuint depth;
+    int depth_w, depth_h;
     enum vr_mirror mirror;
     XrInstance instance;
     XrSystemId system;
@@ -280,17 +283,24 @@ static int simulate(const char *angles)
 
 static void upload(GLuint texture, int w, int h, const void *pixels);
 
-int vr_open(SDL_Window *window, struct vr_mailbox *mailbox, const char *simulation)
+int vr_open(SDL_Window *window, struct vr_mailbox *mailbox, const char *simulation, GlView *flight)
 {
     vr.window = window;
     vr.box = mailbox;
     for (int i = 0; i < 2; ++i) vr.views[i].type = XR_TYPE_VIEW;
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
-    vr.context = SDL_GL_CreateContext(window);
-    SDL_GL_ResetAttributes();
-    if (!vr.context) return 0;
+    if (flight) {
+        vr.flight = flight;
+        vr.context = gl_view_context(flight);
+        if (!SDL_GL_MakeCurrent(window, vr.context)) return 0;
+        glGenRenderbuffers(1, &vr.depth);
+    } else {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+        vr.context = SDL_GL_CreateContext(window);
+        SDL_GL_ResetAttributes();
+        if (!vr.context) return 0;
+    }
     /* xrWaitFrame paces the headset independently of the monitor. */
     SDL_GL_SetSwapInterval(0);
     if (simulation) {
@@ -346,26 +356,50 @@ static void update_panel(void)
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VR_WIDTH, VR_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
 }
 
-/* Scan conversion runs in the DLL. Draw each visible span as a one-row
- * rectangle in the eye texture, so high resolutions cost no full-frame
- * pixel transfer from i386. Row zero maps to texture coordinate v=0. */
+/* Both polygon and span streams draw into the same eye textures. Row
+ * zero maps to texture coordinate v=0 for the late projection pass. */
 static int draw_world(int index)
 {
     const struct vr_eye *eye = &vr.box->eyes[index];
-    const unsigned *span = vr.box->spans[index];
-    const unsigned *end = span + VR_SPAN_WORDS;
+    unsigned words = vr.box->live_count[index];
+    if (words && !vr.flight) return SDL_SetError("Unexpected VR polygon stream");
     const struct vr_eye *last = &vr.rendered[index];
     if (last->width != eye->width || last->height != eye->height) {
         upload(vr.world[index], eye->width, eye->height, NULL);
-        fprintf(stderr, "VR eye %d: %dx%d world, %dx%d output\n", index,
-                eye->width, eye->height, vr.targets[index].w, vr.targets[index].h);
+        fprintf(stderr, "VR eye %d: %dx%d world, %dx%d output (%s)\n", index,
+                eye->width, eye->height, vr.targets[index].w, vr.targets[index].h,
+                words ? "OpenGL polygons" : "spans");
     }
     glBindFramebuffer(GL_FRAMEBUFFER, vr.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, vr.world[index], 0);
+    if (words) {
+        /* Both eyes draw in sequence. One depth buffer covers both, even
+         * when the runtime recommends different sizes. */
+        int w = SDL_max(vr.box->eyes[0].width, vr.box->eyes[1].width);
+        int h = SDL_max(vr.box->eyes[0].height, vr.box->eyes[1].height);
+        if (w != vr.depth_w || h != vr.depth_h) {
+            glBindRenderbuffer(GL_RENDERBUFFER, vr.depth);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+            vr.depth_w = w;
+            vr.depth_h = h;
+        }
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, vr.depth);
+    }
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         return SDL_SetError("Cannot allocate VR eye texture");
-    glViewport(0, 0, eye->width, eye->height);
     glDisable(GL_FRAMEBUFFER_SRGB);
+    if (words) {
+        int ok = gl_flight_eye(vr.flight, eye->width, eye->height, vr.box->palette,
+                               vr.box->world[index].words, words) == 0;
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return ok;
+    }
+    /* The DLL has already resolved visibility in the span path. Draw
+     * each visible run as a one-row rectangle. */
+    const unsigned *span = vr.box->world[index].spans;
+    const unsigned *end = span + VR_SPAN_WORDS;
+    glViewport(0, 0, eye->width, eye->height);
     glDisable(GL_TEXTURE_2D);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -700,5 +734,5 @@ void vr_close(void)
     if (vr.session) xrDestroySession(vr.session);
     if (vr.instance) xrDestroyInstance(vr.instance);
     if (vr.pair) SDL_DestroySurface(vr.pair);
-    if (vr.context) SDL_GL_DestroyContext(vr.context);
+    if (vr.context && !vr.flight) SDL_GL_DestroyContext(vr.context);
 }

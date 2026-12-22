@@ -20,7 +20,11 @@ typedef enum { PASS_DEPTH, PASS_COLOUR, PASS_WIRE, PASS_POINTS } DrawPass;
 
 GlView *gl_view_open(const char *title, int width, int height, int hidden);
 /* Use a separate desktop GL context on the SDL host's existing window. */
-GlView *gl_flight_open(SDL_Window *window);
+GlView *gl_flight_open(SDL_Window *window, bool compatibility);
+SDL_GLContext gl_view_context(const GlView *view);
+/* Render into the current colour/depth framebuffer, top row at v=0. */
+int gl_flight_eye(GlView *view, int width, int height, const unsigned char *palette,
+                  const uint32_t *words, unsigned count);
 int gl_flight_present(GlView *view, const SDL_FRect *dest, int width, int height,
                       const unsigned char *palette, const unsigned char *pixels,
                       const unsigned char *mask, unsigned tint,

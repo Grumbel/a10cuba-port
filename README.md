@@ -180,8 +180,8 @@ panel on wide screens. The game still draws the instruments and HUD
 at the cockpit art resolution. See the
 [rendering notes](docs/renderer-vr.md#desktop-opengl-flight).
 
-This experiment supports a single desktop view. Omit `--opengl` for the
-original software renderer, side-by-side stereo or VR.
+Use `--opengl` on the desktop or with `--vr` and `--vr-sim`. Omit it
+for the original software renderer or for `--stereo` and `--eye-offset`.
 
 ### Experimental side-by-side stereo
 
@@ -206,7 +206,12 @@ Start your OpenXR runtime and run
 
 ```sh
 nix run .#a10cuba -- --vr --mission 1
+nix run .#a10cuba -- --opengl --vr --mission 1
 ```
+
+The second command draws the scenery and canopy from live polygons
+for each eye. It requires an OpenGL 3.3 compatibility context. Both
+modes keep the game's instruments and HUD.
 
 The cockpit uses the runtime's local origin and heading. You can look
 in any direction at startup. Press **Ctrl+R** in flight to recenter

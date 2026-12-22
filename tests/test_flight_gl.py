@@ -74,7 +74,7 @@ def check(host):
         args = [host, '--game-dir', tmp, '--runner', sys.executable, '--no-qemu',
                 '--opengl', '--screen', '640x480', '--max-frames', '2', '--snapshot', path]
         env = dict(os.environ, SDL_VIDEO_DRIVER='offscreen', SDL_AUDIO_DRIVER='dummy')
-        for incompatible in (['--stereo'], ['--vr-sim', '0,0,0']):
+        for incompatible in (['--stereo'], ['--eye-offset', '0'], ['--vr', '--stereo']):
             result = subprocess.run(args + incompatible, env=env, timeout=10)
             assert result.returncode == 2
         result = subprocess.run(args, env=env, capture_output=True, timeout=15)

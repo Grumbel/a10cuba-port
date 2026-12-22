@@ -367,7 +367,7 @@ static int usage(const char *program, int status)
             "                     (default 2d with --vr, both with --vr-sim)\n"
             "  --vr-sim Y,P,R[,WxH]  preview yaw,pitch,roll in degrees without a headset\n"
             "                     optional size per eye, default 864x864, maximum 4096x4096\n"
-            "  --opengl           experimental desktop flight renderer (mono)\n"
+            "  --opengl           draw live flight polygons in OpenGL 3.3 (desktop or VR)\n"
             "  --stereo           side-by-side views (default 1280x480, scale 1)\n"
             "                     --screen sets the whole window, both eyes together\n"
             "  --eye-offset N     enable stereo with -128 to 128 camera units per eye\n"
@@ -473,8 +473,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) return usage(argv[0], 0);
         else return usage(argv[0], 2);
     }
-    if (opengl && (vr_enabled || stereo_enabled)) {
-        fprintf(stderr, "--opengl requires a mono desktop view. Omit stereo and VR options.\n");
+    if (opengl && stereo_enabled) {
+        fprintf(stderr, "--opengl does not support --stereo or --eye-offset.\n");
         return 2;
     }
     if (vr_enabled && stereo_enabled) {
@@ -646,13 +646,12 @@ int main(int argc, char **argv)
         goto done;
     }
     if (opengl || vr_enabled) {
-        /* Menus use SDL's context. Flight rendering and the VR mirror
-         * each use their own context on the same window. */
+        /* Menus use SDL's context. Flight and VR share a separate one. */
         window = SDL_CreateWindow("A-10 Cuba!", win_w, win_h, window_flags | SDL_WINDOW_OPENGL);
         renderer = window ? SDL_CreateRenderer(window, "opengl") : NULL;
     }
     if (opengl) {
-        flight = renderer ? gl_flight_open(window) : NULL;
+        flight = renderer ? gl_flight_open(window, vr_enabled) : NULL;
         if (!flight) {
             fprintf(stderr, "OpenGL flight startup: %s\n", SDL_GetError());
             goto done;
@@ -662,7 +661,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "OpenGL flight: %s\n", gl_view_detail(flight));
     }
     if (vr_enabled) {
-        if (!renderer || !vr_open(window, mailbox, simulation)) {
+        if (!renderer || !vr_open(window, mailbox, simulation, flight)) {
             fprintf(stderr, "VR startup: %s\n", SDL_GetError());
             goto done;
         }
@@ -883,12 +882,14 @@ int main(int argc, char **argv)
                 fprintf(stderr, "sdl_host: invalid OpenGL frame\n");
                 break;
             }
-            const char *save = frames + 1 == max_frames ? snapshot : NULL;
-            if (!SDL_GetRenderLogicalPresentationRect(renderer, &dest) ||
-                gl_flight_present(flight, &dest, width, height, palette, pixels,
-                                  mask, info[1], words, info[0], save) != 0) {
-                fprintf(stderr, "OpenGL flight frame: %s\n", SDL_GetError());
-                break;
+            if (mirror == VR_MIRROR_2D) {
+                const char *save = !vr_enabled && frames + 1 == max_frames ? snapshot : NULL;
+                if (!SDL_GetRenderLogicalPresentationRect(renderer, &dest) ||
+                    gl_flight_present(flight, &dest, width, height, palette, pixels,
+                                      mask, info[1], words, info[0], save) != 0) {
+                    fprintf(stderr, "OpenGL flight frame: %s\n", SDL_GetError());
+                    break;
+                }
             }
         } else if (mirror == VR_MIRROR_2D) {
             for (size_t i = 0; i < (size_t)width * height; i++) {
@@ -925,12 +926,12 @@ done:
     free(pixels); free(rgba);
     if (texture) SDL_DestroyTexture(texture);
     free(mask); free(words);
-    gl_view_destroy(flight);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (vr_enabled) {
         vr_close();
         munmap(mailbox, sizeof *mailbox);
     }
+    gl_view_destroy(flight);
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();
     return status;

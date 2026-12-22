@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Ingo Ruhnke
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Exercise the two software passes when local game files are available."""
+"""Exercise stereo and VR rendering when local game files are available."""
 
 import os
 from pathlib import Path
@@ -34,6 +34,10 @@ class StereoTests(unittest.TestCase):
             if driver == "offscreen" and b"built without OpenXR" in result.stderr:
                 self.skipTest("host built without OpenXR")
             self.assertEqual(result.returncode, 0, result.stderr)
+            if "--opengl" in args:
+                # A software eye or a GL-only desktop can look very similar.
+                for eye in (0, 1):
+                    self.assertRegex(result.stderr, rb"VR eye %d: .*OpenGL polygons" % eye)
             data = path.read_bytes()
         start, = struct.unpack_from("<I", data, 10)
         width, height, _, bits = struct.unpack_from("<iiHH", data, 18)
@@ -46,14 +50,21 @@ class StereoTests(unittest.TestCase):
         return [row[:middle] for row in rows], [row[middle:] for row in rows]
 
     def test_vr_views(self):
-        def preview(pose):
-            return self.eyes("--vr-sim", pose, size=(864, 864), driver="offscreen")
+        self.check_vr_views()
+
+    def test_vr_opengl_views(self):
+        self.check_vr_views("--opengl")
+
+    def check_vr_views(self, *options):
+        def preview(pose, mirror):
+            return self.eyes("--vr-sim", pose, *options, "--vr-mirror", mirror,
+                             size=(864, 864), driver="offscreen")
 
         def first_change(row, start, end):
             return next(x for x in range(start, end)
                         if row[4*x:4*x+4] != row[4*x-4:4*x])
 
-        left, right = preview("0,0,0")
+        left, right = preview("0,0,0", "2d")
         # A nearby panel has more disparity than the arch above it.
         arch = first_change(left[160], 40, 130) - first_change(right[160], 40, 130)
         panel = first_change(left[600], 210, 290) - first_change(right[600], 210, 290)
@@ -65,11 +76,17 @@ class StereoTests(unittest.TestCase):
                        for row in rows[575:605] for x in range(390*4, 470*4, 4))
 
         self.assertGreater(blue_pixels(left), 100)
-        turned, _ = preview("55,-10,0")
+        turned, _ = preview("55,-10,0", "both")
         self.assertEqual(blue_pixels(turned), 0)
 
     def test_vr_high_resolution(self):
-        pair = self.eyes("--vr-sim", "0,0,0,2160x2360", size=(2160, 2360),
+        self.check_vr_high_resolution()
+
+    def test_vr_opengl_high_resolution(self):
+        self.check_vr_high_resolution("--opengl")
+
+    def check_vr_high_resolution(self, *options):
+        pair = self.eyes(*options, "--vr-sim", "0,0,0,2160x2360", size=(2160, 2360),
                          driver="offscreen", frames=18)
         # The sloping canopy against the sky advances by 1-2 pixels per
         # row. An enlarged low-resolution image repeats or blurs this edge.

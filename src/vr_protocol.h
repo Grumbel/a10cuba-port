@@ -26,8 +26,13 @@ struct vr_eye {
 struct vr_mailbox {
     unsigned state;
     struct vr_eye eyes[2];
-    /* Each row starts with a count, then {right edge:16, colour:16}. */
-    unsigned spans[2][VR_SPAN_WORDS];
+    /* A nonzero count selects a live_frame.h polygon stream. Otherwise
+     * each row starts with a count, then {right edge:16, colour:16}. */
+    unsigned live_count[2];
+    union {
+        unsigned spans[VR_SPAN_WORDS];
+        unsigned words[LIVE_WORDS];
+    } world[2];
     unsigned char palette[1024];
     unsigned char panel[VR_WIDTH * VR_HEIGHT];
     unsigned char mask[VR_WIDTH * VR_HEIGHT];
