@@ -288,6 +288,7 @@ struct GlView {
     unsigned flight_prog, scene_prog, flight_tex[3];
     int u_tint, u_origin, u_focal, u_scale, u_eye;
     int u_eye_light, u_flight_light, u_ground;
+    int u_eye_sky, u_flight_sky, sky_index;
     Vec3 ground;
     GlMesh stream;
     Mesh frame;
@@ -1228,9 +1229,13 @@ static const char *SCENE_VS =
     "}\n";
 
 #define AERIAL_PERSPECTIVE \
+    "uniform sampler2D palette;\n" \
+    "uniform int sky;\n" \
     "uniform float daylight;\n" \
-    "vec3 aerial_perspective(vec3 colour, float haze) {\n" \
-    "  return mix(colour, vec3(0.50, 0.70, 0.92) * daylight, haze);\n" \
+    "vec3 aerial_perspective(vec3 colour, float haze, int glass) {\n" \
+    "  vec3 air = sky < 0 ? vec3(0.50, 0.70, 0.92) * daylight\n" \
+    "                     : texelFetch(palette, ivec2(sky | glass, 0), 0).rgb;\n" \
+    "  return mix(colour, air, haze);\n" \
     "}\n"
 
 static const char *SCENE_FS =
@@ -1244,7 +1249,7 @@ static const char *SCENE_FS =
     "  float radius = length(eye_position.xyz) / max(eye_position.w, 1e-6);\n"
     "  float range = max(radius - 12000.0, 0.0);\n"
     "  float haze = 0.78 * (1.0 - exp2(-range / 190000.0));\n"
-    "  vec3 colour = eye ? aerial_perspective(face.rgb, haze) : vec3(face.rg, haze);\n"
+    "  vec3 colour = eye ? aerial_perspective(face.rgb, haze, 0) : vec3(face.rg, haze);\n"
     "  frag_color = vec4(colour, 1.0);\n"
     "  gl_FragDepth = face.a;\n"
     "}\n";
@@ -1256,7 +1261,7 @@ static const char *FLIGHT_FS =
     "#version 330 core\n"
     "in vec2 v_uv;\n"
     "out vec4 frag_color;\n"
-    "uniform sampler2D world, picture, mask, palette;\n"
+    "uniform sampler2D world, picture, mask;\n"
     "uniform int tint;\n"
     AERIAL_PERSPECTIVE
     "void main() {\n"
@@ -1264,14 +1269,14 @@ static const char *FLIGHT_FS =
     "  vec3 scene = texture(world, v_uv).rgb;\n"
     "  float haze = 0.0;\n"
     "  int layer = int(round(texture(mask, p).r * 255.0));\n"
+    "  int glass = layer == 2 ? tint : 0;\n"
     "  int index = int(round(texture(picture, p).r * 255.0));\n"
     "  if (scene.g > 0.5 && (layer == 0 || layer == 2)) {\n"
-    "    index = int(round(scene.r * 255.0));\n"
-    "    if (layer == 2) index |= tint;\n"
+    "    index = int(round(scene.r * 255.0)) | glass;\n"
     "    haze = scene.b;\n"
     "  }\n"
     "  vec3 colour = texelFetch(palette, ivec2(index, 0), 0).rgb;\n"
-    "  frag_color = vec4(aerial_perspective(colour, haze), 1.0);\n"
+    "  frag_color = vec4(aerial_perspective(colour, haze, glass), 1.0);\n"
     "}\n";
 
 /* VR uses the compatibility pipeline for spans and late composition. */
@@ -1304,6 +1309,7 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     v->gl.Uniform1i(uniform_of(v, v->scene_prog, "palette"), 3);
     v->u_eye = uniform_of(v, v->scene_prog, "eye");
     v->u_eye_light = uniform_of(v, v->scene_prog, "daylight");
+    v->u_eye_sky = uniform_of(v, v->scene_prog, "sky");
     v->u_ground = uniform_of(v, v->scene_prog, "ground");
     v->u_origin = uniform_of(v, v->scene_prog, "origin");
     v->u_focal = uniform_of(v, v->scene_prog, "focal");
@@ -1313,6 +1319,7 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
         v->gl.Uniform1i(uniform_of(v, v->flight_prog, samplers[i]), i);
     v->u_tint = uniform_of(v, v->flight_prog, "tint");
     v->u_flight_light = uniform_of(v, v->flight_prog, "daylight");
+    v->u_flight_sky = uniform_of(v, v->flight_prog, "sky");
     v->gl.GenTextures(3, v->flight_tex);
     flight_end(v);
     if (gl_ok(v, "flight setup") != 0) {
@@ -1322,10 +1329,11 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     return v;
 }
 
-static int flight_mesh(GlView *v, const uint32_t *words, unsigned count)
+static int flight_mesh(GlView *v, int width, int height, const uint32_t *words, unsigned count)
 {
     Mesh *mesh = &v->frame;
     mesh->nverts = mesh->ntris = 0;
+    v->sky_index = -1;
     if (count <= LIVE_PROJECTION || count > LIVE_WORDS ||
         (int16_t)words[2] <= 0 || (words[2] >> 16) > 256) {
         SDL_SetError("bad live projection");
@@ -1342,8 +1350,8 @@ static int flight_mesh(GlView *v, const uint32_t *words, unsigned count)
                 SDL_SetError("missing live ground plane");
                 return -1;
             }
-            float height = fmaxf(1.0f, (int32_t)words[i]);
-            float down = -1.0f / (16384.0f * height);
+            float altitude = fmaxf(1.0f, (int32_t)words[i]);
+            float down = -1.0f / (16384.0f * altitude);
             v->ground = (Vec3){down * (int16_t)words[i + 1],
                                down * (int16_t)(words[i + 1] >> 16),
                                down * (int16_t)words[i + 2]};
@@ -1358,21 +1366,31 @@ static int flight_mesh(GlView *v, const uint32_t *words, unsigned count)
             scale = ldexpf(1.0f, exponent);
         }
         unsigned n = header & 255;
-        if (n < 3 || n > LIVE_CORNERS || n * (camera ? 3 : 1) > count - i) {
-            SDL_SetError("bad live polygon size");
-            return -1;
-        }
         /* The span resolver chooses the greatest signed priority. */
         float depth = (32767 - (int16_t)(header >> 16)) / 65535.0f;
         Rgb index = {((header >> 8) & 255) / 255.0f, depth, scale};
         Vec3 corners[LIVE_CORNERS];
-        for (unsigned k = 0; k < n; ++k) {
-            if (camera) {
+        if (!camera && n == LIVE_SKY) {
+            /* Twilight and night replace the daytime sky mesh with one
+             * flat colour. Its palette entry already includes lighting. */
+            v->sky_index = (header >> 8) & 255;
+            n = 4;
+            corners[0] = (Vec3){0, 0, 0};
+            corners[1] = (Vec3){width, 0, 0};
+            corners[2] = (Vec3){width, height, 0};
+            corners[3] = (Vec3){0, height, 0};
+        } else if (n < 3 || n > LIVE_CORNERS || n * (camera ? 3 : 1) > count - i) {
+            SDL_SetError("bad live polygon size");
+            return -1;
+        } else if (camera) {
+            for (unsigned k = 0; k < n; ++k) {
                 corners[k] = (Vec3){(int32_t)words[i], (int32_t)words[i + 1],
                                     (int32_t)words[i + 2]};
                 i += 3;
-            } else {
-                /* Match the span filler's floor-x, ceil-y sampling. */
+            }
+        } else {
+            /* Match the span filler's floor-x, ceil-y sampling. */
+            for (unsigned k = 0; k < n; ++k) {
                 uint32_t point = words[i++];
                 corners[k] = (Vec3){(int16_t)point * 0.25f - 0.5f,
                                     (int16_t)(point >> 16) * 0.25f + 0.5f, 0};
@@ -1419,7 +1437,10 @@ static void flight_scene(GlView *v, int width, int height, const unsigned char *
     v->gl.UseProgram(v->scene_prog);
     v->gl.Uniform1i(v->u_eye, eye);
     v->gl.Uniform3f(v->u_ground, v->ground.x, v->ground.y, v->ground.z);
-    if (eye) v->gl.Uniform1f(v->u_eye_light, flight_daylight(words));
+    if (eye) {
+        v->gl.Uniform1f(v->u_eye_light, flight_daylight(words));
+        v->gl.Uniform1i(v->u_eye_sky, v->sky_index);
+    }
     float near_z = (uint16_t)words[2];
     v->gl.Uniform3f(v->u_origin, -(int16_t)words[0] * 0.25f - 0.5f,
                    -(int16_t)(words[0] >> 16) * 0.25f + 0.5f, 0);
@@ -1434,7 +1455,7 @@ static void flight_scene(GlView *v, int width, int height, const unsigned char *
 int gl_flight_eye(GlView *v, int width, int height, const unsigned char *palette,
                   const uint32_t *words, unsigned count)
 {
-    if (flight_mesh(v, words, count) != 0) return -1;
+    if (flight_mesh(v, width, height, words, count) != 0) return -1;
     v->gl.Viewport(0, 0, width, height);
     flight_scene(v, width, height, palette, words, true);
     flight_end(v);
@@ -1453,7 +1474,7 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     if (dw <= 0 || dh <= 0) return 0;
     bind_vao(v);
     v->gl.ActiveTexture(GL_TEXTURE0);
-    if (ensure_fbo(v, dw, dh) != 0 || flight_mesh(v, words, count) != 0) return -1;
+    if (ensure_fbo(v, dw, dh) != 0 || flight_mesh(v, width, height, words, count) != 0) return -1;
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
     v->gl.Viewport(0, 0, dw, dh);
     flight_scene(v, width, height, palette, words, false);
@@ -1464,6 +1485,7 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     v->gl.UseProgram(v->flight_prog);
     v->gl.Uniform1i(v->u_tint, (int)tint);
     v->gl.Uniform1f(v->u_flight_light, flight_daylight(words));
+    v->gl.Uniform1i(v->u_flight_sky, v->sky_index);
     v->gl.BindTexture(GL_TEXTURE_2D, v->color);
     for (int i = 0; i < 2; ++i) {
         v->gl.ActiveTexture(GL_TEXTURE0 + 1 + i);

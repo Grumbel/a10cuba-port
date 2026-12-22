@@ -358,23 +358,32 @@ static placements.
   write signed shorts at `0x100b1ac0`. `FUN_10045020` writes signed
   32-bit coordinates at `0x100b8248`. Both paths also write the game's
   projected pairs at `0x100b49e8`.
-* Calls at `0x1001c7ad`, `0x1001c999` and `0x1003075e` submit clipped
-  faces and backgrounds to `FUN_1001c9b0`. Calls at `0x1001ccf0` and
+* Calls at `0x1001c7ad` and `0x1001c999` submit clipped faces to
+  `FUN_1001c9b0`. Calls at `0x1001ccf0` and
   `0x1001cdba` submit fixed and variable size point squares. All three
   builders accept a zero vertex count. They still update the palette,
   assign a signed priority at +2 and write the mapped colour at +4,
   then return before building edges. The runner uses this path and
   copies camera coordinates while the arrays are current. Point squares
   and faces without a supported source use quarter-pixel pairs.
+* At twilight and night, `FUN_100306e0` replaces the daytime sky mesh
+  with a solid rectangle. Its single-window call to `FUN_1001c9b0` is
+  at `0x100308fd`. The call at `0x1003075e` serves multiple windows.
+  Missing the single-window call left the sky competing with the
+  software backdrop at priority 1, splitting the sky across the cockpit.
+  The `LIVE_SKY` header carries the mapped index and priority. GL draws
+  it to the viewport edges without the screen polygon sampling offset.
 * `live_fill` wraps the call at `0x1001d468`. The game still submits the
   panel mask at `0x1007cf66` with priority 32000. One rectangle at
   priority 1 underneath it provides a uniform background for the HUD.
   This also lets the span resolver recycle the polygon records in
   chase view, where there may be no panel. The original filler handles
-  dirty rows and the HUD band. The completed spans and final DirectDraw
-  pixels distinguish the background, tinted glass, panel and remaining
-  overlays. The runner sends this mask, indexed picture, palette and
-  geometry together (`src/live_frame.h`).
+  dirty rows and the HUD band. The completed spans and cockpit pixmap
+  distinguish the background, tinted glass, panel and remaining overlays.
+  Reading the source of the final DirectDraw copy avoids classifying
+  the untouched right and bottom borders as overlays. The runner sends
+  the mask, indexed picture, palette and geometry together
+  (`src/live_frame.h`).
 * On wide screens `resize_view` clears the cached panel height limit at
   panel +0x30. Otherwise `FUN_1007ce20` shortens the viewport on the
   second frame, assuming the opaque panel covers the full width. The
@@ -405,9 +414,11 @@ static placements.
   two to this power restores world units. The fragment shader takes
   the length of the interpolated position so that large terrain faces
   fade smoothly. The first 12,000 units stay clear. Over the next
-  190,000 units the blue blend reaches half its 78% limit. The scenario
-  light level at +0x35e dims the blue towards night. Screen-space
-  polygons lack distance information and keep their palette colours.
+  190,000 units the blend reaches half its 78% limit. With a sky mesh,
+  the scenario light level at +0x35e scales the blue haze. With a flat
+  sky, the haze uses its already lit palette entry, including the glass
+  bit where the HUD tints the scene. Screen-space polygons lack
+  distance information and keep their palette colours.
 * The ground backdrop selected by `FUN_10030d20` follows the camera.
   Using its mesh coordinates would leave a clear strip behind distant
   terrain. For these faces the runner supplies the camera altitude
@@ -436,6 +447,8 @@ masks using synthetic frames.
 With local game files, `python3 -m unittest discover -s tests -v` also
 checks the camera stream, background and HUD tint across live resizes
 and verifies that terrain fills the lower corners of a widescreen window.
+The clock test presses **N** 48 times in training mission 1 to check
+the sky and cockpit mask through dusk, night, dawn and daylight.
 
 ## Side-by-side prototype
 

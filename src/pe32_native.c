@@ -1608,8 +1608,8 @@ live_clip(u8 *p, const u8 *stack, u8 *record, u32 colour, u32 count, const short
     return result;
 }
 
-static u8 *__attribute__((fastcall))
-live_face(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy)
+static u8 *live_draw_face(u8 *p, u32 unused, u8 *record, u32 colour, u32 count,
+                          const short *xy, int sky)
 {
     sim_polygon draw = (sim_polygon)(live.image + 0x1c9b0);
     u32 saved = live.saved;
@@ -1618,11 +1618,28 @@ live_face(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy)
     u8 *result = draw(p, unused, record, colour, 0, xy);
     if (!result) {
         live.saved = saved;
+    } else if (sky) {
+        /* FUN_100306e0 covers the viewport. Keep the original rectangle
+         * for fallback, but avoid the clipper's quarter-pixel inset in GL. */
+        if (live.count == LIVE_WORDS) live_fallback();
+        else live.words[live.count++] = live_header(record, LIVE_SKY);
     } else if ((!live.face || !live_camera_polygon(record)) &&
                !live_polygon(record, (u16)count, xy)) {
         live_fallback();
     }
     return result;
+}
+
+static u8 *__attribute__((fastcall))
+live_face(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy)
+{
+    return live_draw_face(p, unused, record, colour, count, xy, 0);
+}
+
+static u8 *__attribute__((fastcall))
+live_sky(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy)
+{
+    return live_draw_face(p, unused, record, colour, count, xy, 1);
 }
 
 static u8 *live_points(u8 *p, u8 *record, u32 colour, u32 count, const short *xy,
@@ -1668,7 +1685,8 @@ static void live_desktop(u8 *view, u8 *p)
     u32 width = viewport.width ? viewport.width : live.width;
     live.target = 0;
     if (live.width && read16(view + 0x178) == 1 && !read32(view + 0x17e) &&
-        read32(p + 8) && read16(p + 0xc) == width && read16(p + 0xe) <= live.height)
+        read32(p + 8) && read16(p + 0xc) == width && read16(p + 0xe) <= live.height &&
+        read16(p + 0x48) >= width && read16(p + 0x54) >= live.height)
         live_begin(view, p);
 }
 
@@ -1734,7 +1752,7 @@ static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, 
         {SPECIAL32, 0x1c6d0, (u32)live_model},
         {0x1c7ad, 0x1c9b0, (u32)live_face},
         {0x1c999, 0x1c9b0, (u32)live_face},
-        {0x3075e, 0x1c9b0, (u32)live_face},
+        {0x308fd, 0x1c9b0, (u32)live_sky},
         {0x1ccf0, 0x1cfe0, (u32)live_fixed},
         {0x1cdba, 0x1d1e0, (u32)live_scaled},
     };
@@ -2073,6 +2091,8 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     }
     static u8 desktop_mask[A10_SCREEN_MAX_WIDTH * 870];
     const u8 *mask = desktop_mask;
+    const u8 *pixels = frame->pixels + inset;
+    u32 pitch = frame->pitch;
     if (vr_desktop) {
         /* Reuse the panel classification for the 2D mirror. The host
          * only reads the mask until this runner draws another pair. */
@@ -2083,17 +2103,22 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     }
     if (live.target && live.count > LIVE_PROJECTION &&
         width == read16(live.target + 0xc) &&
-        frame->height >= read16(live.target + 0xe) &&
+        frame->height >= read16(live.target + 0xe) && frame->height <= live.height &&
         width <= A10_SCREEN_MAX_WIDTH && frame->height <= 870) {
         header[0] = A10_LIVE_FRAME;
+        /* BltFast can leave the last row and column of the primary
+         * surface untouched. Read the completed cockpit directly, as
+         * in vr_finish, so that border cannot be mistaken for HUD ink. */
+        pixels = (u8 *)read32(live.target + 8);
+        pitch = read16(live.target + 0x48);
         if (mask == desktop_mask)
-            capture_mask(live.image, live.target, frame->pixels + inset, frame->pitch,
+            capture_mask(live.image, live.target, pixels, pitch,
                          width, frame->height, desktop_mask);
     }
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
     for (y = 0; y < frame->height; y++) {
-        const u8 *row = frame->pixels + y * frame->pitch + inset;
+        const u8 *row = pixels + y * pitch;
         write_all(frame_fd, row, width);
         if (eyes == 2) write_all(frame_fd, row + A10_SCREEN_MAX_WIDTH, width);
     }

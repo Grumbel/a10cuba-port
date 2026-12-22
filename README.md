@@ -175,11 +175,12 @@ Press **3** for chase view and **1** to return to the cockpit. OpenGL 3.3
 projects and clips the live scenery and aircraft at the window's pixel
 resolution, using the camera coordinates before the game rounds depth.
 The simulation selects visible faces, colours and drawing order.
-On desktop and in VR, aerial perspective gives distant terrain and
-aircraft a blue tint that fades with daylight. Nearby objects keep their
-original colours. OpenGL draws the 3D world down both sides of the panel
-on wide screens. The game still draws the instruments and HUD at the
-cockpit art resolution. See the
+On desktop and in VR, distant terrain and aircraft fade towards blue
+in daylight and towards the current sky colour at dusk, at night and
+at dawn. Press **N** to advance the clock by half an hour. Nearby
+objects keep their original colours. OpenGL draws the 3D world down
+both sides of the panel on wide screens. The game still draws the
+instruments and HUD at the cockpit art resolution. See the
 [rendering notes](docs/renderer-vr.md#desktop-opengl-flight).
 
 Use `--opengl` on the desktop or with `--vr` and `--vr-sim`. Omit it

@@ -20,11 +20,13 @@ def send_frames():
     width, height = 320, 240
     palette = bytearray(1024)
     for index, rgb in [(1, (0, 0, 255)), (2, (0, 255, 0)),
-                       (3, (255, 0, 0)), (131, (255, 255, 0))]:
+                       (3, (255, 0, 0)), (131, (255, 255, 0)),
+                       (4, (255, 80, 40)), (132, (180, 60, 10))]:
         palette[4 * index:4 * index + 3] = bytes(rgb)
     pixels = bytes([1]) * width * height
     # Principal point (160,120), focal length 160 pixels, near plane z=16.
-    darkness = 192 if os.environ.get('A10_TEST_NIGHT') == '1' else 0
+    lighting = os.environ['A10_TEST_LIGHT']
+    darkness = {'day': 0, 'dusk': 96, 'night': 192}[lighting]
     stream = bytearray(struct.pack('<hhhhHH', -640, -480, 40, -40, 16, darkness))
 
     def face(priority, colour, *points):
@@ -65,6 +67,9 @@ def send_frames():
            ground=(3000, 0, 16384, 0))
     face(5, 2, (0, 0), (1120, 0), (1120, 960), (0, 960))
     camera(-1, 1, (-16, 12, 16), (16, 12, 16), (16, -12, 16), (-16, -12, 16))
+    if lighting == 'dusk':
+        # Full viewport sky at priority 1, behind the green rectangle.
+        stream.extend(struct.pack('<BBh', 1, 4, 1))
     mask = bytearray(width * height)
     for y in range(height):
         for x, layer in [(40, 1), (80, 2), (120, 3)]:
@@ -90,7 +95,7 @@ def check(host):
         args = [host, '--game-dir', tmp, '--runner', sys.executable, '--no-qemu',
                 '--opengl', '--screen', '640x480', '--max-frames', '2', '--snapshot', path]
         env = dict(os.environ, SDL_VIDEO_DRIVER='offscreen', SDL_AUDIO_DRIVER='dummy',
-                   A10_TEST_NIGHT='0')
+                   A10_TEST_LIGHT='day')
         for incompatible in (['--stereo'], ['--eye-offset', '0'], ['--vr', '--stereo']):
             result = subprocess.run(args + incompatible, env=env, timeout=10)
             assert result.returncode == 2
@@ -102,9 +107,12 @@ def check(host):
             return 77
         assert result.returncode == 0, result.stderr
         bmp = path.read_bytes()
-        env['A10_TEST_NIGHT'] = '1'
+        env['A10_TEST_LIGHT'] = 'night'
         subprocess.run(args, env=env, check=True, timeout=15)
         night = path.read_bytes()
+        env['A10_TEST_LIGHT'] = 'dusk'
+        subprocess.run(args, env=env, check=True, timeout=15)
+        dusk = path.read_bytes()
 
     start, = struct.unpack_from('<I', bmp, 10)
     w, h, _, bits = struct.unpack_from('<iiHH', bmp, 18)
@@ -139,6 +147,17 @@ def check(host):
     dark = pixel(580, 240, frame=night)
     assert abs(dark[2] * 4 - far[2]) <= 3, (dark, far)
     pixel(270, 300, red, frame=night)
+    # The flat sky covers the top and right edges at double resolution.
+    # Its palette colour already includes the current lighting.
+    for x, y in [(0, 0), (639, 0), (639, 479)]:
+        pixel(x, y, (255, 80, 40), frame=dusk)
+    pixel(300, 200, green, frame=dusk)
+    pixel(90, 400, blue, frame=dusk)
+    pixel(270, 300, red, frame=dusk)
+    sunset = pixel(580, 240, frame=dusk)
+    assert sunset[0] == 255 and abs(sunset[2] * 2 - sunset[1]) <= 1 and sunset[2] > 0, sunset
+    tinted = pixel(170, 400, frame=dusk)
+    assert 180 < tinted[0] < 255 and 0 < tinted[2] < 10, tinted
     # The ground recedes towards the horizon even at constant vertex z.
     assert pixel(400, 242)[2] > pixel(400, 260)[2] > 0
     pixel(400, 335, red)
@@ -164,22 +183,24 @@ HOST = ROOT / "build/a10-sdl-host"
                      "requires i386 runner, qemu-i386 and game files")
 class FlightTests(unittest.TestCase):
 
-    def cockpit(self, *sizes):
+    def cockpit(self, *sizes, clock_steps=0):
         read_fd, write_fd = os.pipe()
         keys, send = os.pipe2(os.O_NONBLOCK)
         with (os.fdopen(read_fd, 'rb') as frames, os.fdopen(write_fd, 'wb') as output,
               os.fdopen(keys, 'rb') as inputs, os.fdopen(send, 'wb', buffering=0) as events):
-            options = ["--resizable", "--input-fd", "0"] if sizes else []
+            options = ["--resizable"] if sizes else []
             with subprocess.Popen(
                     ["qemu-i386", RUNNER, GAME / "A10Cuba.exe", GAME / "A10Sim.dll",
                      "--run-entry", "--auto-accept", "--mission", "1", "--screen", "640x480",
-                     "--opengl", "--frame-fd", str(write_fd), *options], pass_fds=(write_fd,),
+                     "--opengl", "--frame-fd", str(write_fd), "--input-fd", "0", *options],
+                    pass_fds=(write_fd,),
                     stdin=inputs, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as game:
                 output.close()
                 results = []
                 expected = 640
+                key_frames = 0
                 try:
-                    for _ in range(40):
+                    for _ in range(40 + 4 * clock_steps):
                         tag, w, h = struct.unpack('<III', frames.read(12))
                         if tag == 0xa10f0002:
                             events.write(struct.pack('<4I', 7, w, 0, 0))
@@ -193,7 +214,7 @@ class FlightTests(unittest.TestCase):
                         frames.read(1024)
                         pixels = frames.read(w * h)
                         if tag != 0xa10f0005:
-                            self.assertFalse(results, "lost GL during resize")
+                            self.assertFalse(results, "lost GL during flight")
                             continue
                         words, tint = struct.unpack('<II', frames.read(8))
                         stream = frames.read(4 * words)
@@ -201,11 +222,20 @@ class FlightTests(unittest.TestCase):
                         # Allow initial panel setup and old frames in transit.
                         if w != expected or (not results and 2 not in mask):
                             continue
+                        if key_frames:
+                            if key_frames == 2:
+                                events.write(struct.pack('<4I', 1, ord('N'), 0, 0))
+                            key_frames -= 1
+                            continue
                         results.append((w, h, pixels, mask, stream, tint))
-                        if len(results) > len(sizes):
+                        if len(results) <= len(sizes):
+                            width, height, expected = sizes[len(results) - 1]
+                            events.write(struct.pack('<4I', 8, width, height, 0))
+                        elif len(results) <= len(sizes) + clock_steps:
+                            events.write(struct.pack('<4I', 1, ord('N'), 1, 0))
+                            key_frames = 3  # two frames down, two up
+                        else:
                             return results
-                        width, height, expected = sizes[len(results) - 1]
-                        events.write(struct.pack('<4I', 8, width, height, 0))
                     self.fail(f"no OpenGL cockpit at width {expected}")
                 finally:
                     game.terminate()
@@ -239,13 +269,28 @@ class FlightTests(unittest.TestCase):
         world, panel, glass, overlay = layers
         self.assertEqual(len(world), 1)
         self.assertGreater(len(panel), 15)
-        self.assertTrue(overlay)
+        # The primary surface's untouched black border isn't HUD ink.
+        self.assertNotIn(0, overlay)
+        self.assertEqual(mask[0], mask[w - 1])
         self.assertNotEqual(world, glass)
         self.assertEqual(glass, {pixel | tint for pixel in world})
 
         # Off-centre cockpit projection, before the game rounds depth.
         self.assertEqual(struct.unpack_from('<hhhhI', stream), (-1280, -424, 188, -188, 16))
+        skies, ground, exponents, depths = self.parse_stream(stream)
+        self.assertFalse(skies)
+        self.assertTrue(ground)
+        height, _, up, _ = ground[0]
+        self.assertGreater(height, 0)
+        self.assertGreater(up, 16000)  # level on the tarmac
+        self.assertLess(min(exponents), 0)
+        self.assertGreater(max(exponents), 0)
+        self.assertLess(min(depths), 0)  # includes vertices behind the eye
+        self.assertGreater(max(depths), 65535)  # distant terrain needs wide coordinates
+
+    def parse_stream(self, stream):
         offset = 12
+        skies = []
         depths = []
         exponents = set()
         ground = []
@@ -257,9 +302,12 @@ class FlightTests(unittest.TestCase):
                 if marker == 0:
                     exponents.add(exponent)
                 offset += 4
-            count = stream[offset]
-            self.assertTrue(3 <= count <= 150)
+            count, _, priority = struct.unpack_from('<BBh', stream, offset)
             offset += 4
+            if not camera and count == 1:
+                skies.append(priority)
+                continue
+            self.assertTrue(3 <= count <= 150)
             if camera:
                 if marker == 0x100:
                     ground.append(struct.unpack_from('<i3h', stream, offset))
@@ -270,14 +318,28 @@ class FlightTests(unittest.TestCase):
             else:
                 offset += 4 * count
         self.assertEqual(offset, len(stream))
-        self.assertTrue(ground)
-        height, _, up, _ = ground[0]
-        self.assertGreater(height, 0)
-        self.assertGreater(up, 16000)  # level on the tarmac
-        self.assertLess(min(exponents), 0)
-        self.assertGreater(max(exponents), 0)
-        self.assertLess(min(depths), 0)  # includes vertices behind the eye
-        self.assertGreater(max(depths), 65535)  # distant terrain needs wide coordinates
+        return skies, ground, exponents, depths
+
+    def test_clock_cycle(self):
+        levels = []
+        for step, (w, _, pixels, mask, stream, tint) in enumerate(self.cockpit(clock_steps=48)):
+            with self.subTest(step=step):
+                darkness, = struct.unpack_from('<H', stream, 10)
+                levels.append(darkness)
+                self.assertEqual(mask[0], 0)
+                self.assertEqual(mask[w - 1], 0)
+                self.assertEqual(pixels[0], pixels[w - 1])
+                # Only the marker and its tinted version should be left
+                # in the cockpit surface, even when the sky is flat.
+                self.assertEqual(set(pixels[:w // 4]), {pixels[0]})
+                self.assertEqual(pixels[mask.index(2)], pixels[0] | tint)
+                skies, _, _, _ = self.parse_stream(stream)
+                self.assertEqual(skies, [1] if darkness else [])
+        self.assertEqual(levels[0], 0)
+        self.assertEqual(levels[-1], 0)
+        night = levels.index(192)
+        self.assertTrue(any(0 < level < 192 for level in levels[:night]))
+        self.assertTrue(any(0 < level < 192 for level in levels[night:]))
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_live_cockpit(self):

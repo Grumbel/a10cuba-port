@@ -13,16 +13,18 @@
  * and 256 minus the scenario light level (high 16, zero in daylight).
  * The focal lengths are in quarter pixels at the near plane.
  * Screen polygons have {priority:16, palette:8, count:8} followed by
- * signed quarter-pixel pairs (x low, y high). Camera polygons have a
- * marker {exponent:16, zero:16}, the same header and signed 32-bit
- * x,y,z triples. Multiply by 2^exponent (signed) for world distances.
+ * signed quarter-pixel pairs (x low, y high). The reserved count
+ * LIVE_SKY denotes a full-viewport background with no pairs.
+ * Camera polygons have a marker {exponent:16, zero:16}, the same
+ * header and signed 32-bit x,y,z triples. Multiply by 2^exponent
+ * (signed) for world distances.
  * The ground backdrop uses LIVE_GROUND instead of the zero marker.
  * Its header is followed by the camera altitude and the world up
  * vector in eye space (Q14 x,y packed low first, then z in low 16).
  * Projection and near clipping use the original triples.
  * No guest addresses or ABI-dependent types cross the pipe. */
 #define A10_LIVE_FRAME 0xa10f0005u
-enum { LIVE_GROUND = 0x100, LIVE_GROUND_WORDS = 3 };
+enum { LIVE_SKY = 1, LIVE_GROUND = 0x100, LIVE_GROUND_WORDS = 3 };
 enum { LIVE_WORDS = 262144, LIVE_CORNERS = 150, LIVE_PROJECTION = 3 };
 enum { LIVE_WORLD, LIVE_PANEL, LIVE_GLASS, LIVE_OVERLAY };
 
