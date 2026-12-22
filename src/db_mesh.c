@@ -590,6 +590,34 @@ static int emit_pair(Mesh *mesh, int *vcap, int *tcap, const SlabEdge *left,
     return 0;
 }
 
+/* Edge order must stay fixed throughout a slab. Split it wherever two
+   edges cross in their interiors. Endpoints already supply a cut. */
+static int crossing_heights(const float *u, const float *v, int n, float **ys)
+{
+    int count = n, cap = n;
+    for (int i = 0; i < n; ++i) {
+        int a = (i + 1) % n;
+        if (v[i] == v[a]) continue;
+        double dx = (double)u[a] - u[i], dy = (double)v[a] - v[i];
+        for (int j = i + 2; j < n; ++j) {
+            int b = (j + 1) % n;
+            if (b == i || v[j] == v[b]) continue;
+            double ex = (double)u[b] - u[j], ey = (double)v[b] - v[j];
+            double det = dx * ey - dy * ex;
+            if (det == 0) continue;
+            double x = (double)u[j] - u[i], y = (double)v[j] - v[i];
+            double t = (x * ey - y * ex) / det;
+            double s = (x * dy - y * dx) / det;
+            if (t <= 0 || t >= 1 || s <= 0 || s >= 1) continue;
+            float *cuts = grow(*ys, count, &cap, sizeof(float));
+            if (!cuts) return -1;
+            *ys = cuts;
+            cuts[count++] = (float)(v[i] + t * dy);
+        }
+    }
+    return count;
+}
+
 static int triangulate(Mesh *mesh, int *vcap, int *tcap, const int *poly, int n,
                        Vec3 normal, bool lit, bool two_sided, Rgb color)
 {
@@ -669,11 +697,15 @@ static int triangulate(Mesh *mesh, int *vcap, int *tcap, const int *poly, int n,
     }
     int positive = area > 0.0f;
     int convex = 1;
+    /* A star can turn the same way at every corner. A convex outline
+       also has just one ascending and one descending chain. */
+    int rises = 0;
     for (int i = 0; i < n; ++i) {
         int ip = (i + n - 1) % n;
         int inx = (i + 1) % n;
+        if (v[ip] >= v[i] && v[inx] > v[i]) ++rises;
         float turn = (u[i] - u[ip]) * (v[inx] - v[i]) - (v[i] - v[ip]) * (u[inx] - u[i]);
-        if (turn * area < -eps * eps) {
+        if (rises > 1 || turn * area < -eps * eps) {
             convex = 0;
             break;
         }
@@ -684,9 +716,16 @@ static int triangulate(Mesh *mesh, int *vcap, int *tcap, const int *poly, int n,
         free(active);
         return fan_tris(mesh, tcap, poly, n, normal, lit, two_sided, color);
     }
-    qsort(ys, (size_t)n, sizeof(float), cmp_float);
+    int cuts = crossing_heights(u, v, n, &ys);
+    if (cuts < 0) {
+        free(u);
+        free(ys);
+        free(active);
+        return -1;
+    }
+    qsort(ys, (size_t)cuts, sizeof(float), cmp_float);
     int nys = 0;
-    for (int i = 0; i < n; ++i) {
+    for (int i = 0; i < cuts; ++i) {
         if (nys == 0 || ys[i] - ys[nys - 1] > eps) {
             ys[nys++] = ys[i];
         }

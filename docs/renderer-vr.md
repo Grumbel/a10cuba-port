@@ -391,6 +391,12 @@ static placements.
   shader uses clip coordinates `w = z` and `z_clip = z - 2 * near` so
   OpenGL clips triangles crossing the near plane and viewport edges.
   Point squares and other screen-space faces bypass perspective.
+* The sun is a single screen-space polygon that visits every third
+  vertex of an octagon. All eight corners turn in the same direction,
+  even though the edges cross. The triangulator checks for multiple
+  ascending chains before using a triangle fan. It splits the outline
+  at edge crossings as well as vertex heights so that pairing edges
+  from left to right preserves the gaps between the disc and the rays.
 * Aerial perspective uses distance from the eye. Camera units vary
   between models, so the runner sends a signed exponent with each
   camera polygon. As in the game's point sizing at `FUN_10033a90`,

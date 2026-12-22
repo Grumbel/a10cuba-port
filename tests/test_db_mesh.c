@@ -356,6 +356,33 @@ static void check_concave(void)
     mesh_free(&mesh);
 }
 
+/* The sun visits every third vertex of an octagon. Check the centre,
+   each ray and the gaps against the span filler's even-odd rule. */
+static void check_sun(void)
+{
+    const Vec3 star[] = {
+        {0, 10, 0}, {-7, -7, 0}, {10, 0, 0}, {-7, 7, 0},
+        {0, -10, 0}, {7, 7, 0}, {-10, 0, 0}, {7, -7, 0}
+    };
+    Mesh mesh = {0};
+    int vcap = 0, tcap = 0;
+    CHECK(mesh_append_face(&mesh, &vcap, &tcap, star, 8, (Rgb){0}) == 0);
+    for (float y = -9.75f; y < 10; y += 0.5f) {
+        for (float x = -9.875f; x < 10; x += 0.5f) {
+            int inside = 0;
+            for (int i = 0; i < 8; ++i) {
+                Vec3 a = star[i], b = star[(i + 1) % 8];
+                if ((a.y > y) != (b.y > y) &&
+                    x < a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y)) {
+                    inside ^= 1;
+                }
+            }
+            CHECK(covers_point(&mesh, x, y) == inside);
+        }
+    }
+    mesh_free(&mesh);
+}
+
 /* Square frame: the outline runs into the hole and back along the same edge. */
 static void check_frame(void)
 {
@@ -504,6 +531,7 @@ int main(void)
     check_negative_exponent();
     check_face_flags();
     check_concave();
+    check_sun();
     check_frame();
     check_points();
     check_hidden_pair();
