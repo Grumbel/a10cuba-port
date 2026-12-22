@@ -24,15 +24,19 @@ def send_frames():
         palette[4 * index:4 * index + 3] = bytes(rgb)
     pixels = bytes([1]) * width * height
     # Principal point (160,120), focal length 160 pixels, near plane z=16.
-    stream = bytearray(struct.pack('<hhhhI', -640, -480, 40, -40, 16))
+    darkness = 192 if os.environ.get('A10_TEST_NIGHT') == '1' else 0
+    stream = bytearray(struct.pack('<hhhhHH', -640, -480, 40, -40, 16, darkness))
 
     def face(priority, colour, *points):
         stream.extend(struct.pack('<BBH', len(points), colour, priority))
         for x, y in points:
             stream.extend(struct.pack('<hh', x, y))
 
-    def camera(priority, colour, *points):
-        stream.extend(struct.pack('<IBBh', 0, len(points), colour, priority))
+    def camera(priority, colour, *points, exponent=0, ground=None):
+        marker = 0x100 if ground else 0
+        stream.extend(struct.pack('<HhBBh', marker, exponent, len(points), colour, priority))
+        if ground:
+            stream.extend(struct.pack('<i3hxx', *ground))
         for point in points:
             stream.extend(struct.pack('<iii', *point))
 
@@ -47,6 +51,18 @@ def send_frames():
     # as far away, so the projected height halves from 80 to 40.
     camera(7, 3, (60000, 40000, 160000), (280000, 40000, 320000),
            (280000, -40000, 320000), (60000, -40000, 160000))
+    # One distant red strip in two model scales. Both halves must
+    # receive the same haze at equal distances from the optical axis.
+    camera(8, 3, (-128000, -60000, 160000), (0, -60000, 160000),
+           (0, -100000, 160000), (-128000, -100000, 160000))
+    camera(8, 3, (0, -3750, 10000), (8000, -3750, 10000),
+           (8000, -6250, 10000), (0, -6250, 10000), exponent=4)
+    # The same raw depth as the left half, but close to the eye.
+    camera(9, 3, (0, -60000, 160000), (20000, -60000, 160000),
+           (20000, -100000, 160000), (0, -100000, 160000), exponent=-5)
+    # A close backdrop representing level ground below the camera.
+    camera(10, 3, (20, 0, 160), (50, 0, 160), (50, -50, 160), (20, -50, 160),
+           ground=(3000, 0, 16384, 0))
     face(5, 2, (0, 0), (1120, 0), (1120, 960), (0, 960))
     camera(-1, 1, (-16, 12, 16), (16, 12, 16), (16, -12, 16), (-16, -12, 16))
     mask = bytearray(width * height)
@@ -73,7 +89,8 @@ def check(host):
         path = Path(tmp, 'flight.bmp')
         args = [host, '--game-dir', tmp, '--runner', sys.executable, '--no-qemu',
                 '--opengl', '--screen', '640x480', '--max-frames', '2', '--snapshot', path]
-        env = dict(os.environ, SDL_VIDEO_DRIVER='offscreen', SDL_AUDIO_DRIVER='dummy')
+        env = dict(os.environ, SDL_VIDEO_DRIVER='offscreen', SDL_AUDIO_DRIVER='dummy',
+                   A10_TEST_NIGHT='0')
         for incompatible in (['--stereo'], ['--eye-offset', '0'], ['--vr', '--stereo']):
             result = subprocess.run(args + incompatible, env=env, timeout=10)
             assert result.returncode == 2
@@ -85,16 +102,21 @@ def check(host):
             return 77
         assert result.returncode == 0, result.stderr
         bmp = path.read_bytes()
+        env['A10_TEST_NIGHT'] = '1'
+        subprocess.run(args, env=env, check=True, timeout=15)
+        night = path.read_bytes()
 
     start, = struct.unpack_from('<I', bmp, 10)
     w, h, _, bits = struct.unpack_from('<iiHH', bmp, 18)
     assert (w, abs(h), bits) == (640, 480, 32)
 
-    def pixel(x, y, expected):
+    def pixel(x, y, expected=None, *, frame=bmp):
         row = h - 1 - y if h > 0 else y
         offset = start + 4 * (row * w + x)
-        actual = tuple(bmp[offset:offset + 3][::-1])
-        assert actual == expected, (x, y, expected, actual)
+        actual = tuple(frame[offset:offset + 3][::-1])
+        if expected is not None:
+            assert actual == expected, (x, y, expected, actual)
+        return actual
 
     red, green, blue = (255, 0, 0), (0, 255, 0), (0, 0, 255)
     pixel(60, 60, red)
@@ -108,9 +130,26 @@ def check(host):
     pixel(479, 60, green)
     pixel(230, 300, green)  # clipped away
     pixel(270, 300, red)  # survives near clipping and wins over the screen layer
-    pixel(450, 180, red)
     pixel(540, 180, green)  # foreshortening
-    pixel(580, 240, red)
+    # Haze increases across a single sloping polygon.
+    near, far = pixel(450, 180), pixel(580, 240)
+    assert 255 > near[0] > far[0] > 0, (near, far)
+    assert far[2] > near[2] > near[1] > 0, (near, far)
+    # Night dims the blue contribution to a quarter of full daylight.
+    dark = pixel(580, 240, frame=night)
+    assert abs(dark[2] * 4 - far[2]) <= 3, (dark, far)
+    pixel(270, 300, red, frame=night)
+    # The ground recedes towards the horizon even at constant vertex z.
+    assert pixel(400, 242)[2] > pixel(400, 260)[2] > 0
+    pixel(400, 335, red)
+    left = pixel(260, 400)
+    assert left[0] > left[2] > left[1] > 0, left
+    pixel(377, 400, left)
+    pixel(330, 400, red)
+    pixel(90, 400, blue)  # panel over distant scenery
+    pixel(250, 400, blue)  # symbology over distant scenery
+    glass = pixel(170, 400)
+    assert 255 > glass[1] > glass[0] > glass[2] > 0, glass  # haze over yellow
     return 0
 
 
@@ -208,20 +247,35 @@ class FlightTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<hhhhI', stream), (-1280, -424, 188, -188, 16))
         offset = 12
         depths = []
+        exponents = set()
+        ground = []
         while offset < len(stream):
             camera = stream[offset] == 0
             if camera:
+                marker, exponent = struct.unpack_from('<Hh', stream, offset)
+                self.assertIn(marker, (0, 0x100))
+                if marker == 0:
+                    exponents.add(exponent)
                 offset += 4
             count = stream[offset]
             self.assertTrue(3 <= count <= 150)
             offset += 4
             if camera:
+                if marker == 0x100:
+                    ground.append(struct.unpack_from('<i3h', stream, offset))
+                    offset += 12
                 for _ in range(count):
                     depths.append(struct.unpack_from('<iii', stream, offset)[2])
                     offset += 12
             else:
                 offset += 4 * count
         self.assertEqual(offset, len(stream))
+        self.assertTrue(ground)
+        height, _, up, _ = ground[0]
+        self.assertGreater(height, 0)
+        self.assertGreater(up, 16000)  # level on the tarmac
+        self.assertLess(min(exponents), 0)
+        self.assertGreater(max(exponents), 0)
         self.assertLess(min(depths), 0)  # includes vertices behind the eye
         self.assertGreater(max(depths), 65535)  # distant terrain needs wide coordinates
 

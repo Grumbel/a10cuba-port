@@ -4,6 +4,7 @@
 #include "model_gl.h"
 #include "live_frame.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -286,6 +287,8 @@ struct GlView {
     bool owns_window;
     unsigned flight_prog, scene_prog, flight_tex[3];
     int u_tint, u_origin, u_focal, u_scale, u_eye;
+    int u_eye_light, u_flight_light, u_ground;
+    Vec3 ground;
     GlMesh stream;
     Mesh frame;
     int vcap, tcap;
@@ -1190,21 +1193,26 @@ int gl_view_present(GlView *view, const char *status, const char *help)
 }
 
 /* The flight mesh uses the three colour channels for palette index,
- * span priority and a flag selecting camera-space vertices. Use the
- * actual camera depth for perspective and near clipping. The original
+ * span priority and world units per camera unit (zero for screen
+ * polygons, negative for the ground backdrop). Keep the original depth
+ * for projection and near clipping. For the backdrop, intersect the
+ * eye ray with sea level by dividing by its drop in camera heights. The
  * painter's layers determine visibility, including coplanar decals. */
 static const char *SCENE_VS =
     "#version 330 core\n"
     "layout(location=0) in vec3 a_pos;\n"
     "layout(location=2) in vec3 a_face;\n"
-    "uniform vec3 origin, focal, scale;\n"
+    "uniform vec3 origin, focal, scale, ground;\n"
     "uniform bool eye;\n"
     "uniform sampler2D palette;\n"
     "flat out vec4 face;\n"
+    "out vec4 eye_position;\n"
     "void main() {\n"
+    "  eye_position = a_face.z < 0.0 ? vec4(a_pos, dot(a_pos, ground))\n"
+    "                                : vec4(a_pos * a_face.z, 1.0);\n"
     "  vec2 xy = a_pos.xy;\n"
     "  float w = 1.0, z = 0.0;\n"
-    "  if (a_face.z > 0.5) {\n"
+    "  if (a_face.z != 0.0) {\n"
     "    w = a_pos.z;\n"
     "    z = w - 2.0 * focal.z;\n"
     "    xy = xy * focal.xy + origin.xy * w;\n"
@@ -1219,16 +1227,29 @@ static const char *SCENE_VS =
     "  }\n"
     "}\n";
 
+#define AERIAL_PERSPECTIVE \
+    "uniform float daylight;\n" \
+    "vec3 aerial_perspective(vec3 colour, float haze) {\n" \
+    "  return mix(colour, vec3(0.50, 0.70, 0.92) * daylight, haze);\n" \
+    "}\n"
+
 static const char *SCENE_FS =
     "#version 330 core\n"
     "flat in vec4 face;\n"
+    "in vec4 eye_position;\n"
+    "uniform bool eye;\n"
     "out vec4 frag_color;\n"
+    AERIAL_PERSPECTIVE
     "void main() {\n"
-    "  frag_color = vec4(face.rgb, 1.0);\n"
+    "  float radius = length(eye_position.xyz) / max(eye_position.w, 1e-6);\n"
+    "  float range = max(radius - 12000.0, 0.0);\n"
+    "  float haze = 0.78 * (1.0 - exp2(-range / 190000.0));\n"
+    "  vec3 colour = eye ? aerial_perspective(face.rgb, haze) : vec3(face.rg, haze);\n"
+    "  frag_color = vec4(colour, 1.0);\n"
     "  gl_FragDepth = face.a;\n"
     "}\n";
 
-/* The mesh pass stores the index in R and coverage in G. Apply the
+/* The mesh pass stores index in R, coverage in G and haze in B. Apply the
  * glass bit to the newly rasterized index before looking up the colour.
  * Preserve the indexed frame wherever the sim painted 2D artwork. */
 static const char *FLIGHT_FS =
@@ -1237,16 +1258,20 @@ static const char *FLIGHT_FS =
     "out vec4 frag_color;\n"
     "uniform sampler2D world, picture, mask, palette;\n"
     "uniform int tint;\n"
+    AERIAL_PERSPECTIVE
     "void main() {\n"
     "  vec2 p = vec2(v_uv.x, 1.0 - v_uv.y);\n"
-    "  vec2 scene = texture(world, v_uv).rg;\n"
+    "  vec3 scene = texture(world, v_uv).rgb;\n"
+    "  float haze = 0.0;\n"
     "  int layer = int(round(texture(mask, p).r * 255.0));\n"
     "  int index = int(round(texture(picture, p).r * 255.0));\n"
     "  if (scene.g > 0.5 && (layer == 0 || layer == 2)) {\n"
     "    index = int(round(scene.r * 255.0));\n"
     "    if (layer == 2) index |= tint;\n"
+    "    haze = scene.b;\n"
     "  }\n"
-    "  frag_color = vec4(texelFetch(palette, ivec2(index, 0), 0).rgb, 1.0);\n"
+    "  vec3 colour = texelFetch(palette, ivec2(index, 0), 0).rgb;\n"
+    "  frag_color = vec4(aerial_perspective(colour, haze), 1.0);\n"
     "}\n";
 
 /* VR uses the compatibility pipeline for spans and late composition. */
@@ -1278,6 +1303,8 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     v->gl.UseProgram(v->scene_prog);
     v->gl.Uniform1i(uniform_of(v, v->scene_prog, "palette"), 3);
     v->u_eye = uniform_of(v, v->scene_prog, "eye");
+    v->u_eye_light = uniform_of(v, v->scene_prog, "daylight");
+    v->u_ground = uniform_of(v, v->scene_prog, "ground");
     v->u_origin = uniform_of(v, v->scene_prog, "origin");
     v->u_focal = uniform_of(v, v->scene_prog, "focal");
     v->u_scale = uniform_of(v, v->scene_prog, "scale");
@@ -1285,6 +1312,7 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     for (int i = 0; i < 4; ++i)
         v->gl.Uniform1i(uniform_of(v, v->flight_prog, samplers[i]), i);
     v->u_tint = uniform_of(v, v->flight_prog, "tint");
+    v->u_flight_light = uniform_of(v, v->flight_prog, "daylight");
     v->gl.GenTextures(3, v->flight_tex);
     flight_end(v);
     if (gl_ok(v, "flight setup") != 0) {
@@ -1298,14 +1326,37 @@ static int flight_mesh(GlView *v, const uint32_t *words, unsigned count)
 {
     Mesh *mesh = &v->frame;
     mesh->nverts = mesh->ntris = 0;
-    if (count <= LIVE_PROJECTION || count > LIVE_WORDS || !words[2] || words[2] > 32767) {
+    if (count <= LIVE_PROJECTION || count > LIVE_WORDS ||
+        (int16_t)words[2] <= 0 || (words[2] >> 16) > 256) {
         SDL_SetError("bad live projection");
         return -1;
     }
     for (unsigned i = LIVE_PROJECTION; i < count;) {
-        bool camera = words[i] == 0;
+        uint32_t marker = words[i];
+        bool camera = marker == LIVE_GROUND || (marker & 0xffff) == 0;
         if (camera) ++i;
         uint32_t header = i < count ? words[i++] : 0;
+        float scale = 0.0f;
+        if (marker == LIVE_GROUND) {
+            if (count - i < LIVE_GROUND_WORDS) {
+                SDL_SetError("missing live ground plane");
+                return -1;
+            }
+            float height = fmaxf(1.0f, (int32_t)words[i]);
+            float down = -1.0f / (16384.0f * height);
+            v->ground = (Vec3){down * (int16_t)words[i + 1],
+                               down * (int16_t)(words[i + 1] >> 16),
+                               down * (int16_t)words[i + 2]};
+            scale = -1.0f;
+            i += LIVE_GROUND_WORDS;
+        } else if (camera) {
+            int exponent = (int16_t)(marker >> 16);
+            if (exponent < -31 || exponent > 31) {
+                SDL_SetError("bad live camera scale");
+                return -1;
+            }
+            scale = ldexpf(1.0f, exponent);
+        }
         unsigned n = header & 255;
         if (n < 3 || n > LIVE_CORNERS || n * (camera ? 3 : 1) > count - i) {
             SDL_SetError("bad live polygon size");
@@ -1313,7 +1364,7 @@ static int flight_mesh(GlView *v, const uint32_t *words, unsigned count)
         }
         /* The span resolver chooses the greatest signed priority. */
         float depth = (32767 - (int16_t)(header >> 16)) / 65535.0f;
-        Rgb index = {((header >> 8) & 255) / 255.0f, depth, camera};
+        Rgb index = {((header >> 8) & 255) / 255.0f, depth, scale};
         Vec3 corners[LIVE_CORNERS];
         for (unsigned k = 0; k < n; ++k) {
             if (camera) {
@@ -1346,6 +1397,11 @@ static int flight_snapshot(GlView *v, const char *path, int w, int h)
     return ok ? 0 : -1;
 }
 
+static float flight_daylight(const uint32_t *words)
+{
+    return 1.0f - (words[2] >> 16) / 256.0f;
+}
+
 /* The desktop needs indices until the HUD glass pass. VR composites
  * the panel later and needs RGB with row zero at the texture bottom. */
 static void flight_scene(GlView *v, int width, int height, const unsigned char *palette,
@@ -1362,7 +1418,9 @@ static void flight_scene(GlView *v, int width, int height, const unsigned char *
     v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     v->gl.UseProgram(v->scene_prog);
     v->gl.Uniform1i(v->u_eye, eye);
-    float near_z = (float)words[2];
+    v->gl.Uniform3f(v->u_ground, v->ground.x, v->ground.y, v->ground.z);
+    if (eye) v->gl.Uniform1f(v->u_eye_light, flight_daylight(words));
+    float near_z = (uint16_t)words[2];
     v->gl.Uniform3f(v->u_origin, -(int16_t)words[0] * 0.25f - 0.5f,
                    -(int16_t)(words[0] >> 16) * 0.25f + 0.5f, 0);
     v->gl.Uniform3f(v->u_focal, (int16_t)words[1] * near_z * 0.25f,
@@ -1405,6 +1463,7 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     v->gl.Viewport((int)dest->x, h - dh - (int)dest->y, dw, dh);
     v->gl.UseProgram(v->flight_prog);
     v->gl.Uniform1i(v->u_tint, (int)tint);
+    v->gl.Uniform1f(v->u_flight_light, flight_daylight(words));
     v->gl.BindTexture(GL_TEXTURE_2D, v->color);
     for (int i = 0; i < 2; ++i) {
         v->gl.ActiveTexture(GL_TEXTURE0 + 1 + i);

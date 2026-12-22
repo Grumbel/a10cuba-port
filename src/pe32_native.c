@@ -1373,7 +1373,7 @@ static void vr_viewport(u8 *view, u8 *pixmap, const struct vr_eye *eye)
 static struct {
     u8 *image, *target;
     const u8 *face;
-    int wide_coords;
+    int wide_coords, world_exponent, ground;
     u32 count, words[LIVE_WORDS];
     u32 saved, clipped[LIVE_WORDS];
     u32 width, height;
@@ -1470,12 +1470,19 @@ static int live_camera_polygon(const u8 *record)
     const u32 capacity = (0xb78c8 - 0xb49e8) / 8;
     const u8 *indices = (const u8 *)read32(live.face + 8);
     u16 count = read16(live.face + 6);
+    u32 size = 2u + 3u * count + (live.ground ? LIVE_GROUND_WORDS : 0);
     if (!indices || count < 3 || count > LIVE_CORNERS ||
-        2u + 3u * count > LIVE_WORDS - live.count) return 0;
+        size > LIVE_WORDS - live.count) return 0;
 
     u32 *out = live.words + live.count;
-    *out++ = 0;
+    *out++ = live.ground ? LIVE_GROUND : (u32)live.world_exponent << 16;
     *out++ = live_header(record, count);
+    if (live.ground) {
+        const u8 *pose = live.image + 0xb1920;
+        *out++ = read32(pose + 0x18);
+        *out++ = read16(pose + 4) | ((u32)read16(pose + 10) << 16);
+        *out++ = read16(pose + 16);
+    }
     for (u32 i = 0; i < count; ++i) {
         u16 index = read16(indices + i * 2);
         if (index >= capacity) return 0;
@@ -1483,7 +1490,7 @@ static int live_camera_polygon(const u8 *record)
         for (u32 j = 0; j < 3; ++j)
             *out++ = live.wide_coords ? read32(v + 4 * j) : (u32)(short)read16(v + 2 * j);
     }
-    live.count += 2 + 3 * count;
+    live.count += size;
     return 1;
 }
 
@@ -1584,6 +1591,18 @@ live_clip(u8 *p, const u8 *stack, u8 *record, u32 colour, u32 count, const short
     int special = site == SPECIAL16 || site == SPECIAL32;
     live.face = (const u8 *)read32(stack + 0x14 + (special ? 0x14 : 0x1c));
     live.wide_coords = site == MODEL32 || site == SPECIAL32;
+    /* Both walkers save the model at esp+0x28. The special helpers
+     * add 0x10 bytes of locals and registers plus the 0x14-byte call.
+     * Undo the model quantization and current projection shift as
+     * the game's point-size calculation does in FUN_10033a90. */
+    const u8 *walker = stack + 0x14 + (special ? 0x24 : 0);
+    const u8 *model = (const u8 *)read32(walker + 0x28);
+    live.world_exponent = (short)read16(live.image + 0xb8240) - (short)read16(model + 0x20);
+    /* FUN_10030d20 selects a camera-relative ground mesh by altitude.
+     * Its vertices describe the horizon, not distances to the ground. */
+    const u8 *scenario = (const u8 *)read32(live.image + 0xbe5f8);
+    u16 level = scenario ? read16(scenario + 0x33c) : 4;
+    live.ground = level < 4 && read32(model + 10) == read32(scenario + 0x4e + 4 * level);
     u8 *result = clip(p, 0, record, colour, count, xy);
     live.face = 0;
     return result;
@@ -1676,6 +1695,12 @@ static void __attribute__((fastcall)) live_fill(u8 *p)
      * before resolution. Span colours contain two copies of the index. */
     u8 backdrop[12];
     if (p == live.target && live.saved) {
+        /* The scenario fades daylight from 256 down to 64 at night. */
+        const u8 *scenario = (const u8 *)read32(live.image + 0xbe5f8);
+        if (scenario) {
+            unsigned light = read16(scenario + 0x35e);
+            if (light < 256) live.words[2] |= (256 - light) << 16;
+        }
         short w = read16(p + 0xc) * 4 - 1, h = read16(p + 0xe) * 4 - 1;
         short quad[] = {0,0, w,0, w,h, 0,h};
         sim_polygon draw = (sim_polygon)(live.image + 0x1c9b0);

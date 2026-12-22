@@ -391,16 +391,33 @@ static placements.
   shader uses clip coordinates `w = z` and `z_clip = z - 2 * near` so
   OpenGL clips triangles crossing the near plane and viewport edges.
   Point squares and other screen-space faces bypass perspective.
-* Camera units vary between models. The fragment shader writes the
-  face priority to the depth buffer independently of perspective.
+* Aerial perspective uses distance from the eye. Camera units vary
+  between models, so the runner sends a signed exponent with each
+  camera polygon. As in the game's point sizing at `FUN_10033a90`,
+  the exponent is the current shift at `0x100b8240` minus the model's
+  quantization exponent at +0x20. Multiplying the camera position by
+  two to this power restores world units. The fragment shader takes
+  the length of the interpolated position so that large terrain faces
+  fade smoothly. The first 12,000 units stay clear. Over the next
+  190,000 units the blue blend reaches half its 78% limit. The scenario
+  light level at +0x35e dims the blue towards night. Screen-space
+  polygons lack distance information and keep their palette colours.
+* The ground backdrop selected by `FUN_10030d20` follows the camera.
+  Using its mesh coordinates would leave a clear strip behind distant
+  terrain. For these faces the runner supplies the camera altitude
+  and world up vector in eye space. The shader estimates distance by
+  intersecting each view ray with a flat plane at sea level.
+* The fragment shader writes the face priority to the depth buffer
+  independently of perspective.
   `FUN_10051dc0` chooses the highest priority among overlapping faces.
   This preserves the game's ordering even when a later submission
-  belongs behind an earlier one. The framebuffer
-  holds palette indices and a coverage flag. A full-screen pass keeps the
-  panel and overlays, applies the glass bit to the GL image and looks
-  up the current palette. Areas without geometry show the flat
-  background index. Flight snapshots
-  capture the composited window including letterboxing.
+  belongs behind an earlier one. The framebuffer holds palette indices,
+  coverage and the haze amount. A full-screen pass applies the glass
+  bit to the world index, looks up the current palette and blends in
+  the haze. VR applies the same blend directly to each eye's colours.
+  The panel and overlays stay clear. Areas without geometry show the flat
+  background index. Flight snapshots capture the composited window
+  including letterboxing.
 * The game still culls geometry and rejects faces before capture. The
   stream only covers the current view and can differ from the original
   along edges because of projection and rasterization precision. OpenXR
@@ -408,7 +425,8 @@ static placements.
   requires the software renderer.
 
 CTest's `flight-gl` checks perspective, near clipping, mixed screen and
-camera priorities, and overlay masks using synthetic frames.
+camera priorities, haze across model scales and light levels, and overlay
+masks using synthetic frames.
 With local game files, `python3 -m unittest discover -s tests -v` also
 checks the camera stream, background and HUD tint across live resizes
 and verifies that terrain fills the lower corners of a widescreen window.
