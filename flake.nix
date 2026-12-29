@@ -99,6 +99,21 @@
         program = "${runner}/bin/a10cuba-native";
         meta.description = "Inspect original A-10 Cuba PE32 modules with the native i386 bootstrap";
       };
+      packages.x86_64-linux.a10attack-basilisk = let
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      in pkgs.writeShellApplication {
+        name = "a10attack-basilisk";
+        runtimeInputs = with pkgs; [ basiliskii coreutils hfsutils python3 unar unzip util-linux ];
+        text = ''
+          export A10_MACBINARY=${./tools/macbinary.py}
+          ${builtins.readFile ./scripts/a10attack-basilisk.sh}
+        '';
+      };
+      apps.x86_64-linux.a10attack-basilisk = {
+        type = "app";
+        program = "${self.packages.x86_64-linux.a10attack-basilisk}/bin/a10attack-basilisk";
+        meta.description = "Run the Mac game A-10 Attack! in Basilisk II";
+      };
       packages.x86_64-linux.a10mesh = let
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
       in pkgs.writeShellApplication {

@@ -128,4 +128,24 @@ objects.
 | QEMU `mac99` or `g3beige` | Mac OS installation disc | Uses OpenBIOS, no Mac ROM |
 | QEMU `q800` | Quadra 800 ROM and Mac OS | |
 
-No Mac ROM or Mac OS disc was found on the development machine.
+## Running it in Basilisk II
+
+```sh
+nix run .#a10attack-basilisk -- --rom /path/to/mac.rom
+```
+
+Run it from the port directory. The first run copies the System 7.0.1 image
+from `../AppleMacintoshSystem701.zip`, unpacks `../mac/a10_attack.sit` onto a
+40 MB HFS disk with both forks intact, and keeps a copy of the ROM. Later
+runs need no arguments. `--system` and `--game` select other sources, and
+`--prepare` stops before the emulator starts.
+
+Disks, settings and parameter RAM live in XDG state under
+`a10attack-basilisk/`, the ROM in XDG data under the same name. Pilots and
+scores are saved on the disk images; existing images are never rebuilt. The
+settings are a 68030 Mac IIci with an FPU, 32 MB of memory and a 640 by 480,
+256 colour screen. A IIci ROM is 512 KB and starts with `368CADFE`.
+
+**Tested so far:** the disks build, and the forks, types and creators read
+back identical. Basilisk starts and rejects a blank test ROM. Booting System
+7 and starting the game are untested because no Mac ROM was available.
