@@ -8,7 +8,8 @@ Usage: a10attack-basilisk [--rom FILE] [--system ZIP_OR_IMG] [--game SIT] [--pre
 Run the Mac game A-10 Attack! in Basilisk II.
   --rom FILE    Mac ROM, needed once; a copy is kept in the data directory.
                 A 512 KB Mac IIci ROM matches the default settings.
-  --system FILE System 7 disk image, or a zip containing one (first run)
+  --system FILE System 7 disk image, or a zip containing one (first run).
+                It must support a color Mac; docs/mac-attack.md has the steps
   --game FILE   a10_attack.sit, version 1.5 (first run)
   --prepare     build the disks and stop
 USAGE
@@ -51,15 +52,18 @@ temporary=$(mktemp -d "$state/.setup.XXXXXXXX")
 trap 'rm -rf -- "$temporary"' EXIT
 
 if [[ ! -e $state/system.img ]]; then
-  system=${system:-$PWD/../AppleMacintoshSystem701.zip}
+  if [[ -z $system ]]; then
+    printf 'No startup disk yet. Pass a System 7 disk image with --system FILE.\n' >&2
+    exit 1
+  fi
   if [[ ! -f $system ]]; then
-    printf 'System 7 image not found: %s (use --system)\n' "$system" >&2
+    printf 'System 7 image not found: %s\n' "$system" >&2
     exit 1
   fi
   if [[ $system == *.zip ]]; then
     unzip -p "$system" '*.img' > "$temporary/system.img"
   else
-    cp -- "$system" "$temporary/system.img"
+    cp --sparse=always -- "$system" "$temporary/system.img"
   fi
   # HFS volumes have the signature "BD" at offset 1024.
   if [[ $(dd if="$temporary/system.img" bs=1 skip=1024 count=2 status=none) != BD ]]; then
@@ -116,13 +120,15 @@ fi
 
 # Keep Basilisk's preferences and parameter RAM away from ~/.config/BasiliskII.
 export XDG_CONFIG_HOME=$state/config
-mkdir -p -- "$XDG_CONFIG_HOME/BasiliskII"
+# Basilisk shares the whole host file system unless extfs names a directory.
+mkdir -p -- "$XDG_CONFIG_HOME/BasiliskII" "$state/shared"
 if [[ ! -e $state/prefs ]]; then
   cat > "$state/prefs" <<PREFS
 disk $state/system.img
 disk $state/game.img
+extfs $state/shared
 rom $data/mac.rom
-screen win/640/480
+screen win/800/600
 displaycolordepth 8
 ramsize 33554432
 modelid 5

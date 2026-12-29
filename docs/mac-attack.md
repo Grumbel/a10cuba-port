@@ -3,9 +3,9 @@
 Findings from the Mac archives in the workspace directory `mac/`. Game data
 and the extracted files stay out of Git.
 
-**Status:** the Mac game has not run yet, in any emulator. The databases
-can be converted and viewed. Everything below about behaviour comes from the
-files and the 1995 manual, not from a running game.
+**Status:** version 1.5 runs in Basilisk II with System 7.5.3 and a Mac IIci
+ROM. The menus, the Tactical Map and 3D flight work. See
+[Running it in Basilisk II](#running-it-in-basilisk-ii).
 
 ## Which files to use
 
@@ -124,28 +124,64 @@ objects.
 | Emulator | Needs | Notes |
 |---|---|---|
 | [Executor 2000](https://github.com/autc04/executor) | nothing from Apple | Reimplements Mac OS, 68k and PowerPC. Not in nixpkgs (`executor` there is a Python library); its flake builds from source. Compatibility with this game is unknown |
-| Basilisk II (`nixpkgs#basiliskii`) | 68k Mac ROM and System 7 | The conventional choice for this game |
+| Basilisk II (`nixpkgs#basiliskii`) | 68k Mac ROM and System 7 | Works, see below |
 | QEMU `mac99` or `g3beige` | Mac OS installation disc | Uses OpenBIOS, no Mac ROM |
 | QEMU `q800` | Quadra 800 ROM and Mac OS | |
 
 ## Running it in Basilisk II
 
 ```sh
-nix run .#a10attack-basilisk -- --rom /path/to/mac.rom
+nix run .#a10attack-basilisk
 ```
 
-Run it from the port directory. The first run copies the System 7.0.1 image
-from `../AppleMacintoshSystem701.zip`, unpacks `../mac/a10_attack.sit` onto a
-40 MB HFS disk with both forks intact, and keeps a copy of the ROM. Later
-runs need no arguments. `--system` and `--game` select other sources, and
-`--prepare` stops before the emulator starts.
+The first run needs a startup disk and a ROM, and must start in the port
+directory to find `../mac/a10_attack.sit` (or pass `--game`):
 
-Disks, settings and parameter RAM live in XDG state under
-`a10attack-basilisk/`, the ROM in XDG data under the same name. Pilots and
-scores are saved on the disk images; existing images are never rebuilt. The
-settings are a 68030 Mac IIci with an FPU, 32 MB of memory and a 640 by 480,
-256 colour screen. A IIci ROM is 512 KB and starts with `368CADFE`.
+```sh
+nix run .#a10attack-basilisk -- --system system.img --rom "368CADFE - Mac IIci.ROM"
+```
 
-**Tested so far:** the disks build, and the forks, types and creators read
-back identical. Basilisk starts and rejects a blank test ROM. Booting System
-7 and starting the game are untested because no Mac ROM was available.
+It unpacks the game onto a 40 MB HFS disk with both forks intact and keeps
+copies of the startup disk and ROM. `--prepare` stops before the emulator
+starts. Disks, settings and parameter RAM live in XDG state under
+`a10attack-basilisk/`, the ROM in XDG data under the same name. Existing
+images are never rebuilt. The settings are a 68030 Mac IIci with an FPU, 32 MB
+of memory and an 800 by 600 screen; edit `prefs` there to change them.
+The Mac's "Unix" disk is the `shared` directory next to it. Without an
+explicit `extfs` line Basilisk would share the whole host file system.
+
+In the Mac, open the `A-10 Attack` disk, the folder, then `A-10 Attack! 1.5`.
+On the first start let it switch to 256 colours. Shut down with Special >
+Shut Down so the disks stay consistent.
+
+**Keys:** Alt is Command and Super is Option. In flight the mouse is the
+stick, `=` starts the engines and raises the throttle, `-` lowers it, and
+`1`, `2`, `3` select cockpit, panel and chase view. The keypad `+` did not
+work as throttle. To add waypoints, choose New Waypoints from the arrow in a
+chit's corner, pick the waypoint tool, click the first waypoint, then click
+the map with Super held.
+
+### Making the startup disk
+
+The Internet Archive image `System7_0_1.img` does not work: it is a "Minimal"
+installation whose only model patches are for the Mac Plus. System 7.5.3 is
+still on Apple's server, under
+`https://download.info.apple.com/Apple_Support_Area/Apple_Software_Updates/English-North_American/Macintosh/`:
+
+- `System/Older_System/System_7.5_Version_7.5.3/System_7.5.3_01of19.smi.bin`,
+  then `02of19.part.bin` to `19of19.part.bin`
+- `Utilities/Network_Access_Disk_7.5.sea.bin`, a boot floppy for any Mac
+
+1. Unpack the floppy with `unar` and drop the first 84 bytes of
+   `Network Access.image` (a Disk Copy 4.2 header).
+2. Create a 40 MB HFS image with `hformat` and copy the 19 parts onto it with
+   `hcopy -m`. Create an empty 200 MB one for the installation.
+3. Boot Basilisk from the floppy (`floppy` in the preferences) with both
+   disks attached. Open part 1, accept Apple's license, start Install System
+   Software, use Switch Disk to select the empty disk, and install.
+4. Shut down and pass the installed image to `--system`.
+
+**Tested:** booting, the title and mission screens, the live map of "Prelude
+to War", adding waypoints to an A-10, the external view of that aircraft, and
+a Quick Start take-off. **Not tested:** sound, joysticks, saving pilots,
+completing a mission, the loadout window and version 1.1.
