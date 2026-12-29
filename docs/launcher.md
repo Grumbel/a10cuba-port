@@ -1,9 +1,31 @@
 # Native launcher notes
 
-`nix run . -- [--mission N] [--scale N] ...` runs the original game.
+`nix run .` opens the start window (`src/start_menu.c`). It lists A-10 Cuba!
+and the Mac theaters with their missions and briefings, and starts a mission
+directly or through the [Tactical Map](tactical-map.md).
+
+## Game files
+
+Each game needs one file, once:
+
+| Game | File |
+|---|---|
+| A-10 Cuba! | CD image, such as `A-10 Cuba! (1996)(Activision).iso`, or a folder with `A10Cuba.exe` |
+| Germany, Red Flag, Quick Start | `a10_attack.sit` (A-10 Attack! 1.1 or 1.5), or a folder with the unpacked game. A-10 Cuba! is needed as well |
+
+Drop the file on the window, press "Add game file" or use `--import FILE`.
+The current folder, its parent, `../mac`, `data/disc` and `~/Downloads` are
+searched for files with such names while a game is missing. `tools/a10import.py` does
+the unpacking and explains what is wrong with a file it cannot use.
+
+## Options
+
+`--mission`, `--plan`, `--theater`, `--game-dir`, `--vr` and `--no-menu` skip the
+start window.
 
 - `--plan` opens the [Tactical Map](tactical-map.md) first.
-- `--theater FILE` flies a [theater of the Mac game](mac-attack.md#flying-the-theaters-in-the-native-port).
+- `--theater NAME` flies `germany`, `redflag` or `quickstart` from the
+  [Mac game](mac-attack.md#flying-the-theaters-in-the-native-port).
 - `--mission N` picks list entry N (1-16: Training 1-4, then Missions 01-12,
   so 5 is Airstrike and 16 is Canyon Run) and skips the mission screen.
   Without it the runner shows a native mission screen (`src/ui_screens.c`)

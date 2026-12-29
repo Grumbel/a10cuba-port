@@ -40,6 +40,11 @@ int ui_mission_button_at(int x, int y)
     return UI_BTN_NONE;
 }
 
+static int mission_count(const struct ui_mission_state *s)
+{
+    return s->count ? s->count : UI_MISSION_COUNT;
+}
+
 int ui_mission_row_at(const struct ui_mission_state *s, int x, int y)
 {
     int row;
@@ -47,7 +52,7 @@ int ui_mission_row_at(const struct ui_mission_state *s, int x, int y)
         return -1;
     }
     row = s->top + (y - ui_mission_list.y) / UI_LIST_ROW_H;
-    return row < UI_MISSION_COUNT ? row : -1;
+    return row < mission_count(s) ? row : -1;
 }
 
 void ui_mission_select(struct ui_mission_state *s, int index)
@@ -55,8 +60,8 @@ void ui_mission_select(struct ui_mission_state *s, int index)
     if (index < 0) {
         index = 0;
     }
-    if (index >= UI_MISSION_COUNT) {
-        index = UI_MISSION_COUNT - 1;
+    if (index >= mission_count(s)) {
+        index = mission_count(s) - 1;
     }
     s->selected = index;
     if (index < s->top) {

@@ -40,6 +40,7 @@ extern const struct ui_rect ui_mission_list, ui_mission_briefing,
 struct ui_mission_state {
     int selected;       /* 0..UI_MISSION_COUNT-1 */
     int top;            /* first visible row */
+    int count;          /* rows in the list; 0 means UI_MISSION_COUNT */
 };
 
 int ui_point_in(const struct ui_rect *r, int x, int y);

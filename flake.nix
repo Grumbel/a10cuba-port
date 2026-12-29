@@ -33,9 +33,10 @@
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
       in pkgs.writeShellApplication {
         name = "a10cuba";
-        runtimeInputs = with pkgs; [ coreutils findutils gnugrep p7zip qemu-user python3 ];
+        runtimeInputs = with pkgs; [ coreutils findutils p7zip qemu-user python3 unar ];
         text = ''
           export A10_MISSION_PLANNER=${self.packages.x86_64-linux.a10-mission-planner}/bin/a10-mission-planner
+          export A10_START_MENU=${self.packages.x86_64-linux.a10-mission-planner}/bin/a10-start-menu
           export A10_UI_TOOLS=${./tools}
           export A10_PE32_NATIVE_BIN=${self.packages.x86_64-linux.a10cuba-native}/bin/a10-pe32-native
           export A10_SDL_HOST=${self.packages.x86_64-linux.a10cuba-sdl-host}/bin/a10-sdl-host
@@ -185,10 +186,11 @@
         nativeBuildInputs = with pkgs; [ cmake pkg-config ];
         buildInputs = [ pkgs.sdl3 ];
         cmakeFlags = [ "-DBUILD_TESTING=OFF" ];
-        buildFlags = [ "a10-mission-planner" ];
+        buildFlags = [ "a10-mission-planner" "a10-start-menu" ];
         installPhase = ''
           runHook preInstall
           install -Dm755 a10-mission-planner "$out/bin/a10-mission-planner"
+          install -Dm755 a10-start-menu "$out/bin/a10-start-menu"
           runHook postInstall
         '';
         meta = {
@@ -214,6 +216,7 @@
             gcc
             gdb
             ninja
+            unar
             p7zip
             pkg-config
             python3

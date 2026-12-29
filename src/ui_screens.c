@@ -13,6 +13,7 @@
 
 const char *ui_snapshot_path;
 int (*ui_frame_hook)(SDL_Renderer *renderer);
+const char *ui_theater_dir;
 
 static void present(SDL_Renderer *renderer)
 {
@@ -90,6 +91,65 @@ static void free_assets(struct ui_assets *a)
     }
 }
 
+/* A text file of the theater, for as long as it stays the same one. */
+static const char *theater_text(const char *file)
+{
+    static char loaded[4096], *text;
+    char path[4096];
+    snprintf(path, sizeof path, "%s/%s", ui_theater_dir, file);
+    if (!text || strcmp(path, loaded)) {
+        SDL_free(text);
+        text = SDL_LoadFile(path, NULL);
+        if (!text) text = SDL_strdup("");
+        snprintf(loaded, sizeof loaded, "%s", path);
+    }
+    return text;
+}
+
+/* Title of a mission list entry, or null for Cuba's own. */
+static const char *theater_title(int index)
+{
+    static char titles[16][40];
+    static int count = -1;
+    if (count < 0) {
+        const char *p = ui_theater_dir ? theater_text("titles.txt") : "";
+        for (count = 0; *p && count < 12; ++count) {
+            size_t n = strcspn(p, "\n");
+            snprintf(titles[count], sizeof titles[0], "%.*s", (int)n, p);
+            p += n + (p[n] == '\n');
+        }
+    }
+    index -= UI_TRAINING_COUNT;
+    return index >= 0 && index < count ? titles[index] : NULL;
+}
+
+int ui_wrap_text(SDL_Renderer *r, const char *p, float x, float y, int columns,
+                 int first, int rows)
+{
+    char line[128];
+    int n = 0;
+    if (columns > (int)sizeof line / 2) columns = (int)sizeof line / 2;
+    while (*p) {
+        const char *end = p, *stop = NULL;
+        int width = 0;
+        while (*end && *end != '\n' && width < columns) {
+            if (*end == ' ') stop = end;
+            do ++end; while ((*end & 0xc0) == 0x80);    /* UTF-8 */
+            ++width;
+        }
+        if (*end && *end != '\n' && *end != ' ' && stop && stop > p) end = stop;
+        if (n >= first && n < first + rows) {
+            snprintf(line, sizeof line, "%.*s", (int)(end - p), p);
+            SDL_RenderDebugText(r, x, y + 9 * (float)(n - first), line);
+        }
+        ++n;
+        p = end;
+        if (*p == ' ') ++p;
+        if (*p == '\n') ++p;
+    }
+    return n;
+}
+
 /* Button name stems per mission-list button (bitmap NAME + U/F/D). */
 static const char *const button_stem[UI_BTN_COUNT] = {
     "MISWEAPONS", "MISMAP", "MISCANCEL", "MISOK"
@@ -155,7 +215,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                       int *value)
 {
     struct ui_assets a = {0};
-    struct ui_mission_state st = {0, 0};
+    struct ui_mission_state st = {0, 0, 0};
     int hover = UI_BTN_NONE, pressed = UI_BTN_NONE, kbd_focus = UI_BTN_OK;
     int result = 0, running = 1;
     a.renderer = renderer;
@@ -163,6 +223,9 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
     if (!asset(&a, "142") || !asset(&a, "MISLISTDS")) {
         free_assets(&a);
         return -1;
+    }
+    if (theater_title(UI_TRAINING_COUNT)) {
+        for (st.count = UI_TRAINING_COUNT; theater_title(st.count); ++st.count) {}
     }
     ui_mission_select(&st, initial);
     *value = -1;
@@ -185,7 +248,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                 case SDLK_PAGEUP: ui_mission_move(&st, -UI_LIST_ROWS); break;
                 case SDLK_PAGEDOWN: ui_mission_move(&st, UI_LIST_ROWS); break;
                 case SDLK_HOME: ui_mission_select(&st, 0); break;
-                case SDLK_END: ui_mission_select(&st, UI_MISSION_COUNT - 1); break;
+                case SDLK_END: ui_mission_select(&st, st.count ? st.count - 1 : UI_MISSION_COUNT - 1); break;
                 case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
                     *value = st.selected; result = 1; running = 0; break;
                 case SDLK_ESCAPE:
@@ -193,7 +256,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                 case SDLK_W:
                     *value = 0x100 | st.selected; result = 1; running = 0; break;
                 case SDLK_M:
-                    if (!map_screen(&a, st.selected)) { result = 0; running = 0; }
+                    if (!theater_title(st.selected) && !map_screen(&a, st.selected)) { result = 0; running = 0; }
                     break;
                 default: break;
                 }
@@ -209,7 +272,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                 case SDL_GAMEPAD_BUTTON_NORTH:
                     *value = 0x100 | st.selected; result = 1; running = 0; break;
                 case SDL_GAMEPAD_BUTTON_WEST:
-                    if (!map_screen(&a, st.selected)) { result = 0; running = 0; }
+                    if (!theater_title(st.selected) && !map_screen(&a, st.selected)) { result = 0; running = 0; }
                     break;
                 default: break;
                 }
@@ -245,7 +308,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                     } else if (button == UI_BTN_CANCEL) {
                         *value = -1; result = 1; running = 0;
                     } else if (button == UI_BTN_MAP) {
-                        if (!map_screen(&a, st.selected)) { result = 0; running = 0; }
+                        if (!theater_title(st.selected) && !map_screen(&a, st.selected)) { result = 0; running = 0; }
                     } else if (button == UI_BTN_WEAPONS) {
                         *value = 0x100 | st.selected; result = 1; running = 0;
                     }
@@ -255,15 +318,38 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
         }
         SDL_RenderClear(renderer);
         draw(&a, "142", 0, 0);
-        for (row = 0; row < UI_LIST_ROWS && st.top + row < UI_MISSION_COUNT; row++) {
+        for (row = 0; row < UI_LIST_ROWS && st.top + row < (st.count ? st.count : UI_MISSION_COUNT); row++) {
             int index = st.top + row;
+            const char *title = theater_title(index);
+            if (title) {
+                SDL_FRect line = {(float)ui_mission_list.x,
+                                  (float)(ui_mission_list.y + row * UI_LIST_ROW_H),
+                                  UI_LIST_ROW_W, UI_LIST_ROW_H};
+                SDL_SetRenderDrawColor(renderer, 0, 170, 0, 255);
+                if (index == st.selected) {
+                    SDL_RenderFillRect(renderer, &line);
+                    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+                }
+                SDL_RenderDebugText(renderer, line.x + 4, line.y + 5, title);
+                SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+                continue;
+            }
             draw_row(&a, index == st.selected ? "MISLISTSELDS" : "MISLISTDS", index,
                      ui_mission_list.x, ui_mission_list.y + row * UI_LIST_ROW_H);
         }
-        snprintf(name, sizeof name, "MISDESC%d", st.selected);
-        draw(&a, name, ui_mission_briefing.x, ui_mission_briefing.y);
-        draw(&a, st.selected < UI_TRAINING_COUNT ? "MISSMLTRAINMAP1" : "MISSMLMAP1",
-             ui_mission_preview.x, ui_mission_preview.y);
+        if (theater_title(st.selected)) {
+            char file[24];
+            snprintf(file, sizeof file, "briefing%d.txt", st.selected - UI_TRAINING_COUNT + 1);
+            SDL_SetRenderDrawColor(renderer, 0, 200, 0, 255);
+            ui_wrap_text(renderer, theater_text(file), (float)ui_mission_briefing.x + 4,
+                         (float)ui_mission_briefing.y + 4, 34, 0, 32);
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        } else {
+            snprintf(name, sizeof name, "MISDESC%d", st.selected);
+            draw(&a, name, ui_mission_briefing.x, ui_mission_briefing.y);
+            draw(&a, st.selected < UI_TRAINING_COUNT ? "MISSMLTRAINMAP1" : "MISSMLMAP1",
+                 ui_mission_preview.x, ui_mission_preview.y);
+        }
         for (row = 0; row < UI_BTN_COUNT; row++) {
             char state = pressed == row && hover == row ? 'D'
                        : (hover == row || (hover == UI_BTN_NONE && kbd_focus == row)) ? 'F' : 'U';
@@ -490,7 +576,16 @@ static void pause_draw(struct ui_assets *a, int mission, int focus, int hover,
     SDL_RenderClear(r);
     draw(a, "144", 0, 0);
     snprintf(name, sizeof name, "MISMAP%d", mission);
-    draw(a, name, ui_map_view.x, ui_map_view.y);
+    if (theater_title(mission)) {       /* there is no picture of the Mac maps */
+        SDL_SetRenderDrawColor(r, 0, 200, 0, 255);
+        SDL_RenderDebugText(r, (float)ui_map_view.x + 16, (float)ui_map_view.y + 16,
+                            theater_title(mission));
+        snprintf(text, sizeof text, "briefing%d.txt", mission - UI_TRAINING_COUNT + 1);
+        ui_wrap_text(r, theater_text(text), (float)ui_map_view.x + 16,
+                     (float)ui_map_view.y + 40, 60, 0, 38);
+    } else {
+        draw(a, name, ui_map_view.x, ui_map_view.y);
+    }
     for (i = 0; i < UI_PBTN_COUNT; i++) {
         char state = (pressed == i && hover == i) ? 'D' : 'F';
         if (focus != i && pressed != i) {

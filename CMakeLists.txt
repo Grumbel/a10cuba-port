@@ -29,6 +29,11 @@ target_compile_features(a10-mission-planner PRIVATE c_std_11)
 target_compile_options(a10-mission-planner PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-mission-planner PRIVATE a10-mission-plan SDL3::SDL3)
 
+add_executable(a10-start-menu src/start_menu.c src/ui_layout.c src/ui_screens.c)
+target_compile_features(a10-start-menu PRIVATE c_std_11)
+target_compile_options(a10-start-menu PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(a10-start-menu PRIVATE SDL3::SDL3)
+
 add_library(a10-model-gl STATIC src/model_gl.c)
 target_compile_features(a10-model-gl PRIVATE c_std_11)
 target_compile_options(a10-model-gl PRIVATE -Wall -Wextra -Wpedantic)
@@ -140,6 +145,9 @@ if(BUILD_TESTING)
     add_test(NAME mission-planner
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mission_planner.py"
         "$<TARGET_FILE:a10-mission-planner>")
+    add_test(NAME start-menu
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_start_menu.py"
+        "$<TARGET_FILE:a10-start-menu>")
     add_test(NAME model-viewer
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_viewer.py"
                 "$<TARGET_FILE:a10-model-viewer>")

@@ -18,6 +18,10 @@ extern const char *ui_snapshot_path;
 /* Optional second display, called before presenting each dialog. */
 extern int (*ui_frame_hook)(SDL_Renderer *renderer);
 
+/* Titles and briefings of a Mac theater (tools/a10import.py), or null. They
+ * take the place of the 12 campaign missions. */
+extern const char *ui_theater_dir;
+
 int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                       int *value);
 
@@ -37,5 +41,10 @@ int ui_weapons_screen(SDL_Renderer *renderer, const char *ui_dir,
  * 0 if the window was closed, -1 if the assets are missing. */
 int ui_pause_map_screen(SDL_Renderer *renderer, const char *ui_dir, int mission,
                         int *value);
+
+/* Draw P wrapped at COLUMNS characters, ROWS lines from line FIRST on.
+ * Returns the number of lines the whole text takes. */
+int ui_wrap_text(SDL_Renderer *renderer, const char *p, float x, float y,
+                 int columns, int first, int rows);
 
 #endif

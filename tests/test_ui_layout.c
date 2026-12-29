@@ -10,7 +10,7 @@
 
 int main(void)
 {
-    struct ui_mission_state s = {0, 0};
+    struct ui_mission_state s = {0, 0, 0};
     CHECK(ui_mission_button_at(340, 410) == UI_BTN_WEAPONS);
     CHECK(ui_mission_button_at(600, 460) == UI_BTN_OK);
     CHECK(ui_mission_button_at(10, 10) == UI_BTN_NONE);

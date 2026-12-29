@@ -109,7 +109,8 @@ def build_missions(prefix, numbers):
 def build_theater(prefix, numbers):
     return build_container([
         (a10mac.DB_MAGIC, b'theater.MACdb', build_missions(prefix, numbers)),
-        (a10mac.DB_MAGIC, b'terrainx.MACdb', build_mac_db())])
+        (a10mac.DB_MAGIC, b'terrainx.MACdb', build_mac_db())],
+        {b'germny': b'germany', b'redflg': b'redflag'}.get(prefix, prefix))
 
 
 class ContainerTest(unittest.TestCase):
@@ -187,7 +188,8 @@ class AdaptTest(unittest.TestCase):
         adapted = a10mac.adapt_missions(data)
         self.assertEqual(len(adapted), len(data))
         world = a10db.Database(adapted).root.children[0][1]
-        self.assertEqual(self.names(world), ['germny0', 'germny1', 'germny2'])
+        self.assertEqual(self.names(world), ['germny0', 'germny2', 'germny1'])
+        self.assertEqual(a10mac.mission_names(data), self.names(world))
         for _, mission in world.children:
             self.assertEqual(self.names(mission), ['units', 'c5'])
             self.assertEqual(self.names(mission.children[0][1]),

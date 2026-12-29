@@ -379,6 +379,7 @@ static int usage(const char *program, int status)
             "  --mission N        start mission N right away (1-16: 4 training\n"
             "                     missions, then 12); default: the mission screen\n"
             "  --ui-dir DIR       bitmaps for the native mission and weapons screens\n"
+            "  --theater-dir DIR  titles and briefings of a Mac theater\n"
             "                     (default $A10_CUBA_UI_DIR); without them the\n"
             "                     original dialogs are used\n"
             "\n"
@@ -468,6 +469,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--ui-snapshot") && i + 1 < argc) ui_snapshot_path = argv[++i];
         else if (!strcmp(argv[i], "--ui-demo") && i + 1 < argc) ui_demo = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ui-dir") && i + 1 < argc) ui_dir = argv[++i];
+        else if (!strcmp(argv[i], "--theater-dir") && i + 1 < argc) ui_theater_dir = argv[++i];
         else if (!strcmp(argv[i], "--screen") && i + 1 < argc) screen = argv[++i];
         else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) return usage(argv[0], 0);

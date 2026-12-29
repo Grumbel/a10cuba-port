@@ -255,24 +255,30 @@ def _player(scene, node, path=()):
             yield from _player(scene, child, path + (i,))
 
 
+def _missions(scene):
+    root = scene.children(struct.unpack_from('<I', scene.data, 4)[0])
+    missions = (scene.children(root[0])
+                if root and scene.is_group(root[0]) else [])
+    if all(re.fullmatch(r'(germny|redflg|qs)\d+', scene.name(m))
+           for m in missions):
+        return missions
+    return []
+
+
+def mission_names(data):
+    """Mission groups of a converted database, in the order of their titles."""
+    scene = _Scene(data)
+    return [scene.name(m) for m in _missions(scene)]
+
+
 def adapt_missions(data):
     """Adapt converted missions to A-10 Cuba!'s simulator.
 
-    It lists the missions in file order, which is not that of their numbers,
-    and seats the player in the first vehicle of a mission. That has to be an
+    It seats the player in the first vehicle of a mission. That has to be an
     A-10: one without a pilot, and waiting on a taxi path if there is one.
     """
     scene = _Scene(bytearray(data))
-    root = scene.children(struct.unpack_from('<I', data, 4)[0])
-    if not root or not scene.is_group(root[0]):
-        return data
-    world = root[0]
-    missions = scene.children(world)
-    numbers = [re.fullmatch(r'(germny|redflg|qs)(\d+)', scene.name(m))
-               for m in missions]
-    if not missions or not all(numbers):
-        return data
-    for mission in missions:
+    for mission in _missions(scene):
         if not scene.is_group(mission):
             continue
         found = sorted(_player(scene, mission), key=lambda item: item[0])
@@ -282,8 +288,6 @@ def adapt_missions(data):
             scene.reorder(node, [index] + [i for i in range(len(children))
                                            if i != index])
             node = children[index]
-    scene.reorder(world, sorted(range(len(missions)),
-                                key=lambda i: int(numbers[i][2])))
     return bytes(scene.data)
 
 

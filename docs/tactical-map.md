@@ -41,8 +41,8 @@ Changing it gives the selected aircraft its own copy, so its wingman keeps the
 old route.
 
 Distances assume ten world units per foot, which fits the training
-altitudes and roughly the speed of an F-15 following its path. Target names come from the order of the types in the Mac
-manual; only runway and ammo were checked against the missions. The bright cyan
+altitudes and roughly the speed of an F-15 following its path. Target names
+follow the order of the types in the Mac manual, which `A10Sim.dll` shares. The bright cyan
 and yellow areas are flat terrain records drawn in their stored colour.
 
 ## What is written
@@ -72,6 +72,18 @@ ships and escorts in the Mac theaters.
 - An aircraft whose path had no landing took off at once instead of taxiing.
 
 **Not tested:** flying to the end of an edited mission, new paths for units that
-had none (in Cuba every vehicle and aircraft has one), and flying converted Mac
-theaters in the Cuba engine. Loadouts and wingman orders cannot be edited here,
-and the map is not available during flight.
+had none (in Cuba every vehicle and aircraft has one), and edited paths in the
+Mac theaters in flight.
+
+## Compared with the Mac map
+
+| Mac feature | Here |
+|---|---|
+| Add, drag and delete waypoints, up to 20 | yes |
+| Altitude, speed, target type, terrain following, take-off, landing | yes |
+| Assign paths to any friendly aircraft | yes, and to enemies |
+| Weapons and fuel for each A-10 | no; only the player's, on the game's own screen |
+| Place pilots, choose or switch the A-10 to fly | no |
+| Orders during the mission, on a map with live positions | no, only before the start |
+| Radar coverage, distance and heading ruler | no |
+| Filter chits by country and land, sea or air | no, only friendly or all |
