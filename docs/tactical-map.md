@@ -1,0 +1,77 @@
+# Tactical Map
+
+`a10-mission-planner` edits the flight paths of a mission before you fly it.
+It is a native version of the mission planner in the Mac game
+[A-10 Attack!](mac-attack.md), which the Windows game does not have.
+
+```sh
+nix run .#a10cuba -- --plan               # edit, then press Fly
+nix run .#a10cuba -- --plan --mission 7   # start with list entry 7
+nix run .#a10cuba -- --plan-new           # discard the plan and start over
+nix run .#a10-mission-planner -- FILE.db -o PLAN.db
+```
+
+With `--plan`, the plan is kept in `plan.db` in the XDG data directory
+`a10cuba-native`. Fly saves it and starts the game from `planned`, a hard-linked
+copy of the game directory with its own `CubaModels.db`. The original files are
+not changed. Only list entries 5 to 16 can be planned; the four training
+missions use another database.
+
+## Using the map
+
+| Input | Effect |
+|---|---|
+| Click a chit, `Tab` | select a unit |
+| Drag a waypoint | move it |
+| `Shift`+click | add a waypoint: on a leg between its ends, elsewhere at the end but before a landing |
+| `Delete` | remove the selected waypoint |
+| Wheel, `+`, `-` / drag the map / `Home` | zoom / pan / show everything |
+| `E` / `G` | all units / grid |
+| `Page Up`, `Page Down` | previous or next mission |
+| `Ctrl+S` / `F` | save / save and fly |
+
+The panel lists altitude, speed, distance and arrival time for each waypoint,
+and sets altitude, speed, target type, terrain following ("Follow"), take-off
+and landing. "as before" means that the previous waypoint's value stays in
+force. A path can have 20 waypoints, as on the Mac.
+
+Enemy units are hidden until the mission marks them `discovered`; "All units"
+shows them and allows editing their paths. Several aircraft often share a path.
+Changing it gives the selected aircraft its own copy, so its wingman keeps the
+old route.
+
+Distances assume ten world units per foot, which fits the training
+altitudes and roughly the speed of an F-15 following its path. Target names come from the order of the types in the Mac
+manual; only runway and ammo were checked against the missions. The bright cyan
+and yellow areas are flat terrain records drawn in their stored colour.
+
+## What is written
+
+`src/mission_plan.c` only appends to the file and changes the records that must
+point to the new data. An unedited plan is identical to its source.
+
+- An edited path gets a new LOD, vertices, face and waypoint script. Its
+  placement in `ORDNANCE` moves to the middle of the path, with the largest
+  exponent that keeps the vertices within 14 bits.
+- A new path adds a leaf called `plan<N>`. The child array of `ORDNANCE` moves
+  to the end of the file to make room, and the descendant counts at `+8` of
+  `ORDNANCE` and the root grow.
+- The unit gets its own property block, since these can be shared too.
+- Missing names, such as `V21`, go into a new copy of the symbol table.
+
+Tokens the planner does not know are kept with their waypoint. Paths it cannot
+reproduce are locked: `t_cuba3o43` in the Cuba training missions, and a few
+ships and escorts in the Mac theaters.
+
+## Tested
+
+- Every editable path in the Cuba and converted Mac databases survives being
+  rewritten and read back (`build/test-mission-plan FILE.db...`).
+- In "miss0", an F-15 with an edited path flew the new route in the native
+  runner. With a copied but otherwise unchanged path it behaved as before.
+- An aircraft whose path had no landing took off at once instead of taxiing.
+
+**Not tested:** flying to the end of an edited mission, new paths for units that
+had none (in Cuba every vehicle and aircraft has one), and flying converted Mac
+theaters in the Cuba engine. Loadouts and wingman orders cannot be edited here,
+and the map is not available during flight.

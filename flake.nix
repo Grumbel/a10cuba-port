@@ -33,8 +33,9 @@
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
       in pkgs.writeShellApplication {
         name = "a10cuba";
-        runtimeInputs = with pkgs; [ coreutils p7zip qemu-user python3 ];
+        runtimeInputs = with pkgs; [ coreutils findutils p7zip qemu-user python3 ];
         text = ''
+          export A10_MISSION_PLANNER=${self.packages.x86_64-linux.a10-mission-planner}/bin/a10-mission-planner
           export A10_UI_TOOLS=${./tools}
           export A10_PE32_NATIVE_BIN=${self.packages.x86_64-linux.a10cuba-native}/bin/a10-pe32-native
           export A10_SDL_HOST=${self.packages.x86_64-linux.a10cuba-sdl-host}/bin/a10-sdl-host
@@ -174,6 +175,31 @@
         type = "app";
         program = "${self.packages.x86_64-linux.a10-model-viewer}/bin/a10-model-viewer";
         meta.description = "Browse A-10 Cuba! meshes with OpenGL ES 2 or OpenGL 3.3";
+      };
+      packages.x86_64-linux.a10-mission-planner = let
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      in pkgs.stdenv.mkDerivation {
+        pname = "a10-mission-planner";
+        version = "0.1.0";
+        src = self;
+        nativeBuildInputs = with pkgs; [ cmake pkg-config ];
+        buildInputs = [ pkgs.sdl3 ];
+        cmakeFlags = [ "-DBUILD_TESTING=OFF" ];
+        buildFlags = [ "a10-mission-planner" ];
+        installPhase = ''
+          runHook preInstall
+          install -Dm755 a10-mission-planner "$out/bin/a10-mission-planner"
+          runHook postInstall
+        '';
+        meta = {
+          description = "Edit A-10 Cuba! flight paths on a tactical map";
+          mainProgram = "a10-mission-planner";
+        };
+      };
+      apps.x86_64-linux.a10-mission-planner = {
+        type = "app";
+        program = "${self.packages.x86_64-linux.a10-mission-planner}/bin/a10-mission-planner";
+        meta.description = "Edit A-10 Cuba! flight paths on a tactical map";
       };
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {

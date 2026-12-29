@@ -37,7 +37,8 @@ on paper.
 
 ## The "campaign editor" is a mission planner
 
-It is the Tactical Map (manual section 3, PDF pages 35 to 53). The mission
+It is the Tactical Map (manual section 3, PDF pages 35 to 53). The port has a
+[native version for flight paths](tactical-map.md). The mission
 runs live behind it, and the player can:
 
 - add, drag and delete waypoints for any friendly aircraft, up to 20 each,

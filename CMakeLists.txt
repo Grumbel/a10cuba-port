@@ -19,6 +19,16 @@ target_compile_options(a10-db-mesh PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(a10-db-mesh PUBLIC src)
 target_link_libraries(a10-db-mesh PUBLIC m)
 
+add_library(a10-mission-plan STATIC src/mission_plan.c)
+target_compile_features(a10-mission-plan PRIVATE c_std_11)
+target_compile_options(a10-mission-plan PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(a10-mission-plan PUBLIC a10-db-mesh)
+
+add_executable(a10-mission-planner src/mission_planner.c)
+target_compile_features(a10-mission-planner PRIVATE c_std_11)
+target_compile_options(a10-mission-planner PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(a10-mission-planner PRIVATE a10-mission-plan SDL3::SDL3)
+
 add_library(a10-model-gl STATIC src/model_gl.c)
 target_compile_features(a10-model-gl PRIVATE c_std_11)
 target_compile_options(a10-model-gl PRIVATE -Wall -Wextra -Wpedantic)
@@ -61,6 +71,9 @@ target_include_directories(a10-pe32-link PUBLIC src)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test-mission-plan tests/test_mission_plan.c)
+    target_link_libraries(test-mission-plan PRIVATE a10-mission-plan)
+    add_test(NAME mission-plan COMMAND test-mission-plan)
     add_executable(test-pe32-link tests/test_pe32_link.c)
     target_link_libraries(test-pe32-link PRIVATE a10-pe32-link)
     add_test(NAME pe32-link COMMAND test-pe32-link)
@@ -121,6 +134,9 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_flight_gl.py"
                 "$<TARGET_FILE:a10-sdl-host>")
     set_tests_properties(flight-gl PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME mission-planner
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mission_planner.py"
+        "$<TARGET_FILE:a10-mission-planner>")
     add_test(NAME model-viewer
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_viewer.py"
                 "$<TARGET_FILE:a10-model-viewer>")

@@ -197,7 +197,8 @@ to the same units as `sta` arguments and scene-graph positions with
 to fill the 14-bit range (`FUN_1001e9c0`); a negative exponent means it was
 shifted right. Normals are Q14: a unit normal has length about 16384.
 Weapon-station coordinates on the A-10 sit inside the wing span produced by
-this scale. Whether those units are feet is still unconfirmed.
+this scale. Ten units are about one foot, judging by the altitudes in the
+training missions and the speed of an F-15 on a path with a known `vel`.
 
 When the `allLODs` symbol is not selected and LOD 2 exists, `FUN_1001e640`
 discards LOD 0 and shifts the other two down. The shipped A-10 (`a10`) is
@@ -423,7 +424,7 @@ that loads this text back into a `.db` is still to be built.
 
 ## Open items
 
-- Unit scale/axes of `x,y,z` (feet assumed) and the mission-to-`missN`
+- The mission-to-`missN`
   mapping (`Mission%02d` string 5010, `qs12/qs13`, `net14`..`net17`); which
   terrain DB each mode uses.
 - Leaf `+8` and `+0x10` (a bound the loader

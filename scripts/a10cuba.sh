@@ -38,6 +38,9 @@ usage() {
     'Missions:' \
     '  --mission N        start list entry N (1-16: 4 training missions, then' \
     '                     12) and skip the mission screen' \
+    '  --plan             edit the flight paths on a map first; its Fly button' \
+    '                     starts the mission. The plan is kept for next time' \
+    '  --plan-new         the same, but start again from the original paths' \
     '' \
     'Other options are passed to a10-sdl-host (see a10cuba -- --help).' \
     'Controls: keyboard and mouse as in the original; gamepad layers are' \
@@ -53,6 +56,8 @@ source_kind=auto
 source_path=
 game_dir=${A10_CUBA_DATA_DIR:-}
 host_args=()
+mission=
+plan=
 while (($#)); do
   case $1 in
     --help|-h) usage; exit 0 ;;
@@ -65,6 +70,13 @@ while (($#)); do
       esac
       shift 2
       ;;
+    --mission)
+      if (($# < 2)); then usage >&2; exit 2; fi
+      mission=$2
+      shift 2
+      ;;
+    --plan) plan=${plan:-edit}; shift ;;
+    --plan-new) plan=new; shift ;;
     --)
       shift
       if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -151,6 +163,61 @@ if [[ -n $ui_dir ]]; then
   if [[ -f "$ui_dir/bmp/142.bmp" ]]; then
     ui_args=(--ui-dir "$ui_dir")
   fi
+fi
+
+if [[ -n $plan ]]; then
+  if [[ ${XDG_DATA_HOME:-} == /* ]]; then
+    plan_dir=$XDG_DATA_HOME/a10cuba-native
+  else
+    plan_dir=${HOME:?Set HOME to use --plan}/.local/share/a10cuba-native
+  fi
+  mkdir -p -- "$plan_dir"
+  plan_file=$plan_dir/plan.db
+  original=$game_dir/Missions/CubaModels.db
+  source_file=$original
+  if [[ $plan == edit && -f $plan_file ]]; then
+    source_file=$plan_file
+  fi
+  plan_args=()
+  if [[ -n $mission ]]; then
+    if [[ ! $mission =~ ^[0-9]+$ ]] || ((10#$mission < 5 || 10#$mission > 16)); then
+      printf 'Only list entries 5 to 16 can be planned.\n' >&2
+      exit 2
+    fi
+    plan_args=(--mission "miss$((10#$mission - 5))")
+  fi
+  choice=$(mktemp "$plan_dir/.mission.XXXXXXXX")
+  trap 'rm -f -- "$choice"' EXIT
+  status=0
+  "${A10_MISSION_PLANNER:-./build/a10-mission-planner}" "$source_file" -o "$plan_file" \
+    --terrain "$game_dir/Missions/CubaTerrain.db" --limit 12 \
+    --mission-file "$choice" "${plan_args[@]}" || status=$?
+  if ((status != 10)); then
+    exit "$status"
+  fi
+  name=$(<"$choice")
+  mission=$((${name#miss} + 5))
+  rm -f -- "$choice"
+  trap - EXIT
+  # The runner opens regular files only, and only for reading: hard links
+  # give the planned game its own CubaModels.db without copying the rest.
+  planned=$plan_dir/planned
+  if [[ $game_dir -ef $planned ]]; then
+    printf 'Use the original game directory with --plan, not %s\n' "$planned" >&2
+    exit 2
+  fi
+  rm -rf -- "$planned"
+  cp -al -- "$game_dir" "$planned" 2>/dev/null || {
+    rm -rf -- "$planned"
+    cp -R -- "$game_dir" "$planned"
+  }
+  find "$planned" -type d -exec chmod u+w {} +
+  rm -f -- "$planned/Missions/CubaModels.db"
+  cp -- "$plan_file" "$planned/Missions/CubaModels.db"
+  game_dir=$planned
+fi
+if [[ -n $mission ]]; then
+  host_args=(--mission "$mission" "${host_args[@]}")
 fi
 
 host=${A10_SDL_HOST:-./build/a10-sdl-host}
