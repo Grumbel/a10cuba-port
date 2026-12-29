@@ -15,6 +15,7 @@ Both paths require your own game files.
 - Playing missions with the native i386 runner and SDL3, including an [experimental OpenGL flight renderer](#opengl-flight-renderer).
 - Displaying extracted indexed bitmaps with the SDL3 probe (`a10-bitmap-viewer`).
 - Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`, and dumping a whole database to text with `tools/a10export.py` (symbols, colours, every node, placements, tokens and mesh LODs). The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
+- Converting the databases of the Mac game A-10 Attack! to the same layout with `tools/a10mac.py`. See [docs/mac-attack.md](docs/mac-attack.md) for the Mac files, the Tactical Map and emulation options.
 - Viewing individual meshes and [static scenes with terrain](#view-a-mission-scene) in OpenGL ES 2 or OpenGL 3.3, and extracting OBJ/MTL with `nix run .#a10mesh`.
 - Unit tests for the Python tools and launcher (`python3 -m unittest discover -s tests -v`). Some integration tests also run when local game files are available.
 
