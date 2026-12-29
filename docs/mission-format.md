@@ -77,6 +77,8 @@ Terrain tiles are 211200 position units apart. The physical unit still
 needs confirmation in-game.
 
 Typical hierarchy: `scenarios → WORLD → missN → cubaN → {cubaNgM groups…}`.
+The number in the mission group's name selects its scenario class in
+`A10Sim.dll` (time of day, ground colour, weather, victory test).
 `cubaN`'s children are the static world (`CUBA`: airports, cities, harbor,
 trees…), friendly/enemy force groups, and path leaves `cubaNoM`. A unit
 instance is `cubaNgM → model-ref group (Ga10g1) → model leaf (a10)` with the

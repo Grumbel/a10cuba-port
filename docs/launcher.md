@@ -3,6 +3,7 @@
 `nix run . -- [--mission N] [--scale N] ...` runs the original game.
 
 - `--plan` opens the [Tactical Map](tactical-map.md) first.
+- `--theater FILE` flies a [theater of the Mac game](mac-attack.md#flying-the-theaters-in-the-native-port).
 - `--mission N` picks list entry N (1-16: Training 1-4, then Missions 01-12,
   so 5 is Airstrike and 16 is Canyon Run) and skips the mission screen.
   Without it the runner shows a native mission screen (`src/ui_screens.c`)

@@ -41,6 +41,10 @@ usage() {
     '  --plan             edit the flight paths on a map first; its Fly button' \
     '                     starts the mission. The plan is kept for next time' \
     '  --plan-new         the same, but start again from the original paths' \
+    '  --theater FILE     fly a theater file of the Mac game A-10 Attack!:' \
+    '                     Germany (8 missions), Training (4) or Quickstart (2).' \
+    '                     --mission N then counts from 1 (default). Works with' \
+    '                     --plan. The mission screen still shows Cuba titles' \
     '' \
     'Other options are passed to a10-sdl-host (see a10cuba -- --help).' \
     'Controls: keyboard and mouse as in the original; gamepad layers are' \
@@ -58,15 +62,17 @@ game_dir=${A10_CUBA_DATA_DIR:-}
 host_args=()
 mission=
 plan=
+theater=
 while (($#)); do
   case $1 in
     --help|-h) usage; exit 0 ;;
-    --disc|--iso|--game-dir)
+    --disc|--iso|--game-dir|--theater)
       if (($# < 2)); then usage >&2; exit 2; fi
       case $1 in
         --disc) source_kind=disc; source_path=$2 ;;
         --iso) source_kind=iso; source_path=$2 ;;
         --game-dir) game_dir=$2 ;;
+        --theater) theater=$2 ;;
       esac
       shift 2
       ;;
@@ -165,16 +171,68 @@ if [[ -n $ui_dir ]]; then
   fi
 fi
 
-if [[ -n $plan ]]; then
-  if [[ ${XDG_DATA_HOME:-} == /* ]]; then
-    plan_dir=$XDG_DATA_HOME/a10cuba-native
-  else
-    plan_dir=${HOME:?Set HOME to use --plan}/.local/share/a10cuba-native
+# Modified games live next to the installed one. The runner opens regular
+# files only, and only for reading: hard links give each its own databases
+# without copying the rest.
+derive_game() {
+  local target=$1
+  if [[ $game_dir -ef $target ]]; then
+    printf 'Use the original game directory, not %s\n' "$target" >&2
+    exit 2
   fi
-  mkdir -p -- "$plan_dir"
-  plan_file=$plan_dir/plan.db
-  original=$game_dir/Missions/CubaModels.db
-  source_file=$original
+  rm -rf -- "$target"
+  cp -al -- "$game_dir" "$target" 2>/dev/null || {
+    rm -rf -- "$target"
+    cp -R -- "$game_dir" "$target"
+  }
+  find "$target" -type d -exec chmod u+w {} +
+}
+
+if [[ -n $plan || -n $theater ]]; then
+  if [[ ${XDG_DATA_HOME:-} == /* ]]; then
+    work_dir=$XDG_DATA_HOME/a10cuba-native
+  else
+    work_dir=${HOME:?Set HOME to use --plan or --theater}/.local/share/a10cuba-native
+  fi
+  mkdir -p -- "$work_dir"
+fi
+
+# The mission list has four training missions before the campaign.
+missions=12
+suffix=
+if [[ -n $theater ]]; then
+  if [[ ! -f $theater ]]; then
+    printf 'Theater file not found: %s\n' "$theater" >&2
+    exit 1
+  fi
+  suffix=${theater##*/}
+  suffix=${suffix,,}
+  suffix=-${suffix//[^a-z0-9]/_}
+  converted=$(mktemp -d "$work_dir/.theater.XXXXXXXX")
+  trap 'rm -rf -- "$converted"' EXIT
+  python3 -I "$ui_tools/a10mac.py" "$theater" --cuba -o "$converted" >/dev/null
+  # One "germny0" style name for each mission.
+  missions=$(LC_ALL=C grep -aoE '(germny|redflg|qs)[0-9]+' "$converted/CubaModels.db" |
+    sort -u | wc -l)
+  derive_game "$work_dir/theater$suffix"
+  game_dir=$work_dir/theater$suffix
+  for name in CubaModels.db CubaTerrain.db; do
+    rm -f -- "$game_dir/Missions/$name"
+    mv -- "$converted/$name" "$game_dir/Missions/$name"
+  done
+  rm -rf -- "$converted"
+  trap - EXIT
+  mission=${mission:-1}
+  if [[ ! $mission =~ ^[0-9]+$ ]] || ((10#$mission < 1 || 10#$mission > missions)); then
+    printf 'This theater has missions 1 to %d.\n' "$missions" >&2
+    exit 2
+  fi
+  mission=$((10#$mission + 4))
+fi
+
+if [[ -n $plan ]]; then
+  plan_file=$work_dir/plan$suffix.db
+  source_file=$game_dir/Missions/CubaModels.db
   if [[ $plan == edit && -f $plan_file ]]; then
     source_file=$plan_file
   fi
@@ -186,35 +244,22 @@ if [[ -n $plan ]]; then
     fi
     plan_args=(--mission "$((10#$mission - 4))")
   fi
-  choice=$(mktemp "$plan_dir/.mission.XXXXXXXX")
+  choice=$(mktemp "$work_dir/.mission.XXXXXXXX")
   trap 'rm -f -- "$choice"' EXIT
   status=0
   "${A10_MISSION_PLANNER:-./build/a10-mission-planner}" "$source_file" -o "$plan_file" \
-    --terrain "$game_dir/Missions/CubaTerrain.db" --limit 12 \
+    --terrain "$game_dir/Missions/CubaTerrain.db" --limit "$missions" \
     --mission-file "$choice" "${plan_args[@]}" || status=$?
   if ((status != 10)); then
     exit "$status"
   fi
-  # The list has four training missions before those of CubaModels.db.
   mission=$(($(<"$choice") + 4))
   rm -f -- "$choice"
   trap - EXIT
-  # The runner opens regular files only, and only for reading: hard links
-  # give the planned game its own CubaModels.db without copying the rest.
-  planned=$plan_dir/planned
-  if [[ $game_dir -ef $planned ]]; then
-    printf 'Use the original game directory with --plan, not %s\n' "$planned" >&2
-    exit 2
-  fi
-  rm -rf -- "$planned"
-  cp -al -- "$game_dir" "$planned" 2>/dev/null || {
-    rm -rf -- "$planned"
-    cp -R -- "$game_dir" "$planned"
-  }
-  find "$planned" -type d -exec chmod u+w {} +
-  rm -f -- "$planned/Missions/CubaModels.db"
-  cp -- "$plan_file" "$planned/Missions/CubaModels.db"
-  game_dir=$planned
+  derive_game "$work_dir/planned$suffix"
+  game_dir=$work_dir/planned$suffix
+  rm -f -- "$game_dir/Missions/CubaModels.db"
+  cp -- "$plan_file" "$game_dir/Missions/CubaModels.db"
 fi
 if [[ -n $mission ]]; then
   host_args=(--mission "$mission" "${host_args[@]}")

@@ -66,6 +66,52 @@ def build_container(entries, name=b'theater', needs=b'macsim1.3\0'):
     return data
 
 
+def build_missions(prefix, numbers):
+    """Mac database: scenarios -> WORLD -> missions in the given order.
+
+    Every mission holds a C-5, then a group with an A-10 that has a pilot
+    and one that waits on a path.
+    """
+    names = [b'scenarios', b'WORLD', b'units', b'chit', b'c5', b'a10',
+             b'pilot', b'path'] + [prefix + b'%d' % n for n in numbers]
+    syms = b''.join(n + b'\0' for n in names)
+    out = bytearray(0x14)
+
+    def sid(name):
+        return (b'\0' + syms).index(b'\0' + name + b'\0')
+
+    def group(name, children=(), words=()):
+        array = len(out)
+        for child in children:
+            out.extend(struct.pack('>H9h3iI', 0, 16384, 0, 0, 0, 16384, 0, 0,
+                                   0, 16384, 0, 0, 0, child))
+        props = len(out)
+        for word in words:
+            out.extend(struct.pack('>HH', sid(word), 0))
+        node = len(out)
+        out.extend(struct.pack('>BBHHIIHIIII', 1, 0, sid(name), len(children),
+                               0, array, len(words), props, 0, 0, 0))
+        return node
+
+    missions = [
+        group(prefix + b'%d' % n, (
+            group(b'c5', words=(b'chit', b'c5')),
+            group(b'units', (
+                group(b'pilot', words=(b'chit', b'a10', b'pilot', b'path')),
+                group(b'path', words=(b'chit', b'a10', b'path'))))))
+        for n in numbers]
+    root = group(b'scenarios', (group(b'WORLD', missions),))
+    struct.pack_into('>IIHIHI', out, 0, a10mac.DB_MAGIC, root, len(syms),
+                     len(out), 0, len(out) + len(syms))
+    return bytes(out) + syms
+
+
+def build_theater(prefix, numbers):
+    return build_container([
+        (a10mac.DB_MAGIC, b'theater.MACdb', build_missions(prefix, numbers)),
+        (a10mac.DB_MAGIC, b'terrainx.MACdb', build_mac_db())])
+
+
 class ContainerTest(unittest.TestCase):
     def test_entries(self):
         data = build_container([(a10mac.CODE_TYPE, b'one.MACo', b'code'),
@@ -130,6 +176,29 @@ class ConvertTest(unittest.TestCase):
             a10mac.convert_database(self.source[:-20])
 
 
+class AdaptTest(unittest.TestCase):
+    def names(self, node):
+        return [child.name for _, child in node.children]
+
+    def test_missions_and_player(self):
+        data, unknown = a10mac.convert_database(
+            build_missions(b'germny', (0, 2, 1)))
+        self.assertEqual(unknown, 0)
+        adapted = a10mac.adapt_missions(data)
+        self.assertEqual(len(adapted), len(data))
+        world = a10db.Database(adapted).root.children[0][1]
+        self.assertEqual(self.names(world), ['germny0', 'germny1', 'germny2'])
+        for _, mission in world.children:
+            self.assertEqual(self.names(mission), ['units', 'c5'])
+            self.assertEqual(self.names(mission.children[0][1]),
+                             ['path', 'pilot'])
+
+    def test_other_databases_stay(self):
+        for source in (build_mac_db(), build_missions(b'miss', (1, 0))):
+            data, _ = a10mac.convert_database(source)
+            self.assertEqual(a10mac.adapt_missions(data), data)
+
+
 class CommandTest(unittest.TestCase):
     def test_writes_database_inside_the_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,6 +212,18 @@ class CommandTest(unittest.TestCase):
                             os.path.join(TOOLS, 'a10mac.py'), source, '-o',
                             out], check=True, capture_output=True)
             self.assertEqual(os.listdir(out), ['x.db'])
+            result = subprocess.run(
+                [sys.executable, '-I', os.path.join(TOOLS, 'a10mac.py'),
+                 source, '--cuba', '-o', out], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('not a theater', result.stderr)
+            with open(source, 'wb') as f:
+                f.write(build_theater(b'qs', (0, 1)))
+            subprocess.run([sys.executable, '-I',
+                            os.path.join(TOOLS, 'a10mac.py'), source, '--cuba',
+                            '-o', out], check=True, capture_output=True)
+            self.assertEqual(sorted(os.listdir(out)),
+                             ['CubaModels.db', 'CubaTerrain.db', 'x.db'])
             self.assertEqual(
                 a10db.Database.open(os.path.join(out, 'x.db')).root.name,
                 'root')

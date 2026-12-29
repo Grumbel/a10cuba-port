@@ -33,7 +33,7 @@
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
       in pkgs.writeShellApplication {
         name = "a10cuba";
-        runtimeInputs = with pkgs; [ coreutils findutils p7zip qemu-user python3 ];
+        runtimeInputs = with pkgs; [ coreutils findutils gnugrep p7zip qemu-user python3 ];
         text = ''
           export A10_MISSION_PLANNER=${self.packages.x86_64-linux.a10-mission-planner}/bin/a10-mission-planner
           export A10_UI_TOOLS=${./tools}

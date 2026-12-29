@@ -116,9 +116,71 @@ nix run .#a10-model-viewer -- OUT/germany.db --group germny0 --terrain OUT/terra
 
 All six databases of version 1.5 convert with every byte accounted for, and
 `tools/a10export.py` reports no gaps in the results. The Mac A-10 has 331
-vertices in its nearest LOD against 928 in Cuba. Whether Cuba's engine can
-load a converted theater is untested; the missions also need their code
-objects.
+vertices in its nearest LOD against 928 in Cuba.
+
+## Flying the theaters in the native port
+
+Cuba's simulator runs the Mac missions. Unpack `a10_attack.sit` (for example
+with `unar -k visible`) and pass the plain file of a theater, not the
+`PPC` one:
+
+```sh
+nix run .#a10cuba -- --theater "A-10 Attack!/Germany" --mission 5
+```
+
+| File | Missions | Groups in the database |
+|---|---|---|
+| `Germany` | 1 to 8 | `germny0` to `germny7` |
+| `Training` (Red Flag) | 1 to 4 | `redflg0` to `redflg3` |
+| `Quickstart` | 1 and 2 | `qs0`, `qs1` |
+
+`--plan` and `--plan-new` work too, with one saved plan per theater. The
+launcher keeps a hard-linked copy of the game with the converted databases in
+`a10cuba-native/theater-NAME`; the installed game is not changed.
+
+Two things had to be adapted:
+
+- **Missions** (`tools/a10mac.py --cuba`). Cuba lists missions in file order
+  and seats the player in the first vehicle of a mission. In several Mac
+  missions that is a C-5 or An-124, which crashed the simulator or left the
+  view black. The converter moves the player's A-10 to the front and sorts
+  the missions by number.
+- **Scenarios** (`src/pe32_theater.c`). The time of day, ground colour,
+  weather, wind and victory test of a mission are code: one of the
+  `*.MACo` objects per mission. They have the same class layout as Cuba's, so
+  the runner has them rewritten in C and creates them for groups with a Mac
+  name. Cuba's own missions keep their classes.
+
+Victory tests count mission objects by token (`tok1`, `tok2`, ...). An object
+that no longer exists counts as destroyed.
+
+| Mission | Won when | Lost when |
+|---|---|---|
+| Germany 1 | six `tok1` destroyed | |
+| Germany 2 | the `tok1` vehicle is destroyed | |
+| Germany 3 | all five An-124 (`tok1`) destroyed | one of them taxies in |
+| Germany 4 | all `tok1` and `tok2` destroyed | a `tok1` vehicle stops |
+| Germany 5 | each remaining `tok3` vehicle is past its fourth waypoint | no `tok1` left, or fewer than two `tok2` |
+| Germany 6 | all `tok1` destroyed and a `tok2` A-10 stopped on the airfield | |
+| Germany 7 | two `tok1` tanks have stopped | no `tok1` left |
+| Germany 8 | fewer than three `tok1` and no `tok2` left | the defended buildings are gone |
+| Red Flag 1 | one each of `tok1` to `tok5` destroyed | |
+| Red Flag 2 | the A-10 climbs above 200 feet | |
+| Red Flag 3 | landed (same code as in Cuba) | |
+| Red Flag 4 | both Mirages destroyed | |
+
+The mission numbers in this table count from 1, like `--mission`.
+
+All 14 missions start and show the cockpit with the right light and ground.
+The tests of Germany 2 to 5, 7 and 8 and Red Flag 2 and 4 gave the expected
+result when the objects were marked destroyed, or the aircraft raised, in the
+running game. Germany 1 and 6 and Red Flag 1 and 3 have not been seen to end,
+and no mission has been played through.
+
+Not carried over: a flag that Red Flag sets for the loadout check
+(`loadoutOk`) of the Mac simulator, Mac sounds and briefings. After a mission, the list on the mission
+screen shows Cuba's titles, but its campaign entries start the theater's
+missions.
 
 ## Emulation options
 

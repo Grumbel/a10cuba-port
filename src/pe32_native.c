@@ -20,6 +20,7 @@
 #include "pe32_winmm.h"
 #include "pe32_io.h"
 #include "pe32_stubs.h"
+#include "pe32_theater.h"
 #include "pe32_user.h"
 #include "pe32_wnd.h"
 #include "pe32_ddraw.h"
@@ -2314,6 +2315,10 @@ int pe32_main(int argc, char **argv)
             print_error("PE32: unexpected A10Sim.dll, cannot install render hooks\n");
             return 1;
         }
+    }
+    if (module_count == 2) {
+        /* Only missions of the Mac game need it: another DLL still runs. */
+        (void)pe32_theater_install(modules[1].image, modules[1].size);
     }
     if (screen_width && apply_screen(&modules[0], screen_width, screen_height) < 0) {
         return 1;

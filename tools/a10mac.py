@@ -6,11 +6,15 @@ A Mac theater (``Training``, ``Germany``, ``Quickstart``) and the simulator
 same scene graph as a Cuba ``*.db``, in big-endian order with some fields
 reordered and narrower mesh faces. Format notes live in docs/mac-attack.md.  Usage:
 
-    python3 -I tools/a10mac.py FILE [--list] [-o DIRECTORY]
+    python3 -I tools/a10mac.py FILE [--list] [--cuba] [-o DIRECTORY]
+
+``--cuba`` names the two databases of a theater like those of A-10 Cuba!, so
+that the simulator loads them, and adapts the missions to it.
 """
 import argparse
 import bisect
 import os
+import re
 import struct
 import sys
 
@@ -200,11 +204,97 @@ def convert_database(data):
     return _Converter(data).run()
 
 
+class _Scene:
+    """Just enough of the converted layout to reorder children."""
+
+    def __init__(self, data):
+        self.data = data
+        self.symbols = struct.unpack_from('<I', data, 10)[0]
+
+    def symbol(self, index):
+        start = self.symbols + index
+        return self.data[start:self.data.index(b'\0', start)].decode(
+            'mac_roman')
+
+    def is_group(self, node):
+        return self.data[node] == NODE_GROUP
+
+    def name(self, node):
+        return self.symbol(struct.unpack_from('<H', self.data, node + 2)[0])
+
+    def words(self, node):
+        """Names of the property tokens of a group."""
+        count, off = struct.unpack_from('<6xH8xI', self.data, node)
+        words = []
+        for _ in range(count):
+            symbol, args = struct.unpack_from('<HH', self.data, off)
+            words.append(self.symbol(symbol))
+            off += 4 + 4 * args
+        return words
+
+    def children(self, node):
+        count, array = struct.unpack_from('<4xH6xI', self.data, node)
+        return [struct.unpack_from('<I', self.data, array + i * 36 + 32)[0]
+                for i in range(count)]
+
+    def reorder(self, node, order):
+        """Put the child placements ORDER (old indexes) in place."""
+        array = struct.unpack_from('<I', self.data, node + 12)[0]
+        old = bytes(self.data[array:array + 36 * len(order)])
+        self.data[array:array + len(old)] = b''.join(
+            old[i * 36:i * 36 + 36] for i in order)
+
+
+def _player(scene, node, path=()):
+    """Yield (rank, path of child indexes) for every A-10 below NODE."""
+    words = scene.words(node)
+    if 'chit' in words[:-1] and words[words.index('chit') + 1] == 'a10':
+        yield ('pilot' in words, 'path' not in words), path
+    for i, child in enumerate(scene.children(node)):
+        if scene.is_group(child):
+            yield from _player(scene, child, path + (i,))
+
+
+def adapt_missions(data):
+    """Adapt converted missions to A-10 Cuba!'s simulator.
+
+    It lists the missions in file order, which is not that of their numbers,
+    and seats the player in the first vehicle of a mission. That has to be an
+    A-10: one without a pilot, and waiting on a taxi path if there is one.
+    """
+    scene = _Scene(bytearray(data))
+    root = scene.children(struct.unpack_from('<I', data, 4)[0])
+    if not root or not scene.is_group(root[0]):
+        return data
+    world = root[0]
+    missions = scene.children(world)
+    numbers = [re.fullmatch(r'(germny|redflg|qs)(\d+)', scene.name(m))
+               for m in missions]
+    if not missions or not all(numbers):
+        return data
+    for mission in missions:
+        if not scene.is_group(mission):
+            continue
+        found = sorted(_player(scene, mission), key=lambda item: item[0])
+        node = mission
+        for index in found[0][1] if found else ():
+            children = scene.children(node)
+            scene.reorder(node, [index] + [i for i in range(len(children))
+                                           if i != index])
+            node = children[index]
+    scene.reorder(world, sorted(range(len(missions)),
+                                key=lambda i: int(numbers[i][2])))
+    return bytes(scene.data)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('file')
     ap.add_argument('--list', action='store_true',
                     help='list the entries and write nothing')
+    ap.add_argument('--cuba', action='store_true',
+                    help='write CubaModels.db and CubaTerrain.db for the '
+                         'A-10 Cuba! simulator')
     ap.add_argument('-o', '--output', metavar='DIRECTORY', default='.')
     args = ap.parse_args()
     with open(args.file, 'rb') as f:
@@ -218,13 +308,19 @@ def main():
         for entry in entries:
             print('%#010x %8d %s' % (entry.kind, len(entry.data), entry.name))
         return
+    databases = [entry for entry in entries if entry.kind == DB_MAGIC]
+    if args.cuba and sorted(entry.name.startswith('terrain')
+                            for entry in databases) != [False, True]:
+        sys.exit('%s: not a theater with models and terrain' % args.file)
     os.makedirs(args.output, exist_ok=True)
-    for entry in entries:
-        if entry.kind != DB_MAGIC:
-            continue
+    for entry in databases:
         converted, unknown = convert_database(entry.data)
         # The name comes from the file: keep it inside the output directory.
         base = os.path.basename(entry.name.replace('.MACdb', '')) or 'unnamed'
+        if args.cuba:
+            converted = adapt_missions(converted)
+            base = ('CubaTerrain' if entry.name.startswith('terrain')
+                    else 'CubaModels')
         path = os.path.join(args.output, base + '.db')
         with open(path, 'wb') as f:
             f.write(converted)
