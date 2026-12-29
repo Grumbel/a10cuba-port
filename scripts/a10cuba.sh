@@ -184,7 +184,7 @@ if [[ -n $plan ]]; then
       printf 'Only list entries 5 to 16 can be planned.\n' >&2
       exit 2
     fi
-    plan_args=(--mission "miss$((10#$mission - 5))")
+    plan_args=(--mission "$((10#$mission - 4))")
   fi
   choice=$(mktemp "$plan_dir/.mission.XXXXXXXX")
   trap 'rm -f -- "$choice"' EXIT
@@ -195,8 +195,8 @@ if [[ -n $plan ]]; then
   if ((status != 10)); then
     exit "$status"
   fi
-  name=$(<"$choice")
-  mission=$((${name#miss} + 5))
+  # The list has four training missions before those of CubaModels.db.
+  mission=$(($(<"$choice") + 4))
   rm -f -- "$choice"
   trap - EXIT
   # The runner opens regular files only, and only for reading: hard links

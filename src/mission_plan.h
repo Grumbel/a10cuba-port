@@ -68,7 +68,7 @@ typedef struct {
     uint32_t ordnance;
     PlanPath **paths;
     int npaths;
-    PlanMission *missions;
+    PlanMission *missions; /* File order, by which the game picks them. */
     int nmissions;
     bool modified;
 } Plan;

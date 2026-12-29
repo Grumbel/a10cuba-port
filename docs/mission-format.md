@@ -10,7 +10,11 @@ Status key: **verified** = matches data, **partial** = understood in outline.
 Mission scenarios are not separate files: `CubaModels.db` (campaign),
 `CubaNetModels.db` and `CubaTrainingModels.db` each hold a scene graph whose
 `scenarios` root contains per-mission subtrees (`miss0`..`miss11`, `qs12`,
-`qs13`, `net14`..`net17`). `Cuba*Terrain.db` hold terrain tile leaves.
+`qs13`, `net14`..`net17`). The game picks a mission by its position below
+`WORLD`, not by name: list entries 5 to 16 are `miss0`, `1`, `2`, `4`, `6`,
+`8`, `3`, `7`, `5`, `9`, `10`, `11`, and training entries 2 to 4 are `miss19`
+to `miss21` of the training database. This was checked by finding each
+mission's units in the running game. `Cuba*Terrain.db` hold terrain tile leaves.
 Game data must not be committed; the parser tests use synthetic data only.
 
 ## File layout (little endian, verified)
@@ -424,9 +428,8 @@ that loads this text back into a `.db` is still to be built.
 
 ## Open items
 
-- The mission-to-`missN`
-  mapping (`Mission%02d` string 5010, `qs12/qs13`, `net14`..`net17`); which
-  terrain DB each mode uses.
+- Which missions `qs12`, `qs13`, `net14`..`net17` serve, and which terrain DB
+  each mode uses.
 - Leaf `+8` and `+0x10` (a bound the loader
   overwrites with `1000000000` for `alwaysActive` leaves).
 - The live aircraft record beyond the fields named above (`+0x88` class and

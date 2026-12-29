@@ -101,7 +101,7 @@ class PlannerTests(unittest.TestCase):
                                   "--mission-file", name,
                                   script="shift 464 700 key E key F")
         self.assertEqual(result.returncode, 10, result.stderr)
-        self.assertEqual(name.read_text(), "miss1\n")
+        self.assertEqual(name.read_text(), "2\n")
         data = plan.read_bytes()
         self.assertGreater(len(data), self.db.stat().st_size)
         self.assertIn(b"\0plan0\0", data)
@@ -151,7 +151,7 @@ class LauncherTests(unittest.TestCase):
     # Stands in for the planner: $1 is the source, -o the plan.
     PLANNER = ('printf "%s\\n" "$@" > args; printf "%s edited" "$(cat "$1")" > "$3.new"; '
                'mv "$3.new" "$3"; while [ "$1" != --mission-file ]; do shift; done; '
-               'echo miss2 > "$2"; exit ')
+               'echo 3 > "$2"; exit ')
 
     def test_fly_uses_the_plan_and_keeps_the_original(self):
         self.tool("planner", self.PLANNER + "10")
@@ -161,7 +161,8 @@ class LauncherTests(unittest.TestCase):
         planned = Path(args[args.index("--game-dir") + 1])
         self.assertEqual(args[args.index("--mission") + 1], "7")
         self.assertIn("--opengl", args)
-        self.assertIn("miss1", (self.dir / "args").read_text().splitlines())
+        planner_args = (self.dir / "args").read_text().splitlines()
+        self.assertEqual(planner_args[planner_args.index("--mission") + 1], "2")
         self.assertEqual((planned / "Missions/CubaModels.db").read_text(), "original edited")
         self.assertEqual((self.game / "Missions/CubaModels.db").read_text(), "original")
         # Editing continues from the plan, --plan-new starts over.

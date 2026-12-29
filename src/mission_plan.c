@@ -292,23 +292,6 @@ static int read_units(Plan *plan, PlanMission *mission, uint32_t off, Placement 
     return 0;
 }
 
-/* miss0 .. miss11, qs12, germny3: order by the trailing number. */
-static int mission_number(const char *name)
-{
-    const char *end = name + strlen(name);
-    while (end > name && isdigit((unsigned char)end[-1])) {
-        --end;
-    }
-    return *end ? atoi(end) : -1;
-}
-
-static int by_number(const void *a, const void *b)
-{
-    int x = mission_number(((const PlanMission *)a)->name);
-    int y = mission_number(((const PlanMission *)b)->name);
-    return (x > y) - (x < y);
-}
-
 static uint32_t find_child(const Plan *plan, uint32_t group, const char *name)
 {
     const unsigned char *d = plan->data;
@@ -389,7 +372,6 @@ int plan_open_memory(Plan *plan, const void *bytes, size_t size)
             mission->units[j].brain = names + (mission->units[j].brain - plan->symbols);
         }
     }
-    qsort(plan->missions, (size_t)plan->nmissions, sizeof *plan->missions, by_number);
     return 0;
 }
 

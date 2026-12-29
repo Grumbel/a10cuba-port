@@ -493,7 +493,8 @@ static void draw_panel(Planner *p)
 
     button(p, x, y, 24, "<", DO_MISSION, NULL, -1, false);
     button(p, x + 28, y, 24, ">", DO_MISSION, NULL, 1, false);
-    snprintf(label, sizeof label, "Mission %s", mission(p)->name);
+    snprintf(label, sizeof label, "Mission %d of %d (%s)", p->mission + 1, p->limit,
+             mission(p)->name);
     color(p, 255, 255, 255);
     text(p, x + 64, y + 4, label);
     y += 24;
@@ -996,12 +997,13 @@ static void usage(const char *name)
            "Edit the flight paths of a mission database on a tactical map.\n"
            "  -o FILE           write the plan here (default: plan.db)\n"
            "  --terrain FILE    terrain database (default: found next to FILE.db)\n"
-           "  --mission NAME    start with this mission, for example miss0\n"
+           "  --mission N|NAME  start with this mission: its position in the file\n"
+           "                    (1 is the first) or a name such as miss0\n"
            "  --unit NAME       select this unit, for example cuba0g21\n"
            "  --all             show enemy units that are not discovered yet\n"
            "  --size WxH        window size (default 1280x800)\n"
            "  --limit N         offer only the first N missions\n"
-           "  --mission-file F  write the name of the mission to fly\n"
+           "  --mission-file F  write the position of the mission to fly\n"
            "  --input FILE      replay clicks and keys (for tests)\n"
            "  --snapshot FILE   save a BMP and exit\n"
            "Exits with status %d after the Fly button.\n", name, EXIT_FLY);
@@ -1063,7 +1065,8 @@ int main(int argc, char **argv)
     p.limit = p.limit ? SDL_min(p.limit, p.plan.nmissions) : p.plan.nmissions;
     for (int i = 0; i < p.limit; ++i) {
         if (p.plan.missions[i].nunits &&
-            (start ? !strcmp(p.plan.missions[i].name, start) : first < 0)) {
+            (start ? !strcmp(p.plan.missions[i].name, start) || atoi(start) == i + 1 :
+                     first < 0)) {
             first = i;
         }
     }
@@ -1113,7 +1116,7 @@ int main(int argc, char **argv)
     }
     if (rc == EXIT_FLY && mission_file) {
         FILE *fp = fopen(mission_file, "w");
-        if (!fp || fprintf(fp, "%s\n", mission(&p)->name) < 0 || fclose(fp) != 0) {
+        if (!fp || fprintf(fp, "%d\n", p.mission + 1) < 0 || fclose(fp) != 0) {
             fprintf(stderr, "cannot write %s\n", mission_file);
             rc = 1;
         }
