@@ -630,6 +630,7 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
         const float w = .72f, h = .54f, z = .7f, side = w * VR_SIDE_WIDTH / VR_MENU_WIDTH;
         quad(vr.menu[VR_MENU], w, h/2, h, z);
         for (int k = VR_MENU_LEFT; k < VR_MENU_COUNT; ++k) {
+            if (!picture->menu[k]) continue;
             float sign = k == VR_MENU_LEFT ? -1 : 1;
             if (!picture->menu[k]) continue;
             glPushMatrix();

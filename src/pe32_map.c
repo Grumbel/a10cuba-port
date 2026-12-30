@@ -92,6 +92,13 @@ int pe32_map_full(void)
     return record_count > RECORDS - 16;
 }
 
+void pe32_map_loaded(void)
+{
+    record_count = 0;
+    open_map = 0;
+    tell = 1;
+}
+
 void pe32_map_record(const u32 record[4])
 {
     if (record_count == RECORDS) return;

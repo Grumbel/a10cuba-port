@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -351,7 +352,11 @@ enum received { GOT_NOTHING, GOT_FRAME, GOT_SCREEN, GOT_END };
 static struct {
     const struct flight_options *o;
     pid_t child;
-    int frames_fd, input_fd, audio_fd;
+    int frames_fd, input_fd, audio_fd, wake_fd;
+    pid_t saved;                /* a copy of the game that waits, or 0 */
+    int saved_mission;
+    bool saving, gone;          /* the game has ended, not its messages */
+    pid_t loaded;               /* the copy that says it goes on */
     struct pad_state pad;
     bool held[256];             /* keys and mouse buttons the game sees as down */
 
@@ -423,7 +428,7 @@ static bool start_runner(void)
     const struct flight_options *o = run.o;
     char exe[4096], dll[4096], mission_arg[16], screen_arg[24], offset_arg[16];
     const char *args[32];
-    int pipes[3][2], n = 0;
+    int pipes[4][2], n = 0;
     unsigned w, h;
     /* The game renders at the size that fits; the window scales it up. */
     app_flight_size(&run.window_w, &run.window_h);
@@ -444,6 +449,8 @@ static bool start_runner(void)
     args[n++] = "--sync-gamepad";
     args[n++] = "--audio-fd";
     args[n++] = "5";
+    args[n++] = "--state-fd";
+    args[n++] = "7";
     if (run.mission > 0 && !run.replay) {
         snprintf(mission_arg, sizeof mission_arg, "%d", run.mission);
         args[n++] = "--mission";
@@ -466,9 +473,9 @@ static bool start_runner(void)
     }
     args[n] = NULL;
 
-    /* Descriptors 3 to 6 are for the runner. */
-    for (int i = 0; i < 3; ++i) {
-        if (pipe2(pipes[i], O_CLOEXEC | (i ? O_NONBLOCK : 0)) < 0)
+    /* Descriptors 3 to 7 are for the runner. */
+    for (int i = 0; i < 4; ++i) {
+        if (pipe2(pipes[i], O_CLOEXEC | (i == 1 || i == 2 ? O_NONBLOCK : 0)) < 0)
             return SDL_SetError("Cannot start the game: %s", strerror(errno));
         for (int k = 0; k < 2; ++k) {
             int moved = fcntl(pipes[i][k], F_DUPFD_CLOEXEC, 10);
@@ -479,9 +486,12 @@ static bool start_runner(void)
     if (app.mailbox) __atomic_store_n(&app.mailbox->state, VR_IDLE, __ATOMIC_RELEASE);
     vr_forget_scene();
     signal(SIGPIPE, SIG_IGN);
+    /* A copy of the game loses its parent when it is loaded. */
+    prctl(PR_SET_CHILD_SUBREAPER, 1);
     run.child = fork();
     if (run.child == 0) {
         if (dup2(pipes[0][1], 3) < 0 || dup2(pipes[1][0], 4) < 0 || dup2(pipes[2][1], 5) < 0 ||
+            dup2(pipes[3][0], 7) < 0 ||
             (app.mailbox && dup2(app.mailbox_fd, 6) < 0)) _exit(127);
         execvp(args[0], (char *const *)args);
         perror(args[0]);
@@ -490,6 +500,8 @@ static bool start_runner(void)
     close(pipes[0][1]);
     close(pipes[1][0]);
     close(pipes[2][1]);
+    close(pipes[3][0]);
+    run.wake_fd = pipes[3][1];
     run.frames_fd = pipes[0][0];
     run.input_fd = run.pad.input_fd = pipes[1][1];
     run.audio_fd = pipes[2][0];
@@ -524,6 +536,17 @@ static enum received receive(void)
     if (header[0] == 0xa10f0003u) {
         if (!read_cursor_message(run.frames_fd, header)) return bad("bad cursor");
         if (!run.paused && !run.map) apply_host_cursor(app.window);
+        return GOT_NOTHING;
+    }
+    if (header[0] == STATE_MESSAGE) {
+        run.loaded = (pid_t)header[1];
+        if (header[2]) run.saved = (pid_t)header[2];
+        if (!header[1]) {
+            if (header[2]) run.saved_mission = run.mission;
+            app_notice(header[2] ? "State saved" : "The state could not be saved");
+        }
+        run.saving = false;
+        app.menu.can_load = run.saved > 0;
         return GOT_NOTHING;
     }
     if (header[0] == LIVE_REPORT) {
@@ -584,6 +607,7 @@ static enum received receive(void)
     }
     app.menu.flying = true;
     app.menu.can_map = run.mission > 0 && !run.map;
+    app.menu.can_save = !run.map;
     return GOT_FRAME;
 }
 
@@ -593,6 +617,12 @@ static enum received receive_within(int timeout)
     struct pollfd in = {run.frames_fd, POLLIN, 0};
     int ready = poll(&in, 1, timeout);
     if (ready > 0) return receive();
+    /* The saved copy keeps the pipe open when the game ends. */
+    if (run.gone) {
+        SDL_ClearError();
+        return GOT_END;
+    }
+    run.gone = run.saved > 0 && waitpid(run.child, NULL, WNOHANG) == run.child;
     return ready < 0 && errno != EINTR ? bad(strerror(errno)) : GOT_NOTHING;
 }
 
@@ -664,12 +694,13 @@ static bool native_screen(void)
     const char *ui_dir = run.o->ui_dir;
     int value = -2, got = -1;
     run.screen[0] = 0;
+    run.saving = false;
     release_all();
     app.menu_opened = NULL;     /* the runner is waiting for the answer */
     app.redraw = NULL;
     SDL_SetRenderLogicalPresentation(app.renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     if (screen == UI_SCREEN_MISSIONS && ui_dir) {
-        app.menu.flying = app.menu.can_map = false;
+        app.menu.flying = app.menu.can_map = app.menu.can_save = false;
         if (run.replay) {
             /* Restart: the weapons first, then the mission. */
             value = run.replay == 2 ? 0x100 | (run.mission - 1) : run.mission - 1;
@@ -720,6 +751,64 @@ static bool native_screen(void)
     return true;
 }
 
+/* ---- Saved states ------------------------------------------------------------- */
+
+static void save_state(void)
+{
+    app.save_state = false;
+    if (run.saving || !app.menu.can_save) return;
+    /* No key should be down when it is loaded. */
+    release_all();
+    run.saving = true;
+    send_input(run.input_fd, INPUT_OPTION, OPTION_SAVE, (uint32_t)SDL_max(run.saved, 0));
+    pad_refresh(&run.pad);
+}
+
+/* End the game and let the saved copy go on. */
+static bool load_state(void)
+{
+    unsigned char rest[4096];
+    struct pollfd in = {run.frames_fd, POLLIN, 0};
+    app.request = APP_GO_ON;
+    if (!run.saved || run.saving) return true;
+    release_all();
+    if (!run.gone) {
+        kill(run.child, SIGKILL);
+        waitpid(run.child, NULL, 0);
+    }
+    /* Nobody writes now; what is left is from the past. */
+    while (poll(&in, 1, 0) > 0 && read(run.frames_fd, rest, sizeof rest) > 0) {}
+    while (read(run.audio_fd, rest, sizeof rest) > 0) {}
+    if (app.audio) SDL_ClearAudioStream(app.audio);
+    if (app.mailbox) __atomic_store_n(&app.mailbox->state, VR_IDLE, __ATOMIC_RELEASE);
+    vr_forget_scene();
+    run.child = run.saved;
+    run.saved = run.loaded = 0;
+    run.gone = run.paused = false;
+    run.screen[0] = 0;
+    app.menu.viewing = app.menu.can_load = false;
+    if (write(run.wake_fd, "", 1) != 1) return SDL_SetError("The saved state is gone.");
+    Uint64 end = SDL_GetTicks() + 5000;
+    while (!run.loaded) {
+        if (receive_within(100) == GOT_END || SDL_GetTicks() > end)
+            return SDL_SetError("The saved state cannot be loaded.");
+    }
+    run.mission = run.saved_mission;
+    run.polygons = run.window_w = -1;
+    sync_options();
+    send_input(run.input_fd, INPUT_JOY_PRESENT, run.pad.pad != NULL, 0);
+    pad_refresh(&run.pad);
+    apply_host_cursor(app.window);
+    app_notice("State loaded");
+    return true;
+}
+
+/* Whether the player wants to go somewhere else. */
+static bool leaving(void)
+{
+    return app.request != APP_GO_ON && (app.request != APP_LOAD || !load_state());
+}
+
 /* ---- The map of the running mission ------------------------------------------- */
 
 static void map_order(enum live_order order, uint32_t unit, uint32_t value,
@@ -754,6 +843,8 @@ static const uint32_t *map_report(size_t *words, int *units, bool *ended)
         enum received got = receive();
         *ended = got == GOT_END || got == GOT_SCREEN;
     }
+    *ended |= run.gone || (run.saved > 0 && waitpid(run.child, NULL, WNOHANG) == run.child &&
+                           (run.gone = true));
     *words = run.report_size;
     *units = run.report_units;
     return run.report_new ? run.report : NULL;
@@ -774,7 +865,7 @@ static bool show_map(void)
     if (!app.menu.can_map) return true;
     release_all();
     run.map = true;
-    app.menu.can_map = false;
+    app.menu.can_map = app.menu.can_save = false;
     app.menu_opened = map_menu_opened;
     app.redraw = NULL;
     send_input(run.input_fd, INPUT_OPTION, OPTION_MAP, 1);
@@ -868,13 +959,13 @@ static bool loop(void)
     for (;;) {
         SDL_Event event;
         while (app_hooks.poll(&event)) handle_event(&event);
-        if (app.request != APP_GO_ON) return true;
         app_run_menu();
-        if (app.request != APP_GO_ON) return true;
+        if (leaving()) return !*SDL_GetError() || app.request != APP_GO_ON;
+        if (app.save_state) save_state();
         if (app.to_cockpit) map_order(LIVE_COCKPIT, 0, 0, NULL, 0);
         app.to_cockpit = false;
         if (app.open_map) show_map();
-        if (app.request != APP_GO_ON) return true;
+        if (app.request != APP_GO_ON) continue;
         sync_options();
         move_audio();
         app_headset_frame(NULL);
@@ -884,7 +975,7 @@ static bool loop(void)
             if (run.count && !o->max_frames) return true;
             return SDL_SetError("The game did not start. The terminal has more about it.");
         }
-        if (got == GOT_SCREEN && !native_screen()) return true;
+        if (got == GOT_SCREEN && !native_screen() && app.request != APP_LOAD) return true;
         if (got != GOT_FRAME) continue;
         ++run.count;
         bool final = o->max_frames && run.count >= o->max_frames;
@@ -907,7 +998,7 @@ bool flight_run(const struct flight_options *options, int *mission)
     if (options->keep_loadout && options->ui_dir && loaded == options->mission - 1) run.replay = 2;
     run.words = malloc(LIVE_WORDS * sizeof *run.words);
     run.report = malloc(LIVE_WORD_LIMIT * sizeof *run.report);
-    app.open_map = app.to_cockpit = false;
+    app.open_map = app.to_cockpit = app.save_state = false;
     if (!run.words || !run.report) return SDL_SetError("out of memory");
     SDL_SyncWindow(app.window);
     SDL_ClearError();
@@ -922,11 +1013,17 @@ bool flight_run(const struct flight_options *options, int *mission)
         app.menu_opened = NULL;
         app.redraw = NULL;
         app.menu.flying = app.menu.can_map = app.menu.viewing = false;
+        app.menu.can_save = app.menu.can_load = false;
     }
-    if (run.child > 0) {
+    if (run.child > 0 && !run.gone) {
         kill(run.child, SIGTERM);
         waitpid(run.child, NULL, 0);
     }
+    if (run.saved > 0) {
+        kill(run.saved, SIGKILL);
+        waitpid(run.saved, NULL, 0);
+    }
+    if (run.wake_fd) close(run.wake_fd);
     if (run.frames_fd) close(run.frames_fd);
     if (run.input_fd) close(run.input_fd);
     if (run.audio_fd) close(run.audio_fd);

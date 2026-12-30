@@ -14,6 +14,8 @@ void pe32_map_open(int open);
 /* Keep an INPUT_LIVE_* record until the next frame. */
 void pe32_map_record(const uint32_t record[4]);
 int pe32_map_full(void);
+/* The simulation is an earlier one, and the host knows nothing about it. */
+void pe32_map_loaded(void);
 /* Before the simulator's frame: carry out the orders. IMAGE is A10Sim.dll. */
 void pe32_map_orders(uint8_t *image);
 /* After it: a report of SIZE words after its three words of header, or null. */

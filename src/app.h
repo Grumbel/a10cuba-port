@@ -17,7 +17,8 @@
  * app_hooks.h, the flight directly. */
 
 /* Where to go next. Anything but APP_GO_ON makes the current screen return. */
-enum app_request { APP_GO_ON, APP_QUIT, APP_START, APP_PLAN, APP_RESTART };
+enum app_request { APP_GO_ON, APP_QUIT, APP_START, APP_PLAN, APP_RESTART,
+                   APP_LOAD /* the saved state; the flight sees to it */ };
 
 struct app {
     SDL_Window *window;
@@ -30,7 +31,7 @@ struct app {
     struct menu menu;
     const char *simulation;     /* --vr-sim: poses instead of a runtime */
     enum app_request request;
-    bool open_map, to_cockpit;  /* asked for in the menu, for the flight */
+    bool open_map, to_cockpit, save_state;  /* asked for in the menu, for the flight */
     bool busy;                  /* a script waits */
     bool failed;                /* a script had an error */
     const char *snapshot;       /* save the next window picture here */
@@ -65,6 +66,8 @@ void app_headset_frame(SDL_Renderer *dialog);
 /* Whether the window shows an eye instead of the ordinary picture. */
 bool app_window_mirrors(void);
 
+/* Show a line of text for a moment, over the flight. */
+void app_notice(const char *text);
 /* Open the port's menu if it was asked for. For the flight's loop. */
 void app_run_menu(void);
 /* The menu's pictures for the window, or 0 while it is closed. */

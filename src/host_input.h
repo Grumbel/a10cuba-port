@@ -20,7 +20,12 @@ enum host_option {
     OPTION_PAUSE = 1,       /* 1: stand still after the current frame, 0: go on,
                              * 2: draw one frame, then stand still */
     OPTION_POLYGONS = 2,    /* stream polygons (--opengl) or draw in software */
-    OPTION_MAP = 3          /* send reports for the live map */
+    OPTION_MAP = 3,         /* send reports for the live map */
+    OPTION_SAVE = 4         /* keep a copy of the game, in place of this process or 0 */
 };
+
+/* From the runner: {STATE_MESSAGE, its own process if it was just loaded or 0,
+ * the process with the saved copy or 0}. docs/savestates.md */
+#define STATE_MESSAGE 0xa10f0006u
 
 #endif

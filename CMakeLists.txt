@@ -180,6 +180,9 @@ if(BUILD_TESTING)
     add_test(NAME live-map
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_live_map.py"
         "$<TARGET_FILE:a10-sdl-host>")
+    add_test(NAME savestate
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_savestate.py"
+        "$<TARGET_FILE:a10-sdl-host>")
     add_test(NAME model-viewer
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_viewer.py"
                 "$<TARGET_FILE:a10-model-viewer>")

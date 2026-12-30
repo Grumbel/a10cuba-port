@@ -11,7 +11,7 @@
 
 enum {
     LINE = 22, LEFT = 40, WIDTH = MENU_WIDTH - 2 * LEFT, TITLE = 24, FIRST = 34, FOOT = 30,
-    MAX_ITEMS = 12, TEXT_LINE = 14, TEXT_ROWS = 20, MAX_LINES = 40, LINE_CHARS = 96
+    MAX_ITEMS = 14, TEXT_LINE = 14, TEXT_ROWS = 20, MAX_LINES = 40, LINE_CHARS = 96
 };
 
 static const float ITEM_SIZE = 13, TEXT_SIZE = 10.5f, SIDE_SIZE = 10;
@@ -69,6 +69,7 @@ static const char *const keyboard[] = {
     "",
     "Pause\tthis menu, also Alt+M",
     "Alt+T\ttactical map",
+    "Alt+S  Alt+L\tsave, load state",
     "Alt+Enter\tfull screen",
     "Ctrl+R\trecenter the headset",
 };
@@ -156,6 +157,8 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
         add(page, "Continue")->close = true;
         if (m->can_map) add_action(page, "Tactical map", MENU_MAP);
         if (m->viewing) add_action(page, "Return to the cockpit", MENU_COCKPIT);
+        if (m->can_save) add_action(page, "Save state", MENU_SAVE);
+        if (m->can_load) add_action(page, "Load state", MENU_LOAD);
         add_page(page, "Graphics...", PAGE_GRAPHICS);
         add_page(page, "Sound...", PAGE_SOUND);
         add_page(page, "Controls...", PAGE_CONTROLS);
@@ -285,7 +288,7 @@ enum menu_action menu_key(struct menu *m, enum menu_key key)
         return MENU_CHANGED;
     }
     if (key != MENU_SELECT) return MENU_NOTHING;
-    if (item->close || item->action == MENU_MAP || item->action == MENU_COCKPIT) m->depth = 0;
+    if (item->close || (item->action >= MENU_MAP && item->action <= MENU_COCKPIT)) m->depth = 0;
     if (item->page >= 0) push(m, (enum menu_page)item->page);
     if (item->action >= MENU_RESTART && !confirmed(m, item->action)) return MENU_NOTHING;
     return item->action;
@@ -393,6 +396,16 @@ void menu_draw(struct menu *m)
                      : "Escape goes back";
     print(out, LEFT + 12, (float)(top + height) - 13, TEXT_SIZE, FONT_PLAIN,
           m->message[0] ? m->message : hint, m->message[0] ? bright_color : hint_color);
+}
+
+void menu_draw_notice(uint32_t pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE],
+                      const char *text)
+{
+    struct canvas out = {pixels, MENU_WIDTH};
+    int width = (int)font_width(FONT_PLAIN, ITEM_SIZE, text) + 24, x = (MENU_WIDTH - width) / 2;
+    memset(pixels, 0, MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE * sizeof *pixels);
+    fill(out, x, MENU_HEIGHT - 2 * LINE, width, LINE, panel_color);
+    print(out, (float)x + 12, MENU_HEIGHT - 1.5f * LINE, ITEM_SIZE, FONT_PLAIN, text, white);
 }
 
 void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT * MENU_SCALE *

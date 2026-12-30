@@ -16,6 +16,9 @@ struct app app = {.mailbox_fd = -1};
 
 static uint32_t side_pixels[2][MENU_SIDE_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
 static bool menu_wanted, told;
+static uint32_t notice_pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
+static unsigned notice_revision = 1u << 31;    /* apart from those of the menu */
+static Uint64 notice_end;
 static char notice[96];         /* first message of the next menu */
 static SDL_Keycode swallowed;   /* the key that closed the menu, until it is up */
 static int stick_x, stick_y;    /* direction the left stick is held in */
@@ -390,6 +393,9 @@ void app_headset_frame(SDL_Renderer *dialog)
         picture.revision[VR_MENU_LEFT] = picture.revision[VR_MENU_RIGHT] = 1;
         picture.menu[VR_MENU_LEFT] = side_pixels[0];
         picture.menu[VR_MENU_RIGHT] = side_pixels[1];
+    } else if (!dialog && SDL_GetTicks() < notice_end) {
+        picture.menu[VR_MENU] = notice_pixels;
+        picture.revision[VR_MENU] = notice_revision;
     }
     if (app.eyes) {
         SDL_Surface *pair = vr_preview(&picture);
@@ -425,10 +431,21 @@ static SDL_FRect menu_place(void)
                        MENU_WIDTH * scale, MENU_HEIGHT * scale};
 }
 
+void app_notice(const char *text)
+{
+    menu_draw_notice(notice_pixels, text);
+    ++notice_revision;
+    notice_end = SDL_GetTicks() + 2000;
+}
+
 int app_overlays(GlOverlay out[3])
 {
-    if (!app.menu.depth) return 0;
     SDL_FRect at = menu_place();
+    if (!app.menu.depth) {
+        out[0] = (GlOverlay){notice_pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,
+                             notice_revision, at};
+        return SDL_GetTicks() < notice_end;
+    }
     float side = at.w * MENU_SIDE_WIDTH / MENU_WIDTH;
     out[0] = (GlOverlay){app.menu.pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,
                          app.menu.revision, at};
@@ -504,6 +521,15 @@ static bool handle_common(const SDL_Event *e)
             swallowed = e->key.key;
             return true;
         }
+        if ((e->key.mod & SDL_KMOD_ALT) && (e->key.key == SDLK_S ? app.menu.can_save :
+                                            e->key.key == SDLK_L && app.menu.can_load)) {
+            if (e->key.repeat) return true;
+            if (e->key.key == SDLK_S) app.save_state = true;
+            else app.request = APP_LOAD;
+            app.menu.depth = 0;
+            swallowed = e->key.key;
+            return true;
+        }
         if (headset_shows() && e->key.key == SDLK_R && (e->key.mod & SDL_KMOD_CTRL)) {
             if (!e->key.repeat) vr_recenter();
             swallowed = e->key.key;
@@ -567,6 +593,8 @@ static void act(enum menu_action action)
     case MENU_RECENTER: vr_recenter(); break;
     case MENU_MAP: app.open_map = true; break;
     case MENU_COCKPIT: app.to_cockpit = true; break;
+    case MENU_SAVE: app.save_state = true; break;
+    case MENU_LOAD: app.request = APP_LOAD; break;
     case MENU_RESTART: app.request = APP_RESTART; break;
     case MENU_PLAN: app.request = APP_PLAN; break;
     case MENU_START: app.request = APP_START; break;

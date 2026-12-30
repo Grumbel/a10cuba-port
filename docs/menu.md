@@ -10,6 +10,7 @@ meaning in the game, the in-flight map.
 | Continue | |
 | Tactical map | the [map of the running mission](tactical-map.md#during-a-mission), also Alt+T |
 | Return to the cockpit | while watching another unit |
+| Save state, Load state | go back to [one saved moment](savestates.md) of the mission, also Alt+S and Alt+L |
 | Graphics | full screen (also Alt+Enter), 3D view OpenGL or original, vsync |
 | Sound | volume, mute |
 | Controls | keys, gamepad layout, connected gamepad |
@@ -19,8 +20,8 @@ meaning in the game, the in-flight map.
 | Choose another mission | the start screen |
 | Quit | |
 
-Entries that end a flight have to be selected twice. There are no saved games
-or save states.
+Entries that end a flight have to be selected twice. A saved state is
+loaded at once.
 
 Settings apply at once and are kept in `a10cuba/config` in the XDG config
 directory (`--config-dir`, `--show-paths`). The headset setting is not kept.

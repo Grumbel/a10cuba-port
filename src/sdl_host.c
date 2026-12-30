@@ -34,7 +34,7 @@ static int usage(const char *program, int status)
             "\n"
             "Pause, Alt+M or Start on a gamepad opens the menu with settings, the\n"
             "headset and the way to other missions. Alt+T opens the map of the\n"
-            "running mission.\n"
+            "running mission, Alt+S saves its state and Alt+L goes back to it.\n"
             "\n"
             "Display:\n"
             "  --fullscreen       fill the desktop at its aspect ratio (Alt+Enter)\n"

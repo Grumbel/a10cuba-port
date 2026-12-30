@@ -26,6 +26,7 @@ enum menu_action {
     MENU_HEADSET,           /* menu->wanted */
     MENU_RECENTER,
     MENU_MAP,               /* of the running mission */
+    MENU_SAVE, MENU_LOAD,   /* the state of the mission */
     MENU_COCKPIT,           /* from another unit back to the player's own */
     MENU_RESTART, MENU_PLAN, MENU_START, MENU_QUIT
 };
@@ -39,6 +40,7 @@ struct menu {
     /* What there is to offer; set before menu_open and kept current. */
     struct settings *settings;
     bool flying, can_plan, can_start;
+    bool can_save, can_load;
     bool can_map, viewing;  /* the live map works; the player looks at another unit */
     bool has_opengl, has_headset;
     enum headset headset;
@@ -66,6 +68,9 @@ enum menu_action menu_key(struct menu *m, enum menu_key key);
 /* Mouse in the menu's 480x360 units. Returns true on an entry. */
 bool menu_point(struct menu *m, int x, int y);
 void menu_draw(struct menu *m);
+/* A line of text at the bottom of an empty picture of the menu's size. */
+void menu_draw_notice(uint32_t pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE],
+                      const char *text);
 /* The controls beside the menu: 0 keyboard, 1 gamepad. */
 void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT *
                                                 MENU_SCALE * MENU_SCALE]);

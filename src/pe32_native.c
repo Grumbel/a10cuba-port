@@ -41,6 +41,7 @@ typedef signed int s32;
 static u32 read32(const u8 *data);
 
 enum {
+    SYS_FORK = 2, SYS_GETPID = 20, SYS_KILL = 37, SYS_WAIT4 = 114,
     SYS_READ = 3, SYS_WRITE = 4, SYS_OPEN = 5,
     SYS_CLOSE = 6, SYS_LSEEK = 19, SYS_OLD_MMAP = 90, SYS_NANOSLEEP = 162, SYS_CLOCK_GETTIME = 265, SYS_EXIT_GROUP = 252,
     SYS_MUNMAP = 91, SYS_SET_THREAD_AREA = 243, SYS_LLSEEK = 140, SYS_FSTAT64 = 197,
@@ -981,6 +982,46 @@ static void __attribute__((cdecl, used)) tint_hook(u32 start, u32 pitch, u32 wid
 static void (__attribute__((stdcall)) *process_event)(u32 a, u32 relock, u32 base, u32 pitch);
 static u8 *sim_image;
 
+/* A saved game is a copy of this process that waits for a byte from the host.
+ * When it comes, the host has ended the process that went on. */
+static s32 state_fd = -1;
+static int save_wanted;
+static u32 replaced;            /* process with the previous copy, or 0 */
+static void (*state_loaded)(void);
+
+enum { FILES = 64 };
+
+static void save_state(void)
+{
+    static s32 at[FILES];
+    u32 header[3] = {STATE_MESSAGE, 0, 0}, since = monotonic_milliseconds();
+    save_wanted = 0;
+    for (s32 fd = 8; fd < FILES; ++fd) at[fd] = syscall3(SYS_LSEEK, (u32)fd, 0, 1);
+    for (;;) {
+        s32 copy = state_fd < 0 ? -1 : syscall1(SYS_FORK, 0);
+        if (copy) {
+            if (copy > 0 && replaced) {
+                (void)syscall2(SYS_KILL, replaced, 9);
+                (void)syscall4(SYS_WAIT4, replaced, 0, 0, 0);
+            }
+            header[2] = copy > 0 ? (u32)copy : 0;
+            write_all(frame_fd, header, sizeof header);
+            return;
+        }
+        u8 byte;
+        s32 n;
+        do n = syscall3(SYS_READ, (u32)state_fd, (u32)&byte, 1); while (n == -4);
+        if (n != 1) exit_process(0);
+        header[1] = (u32)syscall1(SYS_GETPID, 0);
+        replaced = 0;
+        clock_paused += monotonic_milliseconds() - since;
+        /* The copies share the positions in open files. */
+        for (s32 fd = 8; fd < FILES; ++fd)
+            if (at[fd] >= 0) (void)syscall3(SYS_LSEEK, (u32)fd, (u32)at[fd], 0);
+        state_loaded();
+    }
+}
+
 /* SIM_ProcessEvent hands the DLL the locked surface every frame (relock);
  * keep the first screen on the centred cockpit, as screens_hook does, or
  * instruments laid out again (e.g. when the cockpit scrolls) land in the
@@ -992,7 +1033,10 @@ static void __attribute__((stdcall, used)) event_hook(u32 a, u32 relock, u32 bas
     if (relock && wide_margin > 0) {
         base += (u32)wide_margin;
     }
-    if (relock) pe32_map_orders(sim_image);
+    if (relock) {
+        if (save_wanted) save_state();
+        pe32_map_orders(sim_image);
+    }
     process_event(a, relock, base, pitch);
     if (relock && frame_fd >= 0) {
         u32 size;
@@ -1939,6 +1983,15 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
 
 static int host_paused, host_step, host_gone;
 
+/* What is left in the pipe was for the game that has ended. */
+static void forget_input(void)
+{
+    u32 rest[64];
+    while (syscall3(SYS_READ, (u32)input_fd, (u32)rest, sizeof rest) > 0) {}
+    host_paused = host_step = 0;
+    pe32_map_loaded();
+}
+
 static void host_input_poll(void)
 {
     u32 rec[4 * 16];
@@ -1968,6 +2021,10 @@ static void host_input_poll(void)
                     host_step = rec[i / 4 + 2] == 2;
                 }
                 if (rec[i / 4 + 1] == OPTION_POLYGONS) live.off = !rec[i / 4 + 2];
+                if (rec[i / 4 + 1] == OPTION_SAVE) {
+                    save_wanted = 1;
+                    replaced = rec[i / 4 + 2];
+                }
                 if (rec[i / 4 + 1] == OPTION_MAP) pe32_map_open(rec[i / 4 + 2] != 0);
                 continue;
             }
@@ -2226,6 +2283,7 @@ static const char runner_usage[] =
     "                    2040 wide). Without it the game picks its mode\n"
     "  --auto-accept     accept the original dialogs automatically\n"
     "  --dump-frame PPM  write each presented frame to PPM\n"
+    "  --state-fd FD     saved games wait here for a byte to go on\n"
     "  --frame-fd N, --input-fd N, --audio-fd N\n"
     "                    pipes to a host (a10-sdl-host)\n"
     "  --resizable       follow host window aspect changes in flight\n"
@@ -2294,6 +2352,9 @@ int pe32_main(int argc, char **argv)
                 print_error("PE32: cannot map VR mailbox\n");
                 return 1;
             }
+        } else if (strings_equal(argv[i], "--state-fd") && i + 1 < argc) {
+            state_fd = (s32)parse_number(argv[++i]);
+            state_loaded = forget_input;
         } else if (strings_equal(argv[i], "--audio-fd") && i + 1 < argc) {
             audio_fd = (s32)parse_number(argv[++i]);
         } else if (strings_equal(argv[i], "--mission") && i + 1 < argc) {

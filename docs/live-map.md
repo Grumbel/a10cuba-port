@@ -93,7 +93,8 @@ The Mac game cannot do it. The manual describes Save Mission, but
 entries are gone, and the simulator has no function for it. Pilots and
 preferences are the only things saved.
 
-Two ways were tried in the port, both within one process:
+The port saves [a copy of the whole process](savestates.md). Two other ways were
+tried before, both within one process:
 
 - **Game memory:** the data sections of the EXE and the DLL and all Win32
   heaps, about 3 MB, copied between two frames. Loading it 250 ticks later,
