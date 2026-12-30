@@ -1,8 +1,30 @@
 # Native launcher notes
 
-`nix run .` opens the start window (`src/start_menu.c`). It lists A-10 Cuba!
+`nix run .` opens the start screen (`src/start_menu.c`). It lists A-10 Cuba!
 and the Mac theaters with their missions and briefings, and starts a mission
 directly or through the [Tactical Map](tactical-map.md).
+
+## One program
+
+`scripts/a10cuba.sh` imports and finds game files, then replaces itself with
+`a10-sdl-host`. Everything after that happens in one process with one window:
+
+| Part | Files |
+|---|---|
+| Options, and the way from screen to screen | `src/sdl_host.c` |
+| Window, [menu](menu.md), headset, sound, scripts | `src/app.c`, `src/menu.c` |
+| Start screen, map, lists | `src/start_menu.c`, `src/mission_planner.c`, `src/ui_screens.c` |
+| A flight: the i386 runner as a child process | `src/flight.c` |
+| Game directories for theaters and plans | `src/game_files.c` |
+
+The screens get events and show pictures through `src/app_hooks.h`. There
+`app.c` adds the menu, full screen and the headset, so they work everywhere.
+Cancel in the mission list and the end of a game lead back to the start
+screen. A flight for a theater or a plan uses a hard-linked copy of the game
+directory with its own databases (`flown-THEATER`, `planned`, and
+`planned-THEATER` in XDG data). The installed game is never written to.
+
+`--script FILE` plays input for tests; `src/app.c` lists the commands.
 
 ## Game files
 
@@ -20,8 +42,8 @@ the unpacking and explains what is wrong with a file it cannot use.
 
 ## Options
 
-`--mission`, `--plan`, `--theater`, `--game-dir`, `--vr` and `--no-menu` skip the
-start window.
+`--mission`, `--plan`, `--theater`, `--game-dir` and `--no-menu` skip the start
+screen.
 
 - `--plan` opens the [Tactical Map](tactical-map.md) first.
 - `--theater NAME` flies `germany`, `redflag` or `quickstart` from the
@@ -60,5 +82,6 @@ uses manager objects that are not initialised yet (SIGSEGV at DLL offset
 0x3d6a2). The runner therefore re-executes itself (`/proc/self/exe`, same
 arguments plus `--mission N`, same frame/input/audio descriptors) when a
 mission is chosen after one has been played. The host keeps its pipes and just
-sees the new process's frames. The weapon loadout screen is shown before the
+sees the new process's frames. "Restart the mission" in the menu starts a new
+runner and answers its weapons and mission lists with the last choice. The weapon loadout screen is shown before the
 restart; applying it in flight is still unverified.

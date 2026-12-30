@@ -265,9 +265,11 @@ Implemented in the native runner and the SDL host:
 The host sends the drawable size in pixels per eye as input record 8
 after a resize and on return from native menus. Both the software
 and OpenGL renderers use the same SDL presentation rectangle for flight
-and mouse input. OpenXR controls its own eye sizes.
+and mouse input. OpenXR controls its own eye sizes. While the headset is on
+the host reports the window at no less than 1152×870, so that the next
+mission gets the largest cockpit art.
 
-* The host passes `--resizable` to the runner for desktop flight.
+* The host always passes `--resizable` to the runner.
   DirectDraw reserves 2040 columns per eye and keeps the cockpit art
   centred on this fixed surface. Its pitch, instrument addresses, art
   height and vertical field of view stay fixed throughout the mission.
@@ -338,8 +340,12 @@ is tied to the simulation objects and to the 2D cockpit.
 ## Desktop OpenGL flight
 
 ```sh
-nix run .#a10cuba -- --opengl --mission 1 --screen 1920x1080
+nix run .#a10cuba -- --mission 1 --screen 1920x1080
 ```
+
+This is the default where OpenGL 3.3 is available. `--original` or the menu
+selects the game's own spans. The runner is always started with `--opengl`
+and stops capturing polygons when the host sends option 2 (`src/host_input.h`).
 
 This path shares the model viewer's triangulation, mesh upload and
 OpenGL backend. The running simulation supplies the polygons, including
@@ -528,11 +534,10 @@ different runtime for one launch.
 
 ```sh
 nix run .#a10cuba -- --vr --mission 1
-SDL_VIDEO_DRIVER=x11 nix run .#a10cuba -- --vr
 ```
 
-The second command uses X11 and opens the mission list. Try it if your
-runtime lacks `XR_MNDX_egl_enable` under Wayland. Both paths require
+Or switch it on in the [menu](menu.md). Under Wayland the runtime needs
+`XR_MNDX_egl_enable`, under X11 GLX is used. Both paths require
 `XR_KHR_opengl_enable` and a desktop OpenGL compatibility context. The
 OpenGL driver and the runtime must be able to share GPU images. The flake
 puts libuuid, GLVND and the Vulkan loader on the library search path so
@@ -540,26 +545,49 @@ SteamVR can load them by name. The host preloads these libraries when it
 starts OpenXR. CMake detects the dependencies outside Nix and supports
 `-DA10_OPENXR=OFF` for a desktop-only build.
 
-Add `--opengl` to `--vr` or `--vr-sim` to render the world and canopy
-with the flight shaders in an OpenGL 3.3 compatibility context.
+The world and canopy are drawn with the flight shaders, or from the game's
+software spans with `--original`. The headset needs an OpenGL 3.3
+compatibility context in both cases.
 
-```sh
-nix run .#a10cuba -- --opengl --vr --mission 1
-```
+### Switching while the game runs
+
+* `vr_open` and `vr_close` create and release everything, any number of
+  times. The host shares one GL context between the flight and the headset
+  and creates it at the start, whether or not a headset is used.
+* The runner always has the shared mailbox. It draws the two eyes only when
+  the host has posted a request, and an ordinary desktop frame otherwise. The
+  eyes and the desktop therefore share one process and one mission.
+* The cockpit art of a mission stays as it was chosen at its start. The
+  mailbox carries its size. After switching on in flight with a small window
+  the instruments are coarser until the next mission.
+* The vertical sync of the window is off while a session exists, because
+  `xrWaitFrame` sets the pace.
+* When the runtime ends or loses the session, the menu opens with the reason
+  and the game goes on in the window.
+
+**auto** keeps the session and submits frames without layers while nobody
+wears the headset. Sources, best first: SteamVR's proximity sensor, the
+`XR_EXT_user_presence` extension, and whether the session is visible. A second
+SteamVR client in the same process would end the OpenXR session, so
+`src/vr_wear.c` starts the host again as a side process
+(`--openvr-wear`) that reports the sensor through a pipe. A sensor that has
+never been covered is not trusted.
 
 The cockpit uses the OpenXR LOCAL origin and heading. The game leaves
 the seat offset unchanged when a session starts or resumes and when
-the runtime changes its reference space. Only **Ctrl+R** in flight sets the
+the runtime changes its reference space. Only **Ctrl+R**, a click of the right
+stick or the menu sets the
 seat origin to the midpoint of the eyes and resets heading while keeping
-pitch and roll relative to gravity. The mission list, loadout and map
-appear on a plane in front of the seat. Use the existing keyboard, mouse
+pitch and roll relative to gravity. The start screen, lists and maps
+appear on a plane 2 m in front of the seat, with a mouse pointer. The menu
+is nearer than the instruments. Use the existing keyboard, mouse
 or gamepad controls. There are no XR controller bindings.
 
 ### Desktop mirror
 
 Select the initial desktop view with `--vr-mirror 2d|left|right|both`.
-**Ctrl+M** cycles through these modes during flight. The default for
-`--vr` is the regular 1152×870 cockpit. Use this view to operate cockpit
+**Ctrl+M** or the menu cycles through these modes. The default for
+`--vr` is the regular cockpit. Use this view to operate cockpit
 controls with the mouse. The default for `--vr-sim` is both eyes side
 by side. Menus always use their original 640×480 layout on the desktop.
 
@@ -619,7 +647,7 @@ image to the requested output while preserving the field of view.
   to the mailbox. OpenGL fills these spans in the world texture, bypassing
   the x86 filler's 2048-pixel limit. A row contains a count followed by
   packed exclusive right edges and palette colours.
-* With `--opengl`, `stereo_view` owns the draw call at `0x1004a503`.
+* With the OpenGL view, `stereo_view` owns the draw call at `0x1004a503`.
   Each eye captures its own projection and polygons. The DLL resolves
   a flat backdrop to recycle the polygon records. A successful capture
   replaces the eye's spans in the mailbox with the polygon stream.
@@ -628,7 +656,7 @@ image to the requested output while preserving the field of view.
   the current palette and a depth buffer for layer priorities. Both
   paths use the same texture orientation and late projection.
 * The desktop draw runs last and updates instruments once. With
-  `--opengl`, the 2D mirror uses its own desktop polygon stream.
+  the OpenGL view, the 2D mirror uses its own desktop polygon stream.
   `capture_mask` reads the completed spans at pixmap `+0x1c`. The
   remapped mask colour from `0x100c3778` identifies panel artwork, and
   the tint bit at `+0x92` identifies the HUD glass. The host draws the
@@ -660,7 +688,12 @@ to check disparity of the canopy and instruments, a turn to the right
 and the sharpness of the canopy edge at 2160×2360 per eye.
 Monado's simulated HMD and null compositor exercised both EGL and GLX
 with a shared GPU. Software GL under Xvfb could not import the runtime's
-swapchain images here.
+swapchain images here. With Monado the session was also switched off, on and
+to auto repeatedly in flight and kept through a restart and a change of
+mission, and the service was killed in flight.
+
+**Not tested:** switching at run time with SteamVR and a real headset, and the
+proximity sensor.
 
 The initial headset path worked on hardware. Live SteamVR resolution
 changes, comfort, panel distance and aircraft scale still need hardware

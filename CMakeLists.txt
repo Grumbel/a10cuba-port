@@ -24,15 +24,10 @@ target_compile_features(a10-mission-plan PRIVATE c_std_11)
 target_compile_options(a10-mission-plan PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-mission-plan PUBLIC a10-db-mesh)
 
-add_executable(a10-mission-planner src/mission_planner.c)
+add_executable(a10-mission-planner src/planner_main.c src/mission_planner.c src/app_hooks.c)
 target_compile_features(a10-mission-planner PRIVATE c_std_11)
 target_compile_options(a10-mission-planner PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-mission-planner PRIVATE a10-mission-plan SDL3::SDL3)
-
-add_executable(a10-start-menu src/start_menu.c src/ui_layout.c src/ui_screens.c)
-target_compile_features(a10-start-menu PRIVATE c_std_11)
-target_compile_options(a10-start-menu PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(a10-start-menu PRIVATE SDL3::SDL3)
 
 add_library(a10-model-gl STATIC src/model_gl.c)
 target_compile_features(a10-model-gl PRIVATE c_std_11)
@@ -44,10 +39,12 @@ target_compile_features(a10-model-viewer PRIVATE c_std_11)
 target_compile_options(a10-model-viewer PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-model-viewer PRIVATE a10-model-gl)
 
-add_executable(a10-sdl-host src/sdl_host.c src/ui_layout.c src/ui_screens.c)
+add_executable(a10-sdl-host src/sdl_host.c src/app.c src/app_hooks.c src/flight.c
+    src/game_files.c src/menu.c src/mission_planner.c src/settings.c src/start_menu.c
+    src/ui_layout.c src/ui_screens.c src/user_dirs.c src/vr_wear.c)
 target_compile_features(a10-sdl-host PRIVATE c_std_11)
 target_compile_options(a10-sdl-host PRIVATE -Wall -Wextra)
-target_link_libraries(a10-sdl-host PRIVATE a10-model-gl)
+target_link_libraries(a10-sdl-host PRIVATE a10-model-gl a10-mission-plan)
 
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
@@ -65,6 +62,20 @@ if(A10_OPENXR)
     target_sources(a10-sdl-host PRIVATE src/vr.c)
     target_compile_definitions(a10-sdl-host PRIVATE A10_OPENXR)
     target_link_libraries(a10-sdl-host PRIVATE PkgConfig::XR X11::X11 m ${CMAKE_DL_LIBS})
+endif()
+
+# SteamVR's proximity sensor, for the headset's "auto" setting.
+if(PkgConfig_FOUND)
+    pkg_check_modules(OPENVR QUIET IMPORTED_TARGET openvr)
+endif()
+option(A10_OPENVR "Ask SteamVR whether the headset is worn" ${OPENVR_FOUND})
+if(A10_OPENXR AND A10_OPENVR)
+    if(NOT OPENVR_FOUND)
+        message(FATAL_ERROR "A10_OPENVR needs the pkg-config package openvr")
+    endif()
+    target_compile_definitions(a10-sdl-host PRIVATE A10_OPENVR)
+    target_include_directories(a10-sdl-host SYSTEM PRIVATE ${OPENVR_INCLUDE_DIRS}/..)
+    target_link_libraries(a10-sdl-host PRIVATE PkgConfig::OPENVR)
 endif()
 
 # Portable PE32 import/export resolution, also linked into the freestanding
@@ -127,6 +138,9 @@ if(BUILD_TESTING)
     add_executable(test-gamepad-map tests/test_gamepad_map.c)
     target_include_directories(test-gamepad-map PRIVATE src)
     add_test(NAME gamepad-map COMMAND test-gamepad-map)
+    add_executable(test-menu tests/test_menu.c src/menu.c src/settings.c)
+    target_include_directories(test-menu PRIVATE src)
+    add_test(NAME menu COMMAND test-menu)
     add_executable(test-indexed-surface tests/test_indexed_surface.c)
     target_compile_features(test-indexed-surface PRIVATE c_std_11)
     target_compile_options(test-indexed-surface PRIVATE -Wall -Wextra -Wpedantic)
@@ -147,7 +161,7 @@ if(BUILD_TESTING)
         "$<TARGET_FILE:a10-mission-planner>")
     add_test(NAME start-menu
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_start_menu.py"
-        "$<TARGET_FILE:a10-start-menu>")
+        "$<TARGET_FILE:a10-sdl-host>")
     add_test(NAME model-viewer
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_viewer.py"
                 "$<TARGET_FILE:a10-model-viewer>")

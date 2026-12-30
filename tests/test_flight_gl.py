@@ -6,6 +6,7 @@
 
 import os
 from pathlib import Path
+import select
 import shutil
 import struct
 import subprocess
@@ -287,6 +288,71 @@ class FlightTests(unittest.TestCase):
         self.assertGreater(max(exponents), 0)
         self.assertLess(min(depths), 0)  # includes vertices behind the eye
         self.assertGreater(max(depths), 65535)  # distant terrain needs wide coordinates
+
+    def test_pause(self):
+        read_fd, write_fd = os.pipe()
+        keys, send = os.pipe2(os.O_NONBLOCK)
+        with (os.fdopen(read_fd, "rb", buffering=0) as frames,
+              os.fdopen(write_fd, "wb") as output, os.fdopen(keys, "rb") as inputs,
+              os.fdopen(send, "wb", buffering=0) as events):
+            game = subprocess.Popen(
+                ["qemu-i386", RUNNER, GAME / "A10Cuba.exe", GAME / "A10Sim.dll",
+                 "--run-entry", "--auto-accept", "--mission", "1", "--screen",
+                 "640x480", "--opengl", "--resizable", "--frame-fd",
+                 str(write_fd), "--input-fd", "0"], pass_fds=(write_fd,),
+                stdin=inputs, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            output.close()
+
+            def read(size):
+                data = b""
+                while len(data) < size:
+                    part = frames.read(size - len(data))
+                    self.assertTrue(part, "the runner has ended")
+                    data += part
+                return data
+
+            def collect(count, seconds):
+                """Tags of up to COUNT frames that begin within SECONDS."""
+                tags = []
+                while len(tags) < count and select.select([frames], [], [], seconds)[0]:
+                    tag, w, h = struct.unpack("<III", read(12))
+                    if tag == 0xa10f0002:
+                        events.write(struct.pack("<4I", 7, w, 0, 0))
+                    elif tag == 0xa10f0003:
+                        if w == 2:
+                            read(h * struct.unpack("<III", read(12))[0] * 4)
+                    else:
+                        read(1024 + w * h)
+                        if tag == 0xa10f0005:
+                            read(4 * struct.unpack("<II", read(8))[0] + w * h)
+                        tags.append(tag)
+                return tags
+
+            def option(name, value):
+                events.write(struct.pack("<4I", 9, name, value, 0))
+
+            pause, polygons = 1, 2
+            try:
+                self.assertIn(0xa10f0005, collect(30, 10))
+                option(pause, 1)
+                self.assertLess(len(collect(10, 0.7)), 4)
+                option(polygons, 0)     # noticed by the next frame only
+                self.assertEqual(collect(10, 0.5), [])
+                option(pause, 2)
+                self.assertEqual(collect(10, 0.7), [0xa10f0001])
+                option(polygons, 1)
+                option(pause, 2)
+                self.assertEqual(collect(10, 0.7), [0xa10f0005])
+                option(pause, 0)
+                self.assertEqual(len(collect(10, 5)), 10)
+                # A paused game does not outlive its host.
+                option(pause, 1)
+                collect(10, 0.7)
+                events.close()
+                self.assertEqual(game.wait(5), 0)
+            finally:
+                game.kill()
+                game.wait()
 
     def parse_stream(self, stream):
         offset = 12

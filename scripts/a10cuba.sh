@@ -9,8 +9,10 @@ usage() {
     'Usage: a10cuba [OPTIONS] [-- host options]' \
     'Plays A-10 Cuba! and the missions of the Mac game A-10 Attack! natively.' \
     '' \
-    'Without options it opens a window to choose a game and mission. Game files' \
-    'can be added there: press "Add game file" or drop them on the window.' \
+    'Without options it begins with a screen to choose a game and mission. Game' \
+    'files can be added there: press "Add game file" or drop them on the window.' \
+    'Pause, Alt+M or Start on a gamepad opens the menu, anywhere: settings, the' \
+    'headset, the flight paths and other missions.' \
     '' \
     'Game files:' \
     '  --import FILE      add a game file, then go on. It can be the CD image of' \
@@ -22,12 +24,14 @@ usage() {
     '  XDG data directory (~/.local/share by default) under a10cuba-native.' \
     '' \
     'Display:' \
-    '  --fullscreen       fill the desktop at its aspect (16:9 etc.)' \
-    '  --screen auto|WxH  initial window size (auto uses --scale)' \
+    '  --fullscreen       fill the desktop at its aspect (Alt+Enter)' \
+    '  --screen auto|WxH  window size (auto: as last time, or --scale)' \
     '  --scale N          window size 640x480 * N (default 2)' \
-    '  --opengl           draw live flight polygons in OpenGL 3.3 (desktop or VR)' \
-    '  --vr               follow the OpenXR eye resolution (Ctrl+R to recenter)' \
-    '  --vr-mirror MODE   desktop view, cycle with Ctrl+M in flight' \
+    '  --opengl           3D view in OpenGL 3.3 (the default where available)' \
+    '  --original         the 3D view as the game draws it' \
+    '  --vr               start with the headset on (Ctrl+R to recenter)' \
+    '  --vr-auto          the same, showing nothing while it is not worn' \
+    '  --vr-mirror MODE   what the window shows, cycle with Ctrl+M' \
     '                     2d (default), left, right, both (default for --vr-sim)' \
     '  --vr-sim Y,P,R[,WxH]  preview yaw, pitch and roll in degrees without a headset' \
     '                     optional size per eye, default 864x864, maximum 4096x4096' \
@@ -47,14 +51,14 @@ usage() {
     '  --theater NAME     fly the Mac missions of germany (1-8), redflag (1-4)' \
     '                     or quickstart (1-2); --mission N then counts from 1.' \
     '                     Works with --plan. NAME can also be a file to import' \
-    '  --no-menu          skip the start window' \
+    '  --no-menu          begin with the mission list, not the start screen' \
     '' \
     'Other options are passed to a10-sdl-host (see a10cuba -- --help).' \
     'Controls: keyboard and mouse as in the original; gamepad layers are' \
     'documented in docs/gamepad.md (LB/RB act as shift keys).' \
     '' \
     'Examples:' \
-    '  nix run .#a10cuba                              # start window' \
+    '  nix run .#a10cuba                              # start screen' \
     '  nix run .#a10cuba -- --import a10_attack.sit   # add the Mac missions' \
     '  nix run .#a10cuba -- --theater germany --mission 3' \
     '  nix run .#a10cuba -- --screen 1920x1080 --mission 5'
@@ -63,8 +67,6 @@ usage() {
 game_dir=${A10_CUBA_DATA_DIR:-}
 host_args=()
 imports=()
-mission=
-plan=
 theater=
 menu=yes
 while (($#)); do
@@ -79,15 +81,11 @@ while (($#)); do
         --import|--disc|--iso) imports+=("$2") ;;
         --game-dir) game_dir=$2 ;;
         --theater) theater=$2; menu= ;;
-        --mission) mission=$2; menu= ;;
+        --mission) host_args+=("$1" "$2"); menu= ;;
       esac
       shift 2
       ;;
-    --plan) plan=${plan:-edit}; menu=; shift ;;
-    --plan-new) plan=new; menu=; shift ;;
-    --no-menu) menu=; shift ;;
-    # The start window is no use in a headset.
-    --vr|--vr-sim) menu=; host_args+=("$1"); shift ;;
+    --plan|--plan-new|--no-menu) menu=; host_args+=("$1"); shift ;;
     --)
       shift
       if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -132,31 +130,13 @@ fi
 
 own_game_dir=$game_dir
 if [[ -n $game_dir ]]; then
+  # Nothing else to choose from: begin with the mission list.
+  if [[ -n $menu ]]; then host_args+=(--no-menu); fi
   menu=
 else
   game_dir=$data/game
 fi
-if [[ -n $menu ]]; then
-  choice=$(mktemp "$data/.choice.XXXXXXXX")
-  trap 'rm -f -- "$choice"' EXIT
-  menu_args=()
-  for option in "${host_args[@]}"; do
-    if [[ $option == --fullscreen ]]; then menu_args+=(--fullscreen); fi
-  done
-  status=0
-  "${A10_START_MENU:-./build/a10-start-menu}" --data "$data" --choice "$choice" \
-    --importer "$ui_tools/a10import.py" "${menu_args[@]}" -- "${places[@]}" || status=$?
-  if ((status != 10)); then
-    exit "$status"
-  fi
-  read -r theater mission action < "$choice"
-  rm -f -- "$choice"
-  trap - EXIT
-  if [[ $theater == cuba ]]; then theater=; fi
-  if [[ $action == plan ]]; then plan=edit; fi
-fi
 
-theater_dir=
 if [[ -n $theater ]]; then
   case ${theater,,} in
     germany) theater=germany ;;
@@ -166,108 +146,36 @@ if [[ -n $theater ]]; then
       printf 'Unknown theater: %s. Use germany, redflag, quickstart or a file.\n' "$theater" >&2
       exit 2 ;;
   esac
-  theater_dir=$data/theaters/$theater
+  host_args+=(--theater "$theater")
 fi
-if [[ ( -z $own_game_dir && ! -f $game_dir/A10Cuba.exe ) ||
-      ( -n $theater && ! -f $theater_dir/titles.txt ) ]]; then
-  import_games --find -- "${places[@]}" || true
-fi
-if [[ ! -f "$game_dir/A10Cuba.exe" || ! -f "$game_dir/A10Sim.dll" ]]; then
-  printf 'A-10 Cuba! is not set up: no A10Cuba.exe and A10Sim.dll in %s.\n' "$game_dir" >&2
-  printf 'Add the CD image with: a10cuba --import "A-10 Cuba! (1996)(Activision).iso"\n' >&2
-  exit 1
-fi
-if [[ -n $theater && ! -f $theater_dir/titles.txt ]]; then
-  printf 'The Mac missions are not set up. They are in the archive of A-10 Attack!.\n' >&2
-  printf 'Add it with: a10cuba --import a10_attack.sit\n' >&2
-  exit 1
+
+# The start screen explains and adds missing files itself.
+if [[ -z $menu ]]; then
+  titles=$data/theaters/$theater/titles.txt
+  if [[ ( -z $own_game_dir && ! -f $game_dir/A10Cuba.exe ) ||
+        ( -n $theater && ! -f $titles ) ]]; then
+    import_games --find -- "${places[@]}" || true
+  fi
+  if [[ ! -f "$game_dir/A10Cuba.exe" || ! -f "$game_dir/A10Sim.dll" ]]; then
+    printf 'A-10 Cuba! is not set up: no A10Cuba.exe and A10Sim.dll in %s.\n' "$game_dir" >&2
+    printf 'Add the CD image with: a10cuba --import "A-10 Cuba! (1996)(Activision).iso"\n' >&2
+    exit 1
+  fi
+  if [[ -n $theater && ! -f $titles ]]; then
+    printf 'The Mac missions are not set up. They are in the archive of A-10 Attack!.\n' >&2
+    printf 'Add it with: a10cuba --import a10_attack.sit\n' >&2
+    exit 1
+  fi
 fi
 
 # Native screens (mission list ...) use bitmaps extracted from the exe once.
 ui_dir=${A10_CUBA_UI_DIR:-$data/ui}
-ui_args=()
-if [[ -n $ui_dir ]]; then
-  if [[ ! -f "$ui_dir/bmp/142.bmp" ]]; then
-    python3 "$ui_tools/extract_ui_assets.py" "$game_dir/A10Cuba.exe" --out "$ui_dir" >/dev/null ||
-      printf 'Could not extract UI assets; using the original dialogs.\n' >&2
-  fi
-  if [[ -f "$ui_dir/bmp/142.bmp" ]]; then
-    ui_args=(--ui-dir "$ui_dir")
-  fi
+if [[ ! -f "$ui_dir/bmp/142.bmp" && -f $game_dir/A10Cuba.exe ]]; then
+  python3 "$ui_tools/extract_ui_assets.py" "$game_dir/A10Cuba.exe" --out "$ui_dir" >/dev/null ||
+    printf 'Could not extract UI assets; using the original dialogs.\n' >&2
 fi
 
-# Modified games live next to the installed one. The runner opens regular
-# files only, and only for reading: hard links give each its own databases
-# without copying the rest.
-derive_game() {
-  local target=$1
-  if [[ $game_dir -ef $target ]]; then
-    printf 'Use the original game directory, not %s\n' "$target" >&2
-    exit 2
-  fi
-  rm -rf -- "$target"
-  cp -al -- "$game_dir" "$target" 2>/dev/null || {
-    rm -rf -- "$target"
-    cp -R -- "$game_dir" "$target"
-  }
-  find "$target" -type d -exec chmod u+w {} +
-}
-
-# The mission list has four training missions before the campaign.
-missions=12
-suffix=
-if [[ -n $theater ]]; then
-  missions=$(wc -l < "$theater_dir/titles.txt")
-  mission=${mission:-1}
-  if [[ ! $mission =~ ^[0-9]+$ ]] || ((10#$mission < 1 || 10#$mission > missions)); then
-    printf 'This theater has missions 1 to %d.\n' "$missions" >&2
-    exit 2
-  fi
-  mission=$((10#$mission + 4))
-  suffix=-$theater
-  derive_game "$data/flown$suffix"
-  game_dir=$data/flown$suffix
-  for name in CubaModels.db CubaTerrain.db; do
-    rm -f -- "$game_dir/Missions/$name"
-    cp -- "$theater_dir/$name" "$game_dir/Missions/$name"
-  done
-  ui_args+=(--theater-dir "$theater_dir")
-fi
-
-if [[ -n $plan ]]; then
-  plan_file=$data/plan$suffix.db
-  source_file=$game_dir/Missions/CubaModels.db
-  if [[ $plan == edit && -f $plan_file ]]; then
-    source_file=$plan_file
-  fi
-  plan_args=()
-  if [[ -n $mission ]]; then
-    if [[ ! $mission =~ ^[0-9]+$ ]] || ((10#$mission < 5 || 10#$mission > 16)); then
-      printf 'Only list entries 5 to 16 can be planned.\n' >&2
-      exit 2
-    fi
-    plan_args=(--mission "$((10#$mission - 4))")
-  fi
-  choice=$(mktemp "$data/.mission.XXXXXXXX")
-  trap 'rm -f -- "$choice"' EXIT
-  status=0
-  "${A10_MISSION_PLANNER:-./build/a10-mission-planner}" "$source_file" -o "$plan_file" \
-    --terrain "$game_dir/Missions/CubaTerrain.db" --limit "$missions" \
-    --mission-file "$choice" "${plan_args[@]}" || status=$?
-  if ((status != 10)); then
-    exit "$status"
-  fi
-  mission=$(($(<"$choice") + 4))
-  rm -f -- "$choice"
-  trap - EXIT
-  derive_game "$data/planned$suffix"
-  game_dir=$data/planned$suffix
-  rm -f -- "$game_dir/Missions/CubaModels.db"
-  cp -- "$plan_file" "$game_dir/Missions/CubaModels.db"
-fi
-if [[ -n $mission ]]; then
-  host_args=(--mission "$mission" "${host_args[@]}")
-fi
-
-host=${A10_SDL_HOST:-./build/a10-sdl-host}
-exec "$host" --game-dir "$game_dir" "${ui_args[@]}" "${host_args[@]}"
+find_args=()
+for place in "${places[@]}"; do find_args+=(--find "$place"); done
+exec "${A10_SDL_HOST:-./build/a10-sdl-host}" --data "$data" --game-dir "$game_dir" \
+  --ui-dir "$ui_dir" --importer "$ui_tools/a10import.py" "${find_args[@]}" "${host_args[@]}"

@@ -29,6 +29,18 @@ int gl_flight_present(GlView *view, const SDL_FRect *dest, int width, int height
                       const unsigned char *palette, const unsigned char *pixels,
                       const unsigned char *mask, unsigned tint,
                       const uint32_t *words, unsigned count, const char *snapshot);
+/* Pictures over the flight, premultiplied RGBA with its place in window
+ * pixels. They are drawn by gl_flight_present until count is 0. */
+typedef struct {
+    const uint32_t *pixels;
+    int width, height;
+    SDL_FRect dest;
+} GlOverlay;
+void gl_flight_overlay(GlView *view, const GlOverlay *overlays, int count);
+/* Draw them on the window at once, in the view's context. */
+void gl_flight_draw_overlay(GlView *view);
+/* Save the window's back buffer as a BMP. */
+int gl_flight_save(GlView *view, const char *path);
 void gl_view_destroy(GlView *view);
 SDL_Window *gl_view_window(const GlView *view);
 const char *gl_view_name(const GlView *view);

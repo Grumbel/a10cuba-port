@@ -1,7 +1,9 @@
 # Tactical Map
 
-`a10-mission-planner` edits the flight paths of a mission before you fly it.
-It is a native version of the mission planner in the Mac game
+The Tactical Map edits the flight paths of a mission before you fly it. It opens
+from the start screen and from the [menu](menu.md) in flight, in the same window
+and in the headset. `a10-mission-planner` is the same map as a separate program
+for any database. It is a native version of the mission planner in the Mac game
 [A-10 Attack!](mac-attack.md), which the Windows game does not have.
 
 ```sh
@@ -29,6 +31,9 @@ missions use another database.
 | `E` / `G` | all units / grid |
 | `Page Up`, `Page Down` | previous or next mission |
 | `Ctrl+S` / `F` | save / save and fly |
+| `Esc` | leave; asks once if there are unsaved changes |
+
+With a [gamepad](gamepad.md) the left stick moves a pointer.
 
 The panel lists altitude, speed, distance and arrival time for each waypoint,
 and sets altitude, speed, target type, terrain following ("Follow"), take-off

@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-The active project is the Git repository in `a10cuba-port/`. Its `src/` directory contains the SDL3 indexed-surface probe and the experimental freestanding Linux/i386 PE32 loader; `tools/` contains PE resource/import inspection utilities; `scripts/` contains disc extraction, native bootstrap building, and the isolated Wine launcher; `tests/` holds C and Python tests; `docs/` records reverse-engineering and runtime findings; and `share/` contains the sound-event map used by the launcher. `data/` is local, ignored runtime/extraction data.
+The active project is the Git repository in `a10cuba-port/`. Its `src/` directory contains the native game (one SDL3 program for start screen, map, menu, headset and flight; see `docs/launcher.md`), the SDL3 indexed-surface probe and the experimental freestanding Linux/i386 PE32 loader; `tools/` contains PE resource/import inspection utilities; `scripts/` contains disc extraction, native bootstrap building, and the isolated Wine launcher; `tests/` holds C and Python tests; `docs/` records reverse-engineering and runtime findings; and `share/` contains the sound-event map used by the launcher. `data/` is local, ignored runtime/extraction data.
 
 The original disc is preserved across chats as **`A10-Cuba-original-disc.iso.zst`**
 in the user's ChatGPT Library at **`/A-10 Cuba/`** (use that exact name to

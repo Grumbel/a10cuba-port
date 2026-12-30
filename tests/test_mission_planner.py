@@ -1,11 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Ingo Ruhnke
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Drive the Tactical Map and `a10cuba --plan` with made-up game files."""
+"""Drive the Tactical Map with a made-up mission database."""
 
 import os
 from pathlib import Path
-import stat
 import struct
 import subprocess
 import sys
@@ -16,7 +15,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PLANNER = Path(sys.argv.pop(1) if len(sys.argv) > 1 and "planner" in sys.argv[1]
                else ROOT / "build/a10-mission-planner").resolve()
-LAUNCHER = ROOT / "scripts/a10cuba.sh"
 
 
 class Builder:
@@ -119,72 +117,6 @@ class PlannerTests(unittest.TestCase):
         self.db.write_bytes(b"nonsense")
         self.assertEqual(self.run_planner(self.db).returncode, 1)
         self.assertEqual(self.run_planner().returncode, 2)
-
-
-class LauncherTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="a10 cuba ")
-        self.addCleanup(temporary.cleanup)
-        self.dir = Path(temporary.name)
-        self.game = self.dir / "a10cuba-native/game"
-        (self.game / "Missions").mkdir(parents=True)
-        for name in ("A10Cuba.exe", "A10Sim.dll", "Missions/CubaModels.db"):
-            (self.game / name).write_text("original")
-        bmp = self.dir / "ui/bmp/142.bmp"
-        bmp.parent.mkdir(parents=True)
-        bmp.touch()
-        self.tool("host", 'printf "%s\\n" "$@"')
-
-    def tool(self, name, body):
-        path = self.dir / name
-        path.write_text("#!/bin/sh\n" + body + "\n")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
-
-    def launch(self, *args):
-        env = dict(os.environ, XDG_DATA_HOME=str(self.dir), A10_SDL_HOST=str(self.dir / "host"),
-                   A10_MISSION_PLANNER=str(self.dir / "planner"),
-                   A10_CUBA_UI_DIR=str(self.dir / "ui"))
-        env.pop("A10_CUBA_DATA_DIR", None)
-        return subprocess.run(["bash", str(LAUNCHER), *args], env=env, cwd=self.dir,
-                              capture_output=True, text=True, timeout=30)
-
-    # Stands in for the planner: $1 is the source, -o the plan.
-    PLANNER = ('printf "%s\\n" "$@" > args; printf "%s edited" "$(cat "$1")" > "$3.new"; '
-               'mv "$3.new" "$3"; while [ "$1" != --mission-file ]; do shift; done; '
-               'echo 3 > "$2"; exit ')
-
-    def test_fly_uses_the_plan_and_keeps_the_original(self):
-        self.tool("planner", self.PLANNER + "10")
-        result = self.launch("--plan", "--mission", "6", "--opengl")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        args = result.stdout.splitlines()
-        planned = Path(args[args.index("--game-dir") + 1])
-        self.assertEqual(args[args.index("--mission") + 1], "7")
-        self.assertIn("--opengl", args)
-        planner_args = (self.dir / "args").read_text().splitlines()
-        self.assertEqual(planner_args[planner_args.index("--mission") + 1], "2")
-        self.assertEqual((planned / "Missions/CubaModels.db").read_text(), "original edited")
-        self.assertEqual((self.game / "Missions/CubaModels.db").read_text(), "original")
-        # Editing continues from the plan, --plan-new starts over.
-        self.launch("--plan")
-        plan = self.dir / "a10cuba-native/plan.db"
-        self.assertEqual(plan.read_text(), "original edited edited")
-        self.launch("--plan-new")
-        self.assertEqual(plan.read_text(), "original edited")
-        self.assertEqual(list(plan.parent.glob(".mission*")), [])
-
-    def test_closing_the_map_does_not_fly(self):
-        self.tool("planner", self.PLANNER + "0")
-        result = self.launch("--plan")
-        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
-
-    def test_training_missions_are_refused(self):
-        self.tool("planner", "exit 9")
-        self.assertEqual(self.launch("--plan", "--mission", "1").returncode, 2)
-
-    def test_mission_is_still_passed_without_a_plan(self):
-        args = self.launch("--mission", "1").stdout.splitlines()
-        self.assertEqual(args[args.index("--mission") + 1], "1")
 
 
 if __name__ == "__main__":

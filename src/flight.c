@@ -1,0 +1,836 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Runs the original game in the i386 runner (through qemu-i386 unless
+ * --no-qemu is given), shows the 8-bit frames or polygons it writes to a pipe
+ * and sends keyboard, mouse and gamepad state back on a second pipe. */
+
+#define _GNU_SOURCE
+#include "flight.h"
+
+#include "app.h"
+#include "app_hooks.h"
+#include "gamepad_map.h"
+#include "host_input.h"
+#include "live_frame.h"
+#include "screen_tiers.h"
+#include "ui_layout.h"
+#include "ui_screens.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+enum { MAX_FRAME = 4096 };
+
+static int read_full(int fd, void *buffer, size_t size)
+{
+    unsigned char *p = buffer;
+    while (size) {
+        ssize_t n = read(fd, p, size);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            return 0;
+        }
+        p += n;
+        size -= (size_t)n;
+    }
+    return 1;
+}
+
+/* Translate an SDL keycode to a Windows virtual-key code (0 if unmapped). */
+static unsigned virtual_key(SDL_Keycode key)
+{
+    if (key >= 'a' && key <= 'z') return (unsigned)(key - 'a' + 'A');
+    if (key >= '0' && key <= '9') return (unsigned)key;
+    if (key >= SDLK_F1 && key <= SDLK_F12) return 0x70u + (unsigned)(key - SDLK_F1);
+    switch (key) {
+    case SDLK_BACKSPACE: return 0x08;  case SDLK_TAB: return 0x09;
+    case SDLK_RETURN: return 0x0d;     case SDLK_ESCAPE: return 0x1b;
+    case SDLK_SPACE: return 0x20;      case SDLK_PAGEUP: return 0x21;
+    case SDLK_PAGEDOWN: return 0x22;   case SDLK_END: return 0x23;
+    case SDLK_HOME: return 0x24;       case SDLK_LEFT: return 0x25;
+    case SDLK_UP: return 0x26;         case SDLK_RIGHT: return 0x27;
+    case SDLK_DOWN: return 0x28;       case SDLK_INSERT: return 0x2d;
+    case SDLK_DELETE: return 0x2e;     case SDLK_LSHIFT: case SDLK_RSHIFT: return 0x10;
+    case SDLK_LCTRL: case SDLK_RCTRL: return 0x11;
+    case SDLK_LALT: case SDLK_RALT: return 0x12;
+    case SDLK_CAPSLOCK: return 0x14;
+    case SDLK_NUMLOCKCLEAR: return 0x90;
+    case SDLK_SCROLLLOCK: return 0x91;
+    case SDLK_MINUS: return 0xbd;      case SDLK_EQUALS: return 0xbb;
+    case SDLK_COMMA: return 0xbc;      case SDLK_PERIOD: return 0xbe;
+    case SDLK_SLASH: return 0xbf;      case SDLK_SEMICOLON: return 0xba;
+    case SDLK_LEFTBRACKET: return 0xdb; case SDLK_RIGHTBRACKET: return 0xdd;
+    case SDLK_BACKSLASH: return 0xdc;  case SDLK_APOSTROPHE: return 0xde;
+    case SDLK_GRAVE: return 0xc0;
+    case SDLK_KP_0: return 0x60;       case SDLK_KP_1: return 0x61;
+    case SDLK_KP_2: return 0x62;       case SDLK_KP_3: return 0x63;
+    case SDLK_KP_4: return 0x64;       case SDLK_KP_5: return 0x65;
+    case SDLK_KP_6: return 0x66;       case SDLK_KP_7: return 0x67;
+    case SDLK_KP_8: return 0x68;       case SDLK_KP_9: return 0x69;
+    case SDLK_KP_PLUS: return 0x6b;    case SDLK_KP_MINUS: return 0x6d;
+    default: return 0;
+    }
+}
+
+/* Cursor selected by the guest's SetCursor. Applied once a window exists. */
+static int cursor_mode; /* 0 untouched, 1 hidden, 2 system, 3 colour */
+static uint32_t cursor_sys, cursor_w, cursor_h, cursor_hx, cursor_hy;
+static uint32_t *cursor_px;
+static SDL_Cursor *cursor_live;
+
+static int sdl_system_cursor(uint32_t id)
+{
+    switch (id) {
+    case 32512: return SDL_SYSTEM_CURSOR_DEFAULT;     /* IDC_ARROW */
+    case 32513: return SDL_SYSTEM_CURSOR_TEXT;        /* IDC_IBEAM */
+    case 32514: return SDL_SYSTEM_CURSOR_WAIT;        /* IDC_WAIT */
+    case 32515: return SDL_SYSTEM_CURSOR_CROSSHAIR;   /* IDC_CROSS */
+    case 32642: return SDL_SYSTEM_CURSOR_NWSE_RESIZE; /* IDC_SIZENWSE */
+    case 32643: return SDL_SYSTEM_CURSOR_NESW_RESIZE;
+    case 32644: return SDL_SYSTEM_CURSOR_EW_RESIZE;
+    case 32645: return SDL_SYSTEM_CURSOR_NS_RESIZE;
+    case 32640: case 32646: return SDL_SYSTEM_CURSOR_MOVE; /* SIZE, SIZEALL */
+    case 32648: return SDL_SYSTEM_CURSOR_NOT_ALLOWED; /* IDC_NO */
+    case 32649: return SDL_SYSTEM_CURSOR_POINTER;     /* IDC_HAND */
+    case 32650: return SDL_SYSTEM_CURSOR_PROGRESS;    /* IDC_APPSTARTING */
+    default: return SDL_SYSTEM_CURSOR_DEFAULT;
+    }
+}
+
+static void apply_host_cursor(SDL_Window *window)
+{
+    SDL_Cursor *next = NULL, *previous;
+    if (!window || !cursor_mode) {
+        return;
+    }
+    if (cursor_mode == 1) {
+        SDL_HideCursor();
+        return;
+    }
+    if (cursor_mode == 2) {
+        next = SDL_CreateSystemCursor(sdl_system_cursor(cursor_sys));
+    } else if (cursor_px && cursor_w && cursor_h) {
+        SDL_Surface *surface = SDL_CreateSurfaceFrom(
+            (int)cursor_w, (int)cursor_h, SDL_PIXELFORMAT_ARGB8888,
+            cursor_px, (int)cursor_w * 4);
+        if (surface) {
+            next = SDL_CreateColorCursor(surface, (int)cursor_hx, (int)cursor_hy);
+            SDL_DestroySurface(surface);
+        }
+    }
+    if (!next) {
+        fprintf(stderr, "cursor: %s\n", SDL_GetError());
+        return;
+    }
+    previous = cursor_live;
+    SDL_SetCursor(next);
+    SDL_ShowCursor();
+    if (previous) {
+        SDL_DestroyCursor(previous);
+    }
+    cursor_live = next;
+}
+
+/* {0xa10f0003, kind, a} then, for kind 2, height/hotspot and ARGB pixels.
+ * Returns 0 when the pipe ends mid-message. */
+static int read_cursor_message(int fd, const uint32_t header[3])
+{
+    uint32_t extra[3];
+    if (header[1] == 0) {
+        cursor_mode = 1;
+        return 1;
+    }
+    if (header[1] == 1) {
+        cursor_mode = 2;
+        cursor_sys = header[2];
+        return 1;
+    }
+    if (header[1] != 2 || header[2] == 0 || header[2] > 64) {
+        return 0;
+    }
+    if (!read_full(fd, extra, sizeof extra) || extra[0] == 0 || extra[0] > 64) {
+        return 0;
+    }
+    {
+        size_t count = (size_t)header[2] * extra[0];
+        uint32_t *pixels = malloc(count * 4);
+        if (!pixels || !read_full(fd, pixels, count * 4)) {
+            free(pixels);
+            return 0;
+        }
+        free(cursor_px);
+        cursor_px = pixels;
+        cursor_w = header[2];
+        cursor_h = extra[0];
+        cursor_hx = extra[1];
+        cursor_hy = extra[2];
+        cursor_mode = 3;
+    }
+    return 1;
+}
+
+static void send_input(int fd, uint32_t type, uint32_t a, uint32_t b)
+{
+    uint32_t rec[4] = {type, a, b, 0};
+    while (write(fd, rec, sizeof rec) < 0) {
+        if (errno == EINTR) continue;
+        /* The runner waits for a reply with the frame pipe idle. Dropping
+         * it when the input pipe is full would stall both processes. */
+        if (errno != EAGAIN || type != INPUT_UI_RESULT) return;
+        struct pollfd out = {fd, POLLOUT, 0};
+        if (poll(&out, 1, -1) < 0 && errno != EINTR) return;
+    }
+}
+
+/* Keep mouse conversion, SDL blits and the GL viewport on the same
+ * rectangle. Only crop the alignment padding the runner added at the
+ * sides. Letterbox tall windows, extreme widths and frames in transit. */
+static void fit_frame(SDL_Renderer *renderer, int width, int height, int eyes)
+{
+    int w, h;
+    SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_LETTERBOX;
+    if (eyes && SDL_GetRenderOutputSize(renderer, &w, &h) && w > 0 && h > 0) {
+        int64_t extra = (int64_t)width * h - (int64_t)w * height;
+        if (extra >= 0 && extra < (int64_t)8 * eyes * h &&
+            a10_cockpit_margin(width / eyes, height))
+            mode = SDL_LOGICAL_PRESENTATION_OVERSCAN;
+    }
+    SDL_SetRenderLogicalPresentation(renderer, width, height, mode);
+}
+
+static void send_pointer(SDL_Renderer *renderer, int fd, int eyes, int width, float x, float y)
+{
+    SDL_RenderCoordinatesFromWindow(renderer, x, y, &x, &y);
+    if (eyes == 2 && x >= width / 2) x -= width / 2;
+    send_input(fd, INPUT_MOVE, (uint32_t)(x < 0 ? 0 : x), (uint32_t)(y < 0 ? 0 : y));
+}
+
+/* SDL gamepad bridge: sticks become joystick axes, buttons become keys. */
+struct pad_state {
+    SDL_Gamepad *pad;
+    int input_fd;
+    int lb, rb;
+    unsigned held_vk[GP_BUTTON_COUNT];   /* key sent for each held button */
+    unsigned throttle_vk;                /* +/- key held by the right stick */
+};
+
+static int pad_button_from_sdl(int button)
+{
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return GP_A;
+    case SDL_GAMEPAD_BUTTON_EAST: return GP_B;
+    case SDL_GAMEPAD_BUTTON_WEST: return GP_X;
+    case SDL_GAMEPAD_BUTTON_NORTH: return GP_Y;
+    case SDL_GAMEPAD_BUTTON_BACK: return GP_BACK;
+    case SDL_GAMEPAD_BUTTON_START: return GP_START;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return GP_LSTICK;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return GP_RSTICK;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return GP_LB;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return GP_RB;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return GP_DUP;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return GP_DDOWN;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return GP_DLEFT;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return GP_DRIGHT;
+    default: return -1;
+    }
+}
+
+static void pad_press(struct pad_state *st, int button, int down)
+{
+    if (button == GP_LB) { st->lb = down; return; }
+    if (button == GP_RB) { st->rb = down; return; }
+    if (down) {
+        unsigned vk = gamepad_vk(button, st->lb, st->rb);
+        if (!vk || st->held_vk[button]) return;
+        st->held_vk[button] = vk;
+        send_input(st->input_fd, INPUT_KEY, vk, 1);
+    } else if (st->held_vk[button]) {
+        send_input(st->input_fd, INPUT_KEY, st->held_vk[button], 0);
+        st->held_vk[button] = 0;
+    }
+    if (button == GP_RT || button == GP_LT) {
+        send_input(st->input_fd, INPUT_JOY_BUTTON, button == GP_RT ? 0 : 1, (uint32_t)down);
+    }
+}
+
+static void pad_axis(struct pad_state *st, int axis, Sint16 value)
+{
+    switch (axis) {
+    case SDL_GAMEPAD_AXIS_LEFTX:
+        send_input(st->input_fd, INPUT_JOY_AXIS, 0, gamepad_axis_value(value)); break;
+    case SDL_GAMEPAD_AXIS_LEFTY:
+        send_input(st->input_fd, INPUT_JOY_AXIS, 1, gamepad_axis_value(value)); break;
+    case SDL_GAMEPAD_AXIS_RIGHTX:
+        send_input(st->input_fd, INPUT_JOY_AXIS, 3, gamepad_axis_value(value)); break;
+    case SDL_GAMEPAD_AXIS_RIGHTY: {
+        unsigned vk = value < -16000 ? 0x6b : value > 16000 ? 0x6d : 0; /* KP + / - */
+        if (vk != st->throttle_vk) {
+            if (st->throttle_vk) send_input(st->input_fd, INPUT_KEY, st->throttle_vk, 0);
+            if (vk) send_input(st->input_fd, INPUT_KEY, vk, 1);
+            st->throttle_vk = vk;
+        }
+        break;
+    }
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+        pad_press(st, GP_LT, value > 16000); break;
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+        pad_press(st, GP_RT, value > 16000); break;
+    default: break;
+    }
+}
+
+static void pad_open(struct pad_state *st, SDL_JoystickID id)
+{
+    if (st->pad) return;
+    st->pad = SDL_OpenGamepad(id);
+    if (st->pad) send_input(st->input_fd, INPUT_JOY_PRESENT, 1, 0);
+    else fprintf(stderr, "SDL_OpenGamepad: %s\n", SDL_GetError());
+}
+
+static void pad_close(struct pad_state *st, SDL_JoystickID id)
+{
+    int b;
+    if (!st->pad || SDL_GetGamepadID(st->pad) != id) return;
+    for (b = 0; b < GP_BUTTON_COUNT; b++) pad_press(st, b, 0);
+    pad_axis(st, SDL_GAMEPAD_AXIS_RIGHTY, 0);
+    SDL_CloseGamepad(st->pad);
+    st->pad = NULL;
+    st->lb = st->rb = 0;
+    send_input(st->input_fd, INPUT_JOY_PRESENT, 0, 0);
+}
+
+/* Native dialogs run their own event loops. Recheck connections and sample
+ * held sticks even if the dialog consumed the add or axis motion event. */
+static void pad_refresh(struct pad_state *st)
+{
+    if (st->pad && !SDL_GamepadConnected(st->pad)) {
+        pad_close(st, SDL_GetGamepadID(st->pad));
+    }
+    if (!st->pad) {
+        int count = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&count);
+        for (int i = 0; ids && i < count && !st->pad; ++i) {
+            pad_open(st, ids[i]);
+        }
+        SDL_free(ids);
+    }
+    if (st->pad) {
+        for (int axis = SDL_GAMEPAD_AXIS_LEFTX; axis <= SDL_GAMEPAD_AXIS_RIGHTY; ++axis) {
+            pad_axis(st, axis, SDL_GetGamepadAxis(st->pad, axis));
+        }
+    }
+}
+
+/* ---- One run of the game ---------------------------------------------------- */
+
+enum received { GOT_NOTHING, GOT_FRAME, GOT_SCREEN, GOT_END };
+
+static struct {
+    const struct flight_options *o;
+    pid_t child;
+    int frames_fd, input_fd, audio_fd;
+    struct pad_state pad;
+    bool held[256];             /* keys and mouse buttons the game sees as down */
+
+    /* The last frame, to show again under the menu. */
+    int width, height;
+    bool live;
+    unsigned char palette[1024];
+    uint8_t *pixels, *mask;
+    uint32_t *rgba, *words, info[2];
+    SDL_Texture *texture;
+    int count;                  /* frames since the start */
+
+    uint32_t screen[2];         /* native screen the runner waits for */
+    int window_w, window_h, polygons;   /* last sent to the runner */
+    bool paused;
+    Uint64 next_step;
+    int mission;                /* list entry, from 1 */
+    int replay;                 /* choose the mission with these weapons again */
+} run;
+
+/* Weapons of the last flight. */
+static int stations[UI_STATIONS], fuel, loaded = -1;
+
+static void send_key(unsigned vk, bool down)
+{
+    if (vk < 256) run.held[vk] = down;
+    send_input(run.input_fd, INPUT_KEY, vk, down);
+}
+
+static void release_all(void)
+{
+    for (unsigned vk = 0; vk < 256; ++vk) {
+        if (!run.held[vk]) continue;
+        send_input(run.input_fd, vk <= 4 ? INPUT_BUTTON : INPUT_KEY, vk, 0);
+        run.held[vk] = false;
+    }
+    for (int b = 0; b < GP_BUTTON_COUNT; ++b) pad_press(&run.pad, b, 0);
+    pad_axis(&run.pad, SDL_GAMEPAD_AXIS_RIGHTY, 0);
+    run.pad.lb = run.pad.rb = 0;
+}
+
+/* Tell the runner about the window and the 3D view. Returns whether anything
+ * is different. */
+static bool sync_options(void)
+{
+    int w, h, polygons = app.gl && run.o->eyes == 1 && app.settings.now[SET_POLYGONS];
+    bool changed = false;
+    app_flight_size(&w, &h);
+    if (w != run.window_w || h != run.window_h) {
+        send_input(run.input_fd, INPUT_SCREEN, (unsigned)(w / run.o->eyes), (unsigned)h);
+        run.window_w = w;
+        run.window_h = h;
+        changed = true;
+    }
+    if (polygons != run.polygons) {
+        send_input(run.input_fd, INPUT_OPTION, OPTION_POLYGONS, (uint32_t)polygons);
+        run.polygons = polygons;
+        changed = true;
+    }
+    return changed;
+}
+
+static bool start_runner(void)
+{
+    const struct flight_options *o = run.o;
+    char exe[4096], dll[4096], mission_arg[16], screen_arg[24], offset_arg[16];
+    const char *args[32];
+    int pipes[3][2], n = 0;
+    unsigned w, h;
+    /* The game renders at the size that fits; the window scales it up. */
+    app_flight_size(&run.window_w, &run.window_h);
+    a10_screen_for_window((unsigned)(run.window_w / o->eyes), (unsigned)run.window_h, &w, &h);
+    snprintf(exe, sizeof exe, "%s/A10Cuba.exe", o->game_dir);
+    snprintf(dll, sizeof dll, "%s/A10Sim.dll", o->game_dir);
+    snprintf(screen_arg, sizeof screen_arg, "%ux%u", w, h);
+    if (o->use_qemu) args[n++] = "qemu-i386";
+    args[n++] = o->runner;
+    args[n++] = exe;
+    args[n++] = dll;
+    args[n++] = "--run-entry";
+    args[n++] = "--auto-accept";
+    args[n++] = "--frame-fd";
+    args[n++] = "3";
+    args[n++] = "--input-fd";
+    args[n++] = "4";
+    args[n++] = "--sync-gamepad";
+    args[n++] = "--audio-fd";
+    args[n++] = "5";
+    if (run.mission > 0 && !run.replay) {
+        snprintf(mission_arg, sizeof mission_arg, "%d", run.mission);
+        args[n++] = "--mission";
+        args[n++] = mission_arg;
+    }
+    args[n++] = "--screen";
+    args[n++] = screen_arg;
+    args[n++] = "--resizable";
+    if (o->eyes == 2) {
+        snprintf(offset_arg, sizeof offset_arg, "%d", o->eye_offset);
+        args[n++] = "--eye-offset";
+        args[n++] = offset_arg;
+    } else {
+        /* Both can be switched while flying. */
+        if (app.gl) args[n++] = "--opengl";
+        if (app.mailbox) {
+            args[n++] = "--vr-fd";
+            args[n++] = "6";
+        }
+    }
+    args[n] = NULL;
+
+    /* Descriptors 3 to 6 are for the runner. */
+    for (int i = 0; i < 3; ++i) {
+        if (pipe2(pipes[i], O_CLOEXEC | (i ? O_NONBLOCK : 0)) < 0)
+            return SDL_SetError("Cannot start the game: %s", strerror(errno));
+        for (int k = 0; k < 2; ++k) {
+            int moved = fcntl(pipes[i][k], F_DUPFD_CLOEXEC, 10);
+            close(pipes[i][k]);
+            pipes[i][k] = moved;
+        }
+    }
+    if (app.mailbox) __atomic_store_n(&app.mailbox->state, VR_IDLE, __ATOMIC_RELEASE);
+    vr_forget_scene();
+    signal(SIGPIPE, SIG_IGN);
+    run.child = fork();
+    if (run.child == 0) {
+        if (dup2(pipes[0][1], 3) < 0 || dup2(pipes[1][0], 4) < 0 || dup2(pipes[2][1], 5) < 0 ||
+            (app.mailbox && dup2(app.mailbox_fd, 6) < 0)) _exit(127);
+        execvp(args[0], (char *const *)args);
+        perror(args[0]);
+        _exit(127);
+    }
+    close(pipes[0][1]);
+    close(pipes[1][0]);
+    close(pipes[2][1]);
+    run.frames_fd = pipes[0][0];
+    run.input_fd = run.pad.input_fd = pipes[1][1];
+    run.audio_fd = pipes[2][0];
+    return run.child > 0 || SDL_SetError("Cannot start the game: %s", strerror(errno));
+}
+
+static void move_audio(void)
+{
+    unsigned char pcm[16384];
+    ssize_t got;
+    while ((got = read(run.audio_fd, pcm, sizeof pcm)) > 0) {
+        /* Keep latency bounded if the runner outpaces the device. */
+        if (app.audio && !run.paused && SDL_GetAudioStreamQueued(app.audio) < 44100 * 4 / 2)
+            SDL_PutAudioStreamData(app.audio, pcm, (int)got);
+    }
+}
+
+static enum received bad(const char *what)
+{
+    SDL_SetError("The game stopped: %s", what);
+    return GOT_END;
+}
+
+/* Read a message that is known to have begun. */
+static enum received receive(void)
+{
+    uint32_t header[3];
+    if (!read_full(run.frames_fd, header, sizeof header)) {
+        SDL_ClearError();
+        return GOT_END;
+    }
+    if (header[0] == 0xa10f0003u) {
+        if (!read_cursor_message(run.frames_fd, header)) return bad("bad cursor");
+        if (!run.paused) apply_host_cursor(app.window);
+        return GOT_NOTHING;
+    }
+    if (header[0] == 0xa10f0002u) {
+        if (header[1] != UI_SYNC_GAMEPAD) {
+            memcpy(run.screen, header + 1, sizeof run.screen);
+            return GOT_SCREEN;
+        }
+        pad_refresh(&run.pad);
+        /* The runner may be a new process. It has to hear everything again. */
+        run.polygons = run.window_w = -1;
+        sync_options();
+        send_input(run.input_fd, INPUT_UI_RESULT, UI_SYNC_GAMEPAD, run.pad.pad != NULL);
+        if (run.pad.pad) {
+            const char *name = SDL_GetGamepadName(run.pad.pad);
+            fprintf(stderr, "Flight controls: joystick 0 (%s)\n", name ? name : "SDL gamepad");
+        } else {
+            fprintf(stderr, "Flight controls: mouse (no SDL gamepad detected)\n");
+        }
+        return GOT_NOTHING;
+    }
+    run.live = app.gl && header[0] == A10_LIVE_FRAME;
+    if ((!run.live && header[0] != 0xa10f0001u) || !header[1] || !header[2] ||
+        header[1] > MAX_FRAME || header[2] > MAX_FRAME) return bad("bad frame header");
+    size_t size = (size_t)header[1] * header[2];
+    if ((int)header[1] != run.width || (int)header[2] != run.height) {
+        run.width = (int)header[1];
+        run.height = (int)header[2];
+        free(run.pixels);
+        free(run.mask);
+        free(run.rgba);
+        SDL_DestroyTexture(run.texture);
+        run.pixels = malloc(size);
+        run.mask = malloc(size);
+        run.rgba = malloc(size * 4);
+        run.texture = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_ARGB8888,
+                                        SDL_TEXTUREACCESS_STREAMING, run.width, run.height);
+        if (!run.texture || !run.pixels || !run.mask || !run.rgba) return bad("out of memory");
+        SDL_SetTextureScaleMode(run.texture, SDL_SCALEMODE_NEAREST);
+    }
+    if (!read_full(run.frames_fd, run.palette, sizeof run.palette) ||
+        !read_full(run.frames_fd, run.pixels, size)) return bad("incomplete frame");
+    if (run.live) {
+        if (!read_full(run.frames_fd, run.info, sizeof run.info) ||
+            !run.info[0] || run.info[0] > LIVE_WORDS || run.info[1] > 255 ||
+            !read_full(run.frames_fd, run.words, run.info[0] * sizeof *run.words) ||
+            !read_full(run.frames_fd, run.mask, size)) return bad("invalid OpenGL frame");
+    }
+    app.menu.flying = true;
+    return GOT_FRAME;
+}
+
+/* The next message within TIMEOUT milliseconds. */
+static enum received receive_within(int timeout)
+{
+    struct pollfd in = {run.frames_fd, POLLIN, 0};
+    int ready = poll(&in, 1, timeout);
+    if (ready > 0) return receive();
+    return ready < 0 && errno != EINTR ? bad(strerror(errno)) : GOT_NOTHING;
+}
+
+/* Show the last frame, with the menu if it is open. */
+static bool show_frame(void)
+{
+    SDL_FRect dest;
+    if (!run.width) return true;
+    fit_frame(app.renderer, run.width, run.height, run.o->eyes);
+    if (app_window_mirrors()) return true;      /* vr_frame shows the window */
+    if (run.live) {
+        GlOverlay overlays[3];
+        int count = app_overlays(overlays);
+        gl_flight_overlay(app.gl, overlays, count);
+        if (!SDL_GetRenderLogicalPresentationRect(app.renderer, &dest)) return false;
+        const char *save = app.snapshot;
+        app.snapshot = NULL;
+        return gl_flight_present(app.gl, &dest, run.width, run.height, run.palette, run.pixels,
+                                 run.mask, run.info[1], run.words, run.info[0], save) == 0;
+    }
+    for (size_t i = 0; i < (size_t)run.width * (size_t)run.height; i++) {
+        const unsigned char *c = run.palette + run.pixels[i] * 4;
+        run.rgba[i] = 0xff000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
+    }
+    SDL_UpdateTexture(run.texture, NULL, run.rgba, run.width * 4);
+    SDL_SetRenderDrawColor(app.renderer, 0, 0, 0, 255);
+    SDL_RenderClear(app.renderer);
+    SDL_RenderTexture(app.renderer, run.texture, NULL, NULL);
+    app_draw_overlays();
+    app_save_snapshot();
+    return SDL_RenderPresent(app.renderer);
+}
+
+static void menu_opened(bool open)
+{
+    run.paused = open;
+    if (open) release_all();
+    send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, open);
+    if (!open) {
+        apply_host_cursor(app.window);
+        pad_refresh(&run.pad);
+    }
+}
+
+/* A picture under the menu. The game draws a single new one if a setting has
+ * changed or the headset has none yet. */
+static void redraw(void)
+{
+    enum received got = GOT_NOTHING;
+    move_audio();
+    while (!run.screen[0] && (got = receive_within(0)) != GOT_END &&
+           (got == GOT_FRAME || got == GOT_SCREEN)) {}
+    if (got == GOT_END) app.menu.depth = 0;     /* the loop finds out as well */
+    bool step = sync_options();
+    if (app_headset_on() && !vr_has_scene() && SDL_GetTicks() >= run.next_step) step = true;
+    if (step) {
+        send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, 2);
+        run.next_step = SDL_GetTicks() + 250;
+    }
+    app_headset_frame(NULL);
+    show_frame();
+}
+
+/* Answer the runner's request for a native screen. Returns false to end. */
+static bool native_screen(void)
+{
+    const uint32_t screen = run.screen[0];
+    const int arg = (int)run.screen[1];
+    const char *ui_dir = run.o->ui_dir;
+    int value = -2, got = -1;
+    run.screen[0] = 0;
+    release_all();
+    app.menu_opened = NULL;     /* the runner is waiting for the answer */
+    app.redraw = NULL;
+    SDL_SetRenderLogicalPresentation(app.renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    if (screen == UI_SCREEN_MISSIONS && ui_dir) {
+        app.menu.flying = false;
+        if (run.replay) {
+            /* Restart: the weapons first, then the mission. */
+            value = run.replay == 2 ? 0x100 | (run.mission - 1) : run.mission - 1;
+            --run.replay;
+            got = 1;
+        } else {
+            got = ui_mission_screen(app.renderer, ui_dir, run.mission > 0 ? run.mission - 1 : arg,
+                                    &value);
+        }
+        if (got > 0 && value >= 0) run.mission = (value & 0xff) + 1;
+        if (got > 0 && value == -1 && run.o->cancel_leaves) {
+            app.request = APP_START;
+            return false;
+        }
+    } else if (screen == UI_SCREEN_PAUSE_MAP && ui_dir) {
+        got = ui_pause_map_screen(app.renderer, ui_dir, arg, &value);
+    } else if (screen == UI_SCREEN_WEAPONS && ui_dir) {
+        int accepted = 0, backup[UI_STATIONS], backup_fuel;
+        if (loaded != arg) {    /* new mission: its default */
+            ui_weapons_default(run.o->game_dir, arg, stations, &fuel);
+            loaded = arg;
+        }
+        memcpy(backup, stations, sizeof backup);
+        backup_fuel = fuel;
+        if (run.replay) {
+            got = accepted = 1;
+        } else {
+            got = ui_weapons_screen(app.renderer, ui_dir, run.o->game_dir, arg, stations, &fuel,
+                                    &accepted);
+        }
+        if (got > 0 && !accepted) {
+            memcpy(stations, backup, sizeof stations);
+            fuel = backup_fuel;
+        }
+        for (int k = 0; got > 0 && k < UI_STATIONS; k++)
+            send_input(run.input_fd, INPUT_UI_RESULT, 0x100u | (uint32_t)k, (uint32_t)stations[k]);
+        value = accepted ? 1 : -1;
+    }
+    app.menu_opened = menu_opened;
+    app.redraw = redraw;
+    if (got == 0) return false;
+    if (got < 0) value = -2;    /* use the original dialog */
+    /* The window or the settings can have changed before the next mission. */
+    run.window_w = -1;
+    sync_options();
+    pad_refresh(&run.pad);
+    send_input(run.input_fd, INPUT_UI_RESULT, screen, (uint32_t)value);
+    return true;
+}
+
+static void handle_event(const SDL_Event *e)
+{
+    const bool pad = run.pad.pad != NULL;
+    bool down;
+    switch (e->type) {
+    case SDL_EVENT_GAMEPAD_ADDED:
+        pad_open(&run.pad, e->gdevice.which);
+        break;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        pad_close(&run.pad, e->gdevice.which);
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        int button = pad_button_from_sdl(e->gbutton.button);
+        if (button >= 0 && pad && e->gbutton.which == SDL_GetGamepadID(run.pad.pad))
+            pad_press(&run.pad, button, e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+        break;
+    }
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (pad && e->gaxis.which == SDL_GetGamepadID(run.pad.pad))
+            pad_axis(&run.pad, e->gaxis.axis, e->gaxis.value);
+        break;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
+        unsigned vk = virtual_key(e->key.key);
+        if (vk) send_key(vk, e->type == SDL_EVENT_KEY_DOWN);
+        break;
+    }
+    case SDL_EVENT_MOUSE_MOTION:
+        send_pointer(app.renderer, run.input_fd, run.o->eyes, run.width, e->motion.x, e->motion.y);
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP: {
+        unsigned vk = e->button.button == SDL_BUTTON_LEFT ? 1
+                    : e->button.button == SDL_BUTTON_RIGHT ? 2
+                    : e->button.button == SDL_BUTTON_MIDDLE ? 4 : 0;
+        down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+        if (!vk) break;
+        /* A resize can move a control under a stationary cursor. */
+        if (down)
+            send_pointer(app.renderer, run.input_fd, run.o->eyes, run.width, e->button.x, e->button.y);
+        run.held[vk] = down;
+        send_input(run.input_fd, INPUT_BUTTON, vk, down);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static bool save_last(const char *path)
+{
+    SDL_Surface *shot = NULL;
+    bool ok;
+    if (app_headset_on()) {
+        shot = vr_preview(&(struct vr_picture){0});
+        return shot && SDL_SaveBMP(shot, path);
+    }
+    if (run.live) return true;  /* show_frame has saved it */
+    shot = SDL_CreateSurfaceFrom(run.width, run.height, SDL_PIXELFORMAT_ARGB8888, run.rgba,
+                                 run.width * 4);
+    ok = shot && SDL_SaveBMP(shot, path);
+    SDL_DestroySurface(shot);
+    return ok;
+}
+
+static bool loop(void)
+{
+    const struct flight_options *o = run.o;
+    for (;;) {
+        SDL_Event event;
+        while (app_hooks.poll(&event)) handle_event(&event);
+        if (app.request != APP_GO_ON) return true;
+        app_run_menu();
+        if (app.request != APP_GO_ON) return true;
+        sync_options();
+        move_audio();
+        app_headset_frame(NULL);
+        enum received got = run.screen[0] ? GOT_SCREEN : receive_within(app_headset_on() ? 1 : 10);
+        if (got == GOT_END) {
+            if (*SDL_GetError()) return false;
+            if (run.count && !o->max_frames) return true;
+            return SDL_SetError("The game did not start. The terminal has more about it.");
+        }
+        if (got == GOT_SCREEN && !native_screen()) return true;
+        if (got != GOT_FRAME) continue;
+        ++run.count;
+        bool final = o->max_frames && run.count >= o->max_frames;
+        if (final && o->snapshot && run.live && !app_headset_on()) app.snapshot = o->snapshot;
+        if (!show_frame()) return false;
+        app_shown();
+        if (!final) continue;
+        app.request = APP_QUIT;
+        return !o->snapshot || save_last(o->snapshot) ||
+               SDL_SetError("Snapshot unavailable: %s", SDL_GetError());
+    }
+}
+
+bool flight_run(const struct flight_options *options, int *mission)
+{
+    memset(&run, 0, sizeof run);
+    run.o = options;
+    run.mission = *mission = options->mission;
+    run.polygons = -1;
+    if (options->keep_loadout && options->ui_dir && loaded == options->mission - 1) run.replay = 2;
+    run.words = malloc(LIVE_WORDS * sizeof *run.words);
+    if (!run.words) return SDL_SetError("out of memory");
+    SDL_SyncWindow(app.window);
+    SDL_ClearError();
+    bool ok = start_runner();
+    if (ok) {
+        app.menu_opened = menu_opened;
+        app.redraw = redraw;
+        app_hooks.free_stick = true;
+        pad_refresh(&run.pad);
+        ok = loop();
+        app_hooks.free_stick = false;
+        app.menu_opened = NULL;
+        app.redraw = NULL;
+        app.menu.flying = false;
+    }
+    if (run.child > 0) {
+        kill(run.child, SIGTERM);
+        waitpid(run.child, NULL, 0);
+    }
+    if (run.frames_fd) close(run.frames_fd);
+    if (run.input_fd) close(run.input_fd);
+    if (run.audio_fd) close(run.audio_fd);
+    if (run.pad.pad) SDL_CloseGamepad(run.pad.pad);
+    if (app.audio) SDL_ClearAudioStream(app.audio);
+    SDL_DestroyTexture(run.texture);
+    free(run.pixels);
+    free(run.mask);
+    free(run.rgba);
+    free(run.words);
+    *mission = run.mission;
+    vr_forget_scene();
+    cursor_mode = 0;
+    SDL_SetCursor(SDL_GetDefaultCursor());
+    SDL_ShowCursor();
+    return ok;
+}

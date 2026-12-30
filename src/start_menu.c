@@ -1,8 +1,12 @@
 /* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Start window: choose a game and mission, and add the original game files.
-   tools/a10import.py unpacks those; scripts/a10cuba.sh starts the choice. */
+/* Start screen: choose a game and mission, and add the original game files.
+   tools/a10import.py unpacks those. */
+#include "start_menu.h"
+
+#include "app.h"
+#include "app_hooks.h"
 #include "ui_screens.h"
 
 #include <SDL3/SDL.h>
@@ -11,7 +15,7 @@
 #include <string.h>
 
 enum { WIDTH = 640, HEIGHT = 400, GAMES = 4, MAX_MISSIONS = 16, TRAINING = 4,
-       ROW = 14, TEXT_ROWS = 31, EXIT_CHOSEN = 10 };
+       ROW = 14, TEXT_ROWS = 31 };
 
 typedef struct {
     const char *name, *label;
@@ -29,10 +33,9 @@ typedef struct {
 } Button;
 
 typedef struct {
-    SDL_Window *window;
     SDL_Renderer *renderer;
     const char *data, *importer;
-    char **find;            /* folders to look for games in, null-terminated */
+    const char *const *find;    /* folders to look for games in, null-terminated */
     Game games[GAMES];
     int game, scroll, lines;
     char *briefing;         /* text, or null if there is a picture */
@@ -167,7 +170,7 @@ static void start_import(Menu *m, const char *file)
     } else {
         args[n++] = "--find";
         args[n++] = "--";
-        for (char **f = m->find; *f && n < 23; ++f) args[n++] = *f;
+        for (const char *const *f = m->find; *f && n < 23; ++f) args[n++] = *f;
     }
     args[n] = NULL;
     SDL_PropertiesID props = SDL_CreateProperties();
@@ -218,7 +221,7 @@ static void SDLCALL file_chosen(void *data, const char *const *files, int filter
 {
     /* May run on another thread. */
     Menu *m = data;
-    SDL_Event event = {.type = m->file_event};
+    SDL_Event event = {.user = {.type = m->file_event}};
     (void)filter;
     if (files && !*files) return;   /* cancelled */
     event.user.code = files != NULL;
@@ -337,9 +340,8 @@ static void draw(Menu *m)
     } else {
         color(m, 150, 154, 150);
         SDL_RenderDebugText(r, 10, 363, "Arrow keys choose, Enter flies, E edits the flight "
-                            "paths, Esc quits.");
+                            "paths, Alt+M is the menu.");
     }
-    SDL_RenderPresent(r);
 }
 
 static void act(Menu *m, Action action, int arg)
@@ -357,7 +359,7 @@ static void act(Menu *m, Action action, int arg)
         show_mission(m);
         return;
     case DO_ADD:
-        if (!m->process) SDL_ShowOpenFileDialog(file_chosen, m, m->window, NULL, 0, NULL, false);
+        if (!m->process) SDL_ShowOpenFileDialog(file_chosen, m, app.window, NULL, 0, NULL, false);
         return;
     case DO_PLAN:
     case DO_FLY:
@@ -432,8 +434,7 @@ static void handle(Menu *m, SDL_Event *e)
             click(m, e->button.x, e->button.y, e->button.clicks);
         }
         break;
-    case SDL_EVENT_DROP_FILE: start_import(m, e->drop.data); break;
-    case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e->gdevice.which); break;
+    case SDL_EVENT_DROP_FILE: start_import(m, e->drop.data); app.busy = true; break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         switch (e->gbutton.button) {
         case SDL_GAMEPAD_BUTTON_DPAD_UP: key_down(m, SDLK_UP); break;
@@ -449,132 +450,42 @@ static void handle(Menu *m, SDL_Event *e)
     }
 }
 
-/* Scripted input for tests: key NAME, click X Y, drop PATH, wait (for a
-   running import). One per line. */
-static int replay(Menu *m, const char *file)
+int start_menu_run(const struct start_options *o, struct start_choice *choice)
 {
-    char *script = SDL_LoadFile(file, NULL), *save = NULL;
-    if (!script) return -1;
-    for (char *line = SDL_strtok_r(script, "\n", &save); line && m->running;
-         line = SDL_strtok_r(NULL, "\n", &save)) {
-        float x, y;
-        draw(m);
-        if (!strncmp(line, "key ", 4)) {
-            key_down(m, SDL_GetKeyFromName(line + 4));
-        } else if (sscanf(line, "click %f %f", &x, &y) == 2) {
-            click(m, x, y, 1);
-        } else if (!strncmp(line, "drop ", 5)) {
-            start_import(m, line + 5);
-        } else if (!strcmp(line, "wait")) {
-            while (m->process) {
-                poll_import(m);
-                SDL_Delay(5);
-            }
-        } else {
-            fprintf(stderr, "bad input: %s\n", line);
-            SDL_free(script);
-            return -1;
-        }
-    }
-    SDL_free(script);
-    return 0;
-}
-
-static bool snapshot(Menu *m, const char *path)
-{
-    draw(m);
-    SDL_Surface *shot = SDL_RenderReadPixels(m->renderer, NULL);
-    bool ok = shot && SDL_SaveBMP(shot, path);
-    SDL_DestroySurface(shot);
-    return ok;
-}
-
-static void usage(const char *name)
-{
-    printf("Usage: %s --data DIR --choice FILE [OPTIONS] [-- FOLDER...]\n"
-           "Choose a mission of A-10 Cuba! or A-10 Attack!. Normally started by a10cuba.\n"
-           "  --data DIR       unpacked games\n"
-           "  --choice FILE    receives the game, mission number and fly or plan\n"
-           "  --importer FILE  a10import.py, to add game files\n"
-           "  --fullscreen     fill the desktop\n"
-           "  --input FILE     scripted input for tests\n"
-           "  --snapshot FILE  save a BMP and exit\n"
-           "FOLDERs are searched for game files if some are missing.\n"
-           "Exits with status %d when a mission was chosen.\n", name, EXIT_CHOSEN);
-}
-
-int main(int argc, char **argv)
-{
-    static char *none[] = {NULL};
-    Menu m = {.running = true, .find = none};
-    const char *choice = NULL, *input = NULL, *shot = NULL;
-    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
-    int status = 0;
-    for (int i = 1; i < argc; ++i) {
-        bool next = i + 1 < argc;
-        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            usage(argv[0]);
-            return 0;
-        } else if (!strcmp(argv[i], "--")) {
-            m.find = argv + i + 1;
-            break;
-        } else if (!strcmp(argv[i], "--fullscreen")) flags |= SDL_WINDOW_FULLSCREEN;
-        else if (next && !strcmp(argv[i], "--data")) m.data = argv[++i];
-        else if (next && !strcmp(argv[i], "--choice")) choice = argv[++i];
-        else if (next && !strcmp(argv[i], "--importer")) m.importer = argv[++i];
-        else if (next && !strcmp(argv[i], "--input")) input = argv[++i];
-        else if (next && !strcmp(argv[i], "--snapshot")) shot = argv[++i];
-        else {
-            fprintf(stderr, "Unknown option or missing value: %s\n", argv[i]);
-            return 2;
-        }
-    }
-    if (!m.data || !choice) {
-        usage(argv[0]);
-        return 2;
-    }
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-        fprintf(stderr, "Cannot open the start window: %s\n", SDL_GetError());
-        return 1;
-    }
-    m.window = SDL_CreateWindow("A-10 Cuba!", WIDTH * 2, HEIGHT * 2, flags);
-    m.renderer = m.window ? SDL_CreateRenderer(m.window, NULL) : NULL;
-    if (!m.renderer) {
-        fprintf(stderr, "Cannot open the start window: %s\n", SDL_GetError());
-        return 1;
-    }
-    SDL_SetRenderVSync(m.renderer, 1);
-    SDL_SetRenderLogicalPresentation(m.renderer, WIDTH, HEIGHT,
-                                     SDL_LOGICAL_PRESENTATION_LETTERBOX);
-    m.file_event = SDL_RegisterEvents(1);
-    refresh(&m);
+    static Uint32 file_event;
+    Menu m = {.running = true, .renderer = app.renderer, .data = o->data,
+              .importer = o->importer, .find = o->find};
     bool missing = false;
+    if (!file_event) file_event = SDL_RegisterEvents(1);
+    m.file_event = file_event;
+    m.game = SDL_clamp(choice->game, 0, GAMES - 1);
+    m.games[m.game].selected = SDL_max(choice->mission - 1, 0);
+    SDL_ShowCursor();
+    refresh(&m);
+    if (o->message && o->message[0]) {
+        m.failed = true;
+        SDL_free(m.briefing);
+        m.briefing = SDL_strdup(o->message);
+    }
     for (int i = 0; i < GAMES; ++i) missing |= !m.games[i].ready;
-    if (missing && *m.find) start_import(&m, NULL);
-    if (input && replay(&m, input) < 0) status = 1;
-    if (shot) {
-        status = snapshot(&m, shot) ? status : 1;
-        m.running = false;
-    }
-    while (m.running && !input) {
+    if (missing && o->search && *m.find) start_import(&m, NULL);
+    while (m.running) {
         SDL_Event event;
-        if (SDL_WaitEventTimeout(&event, m.process ? 30 : 200)) {
-            do handle(&m, &event); while (SDL_PollEvent(&event));
-        }
+        SDL_SetRenderLogicalPresentation(m.renderer, WIDTH, HEIGHT,
+                                         SDL_LOGICAL_PRESENTATION_LETTERBOX);
         poll_import(&m);
+        app.busy = m.process != NULL;
+        while (m.running && app_hooks.poll(&event)) handle(&m, &event);
         draw(&m);
+        app_hooks.present(m.renderer);
     }
+    app.busy = false;
     if (m.process) SDL_DestroyProcess(m.process);
-    if (m.result != DO_NONE && !status) {
-        FILE *out = fopen(choice, "w");
-        if (!out || fprintf(out, "%s %d %s\n", current(&m)->name, current(&m)->selected + 1,
-                            m.result == DO_PLAN ? "plan" : "fly") < 0 || fclose(out)) {
-            perror(choice);
-            status = 1;
-        } else {
-            status = EXIT_CHOSEN;
-        }
-    }
-    SDL_Quit();
-    return status;
+    choice->game = m.game;
+    choice->theater = m.game ? current(&m)->name : NULL;
+    choice->mission = current(&m)->selected + 1;
+    choice->plan = m.result == DO_PLAN;
+    SDL_free(m.briefing);
+    SDL_DestroyTexture(m.picture);
+    return m.result != DO_NONE;
 }

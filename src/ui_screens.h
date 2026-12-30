@@ -15,8 +15,6 @@
 /* Test aid: when set, the next screen saves its first frame there as a BMP
  * and returns immediately with the initial selection. */
 extern const char *ui_snapshot_path;
-/* Optional second display, called before presenting each dialog. */
-extern int (*ui_frame_hook)(SDL_Renderer *renderer);
 
 /* Titles and briefings of a Mac theater (tools/a10import.py), or null. They
  * take the place of the 12 campaign missions. */

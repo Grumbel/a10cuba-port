@@ -3,8 +3,10 @@
 
 /* OpenXR runs in the native SDL host. The game can take several refresh
  * intervals to produce a new pair, so reproject the last pair on every
- * headset frame and draw the instruments with the latest pose. */
+ * headset frame and draw the instruments with the latest pose. The session
+ * can be opened and closed at any time while the game runs. */
 #include "vr.h"
+#include "vr_wear.h"
 #include "vr_math.h"
 #include "screen_tiers.h"
 #include <dlfcn.h>
@@ -46,18 +48,34 @@ static struct {
     struct vr_seat seat; /* Identity in OpenXR LOCAL space until Ctrl+R. */
     struct vr_mailbox *box;
     struct vr_eye rendered[2], current[2];
-    int running, recenter_requested, sim, ready, panel_top, panel_focal;
-    GLuint fbo, world[2], panel, overlay, menu, preview;
+    int running, recenter_requested, sim, ready;
+    int panel_width, panel_height, panel_top, panel_focal;
+    int presence, present, visible; /* XR_EXT_user_presence, session state */
+    int worn, shown;
+    float dialog_aspect;
+    GLuint fbo, world[2], panel, overlay, dialog, menu[VR_MENU_COUNT], preview;
     SDL_Surface *pair;
 } vr;
+
+/* SteamVR takes errors left in the context for its own and drops images. */
+static void forget_errors(void)
+{
+    for (int i = 0; i < 64 && glGetError() != GL_NO_ERROR; ++i) {}
+}
 
 static int xr_ok(XrResult result, const char *call)
 {
     if (XR_SUCCEEDED(result)) return 1;
+    if (result == XR_ERROR_FORM_FACTOR_UNAVAILABLE || result == XR_ERROR_FORM_FACTOR_UNSUPPORTED)
+        return SDL_SetError("No headset is connected");
+    if (result == XR_ERROR_INSTANCE_LOST || result == XR_ERROR_SESSION_LOST ||
+        result == XR_ERROR_RUNTIME_UNAVAILABLE)
+        return SDL_SetError("The headset has ended");
+    if (!vr.instance)
+        return SDL_SetError("No OpenXR runtime answers (%d). Start SteamVR first", result);
     char reason[XR_MAX_RESULT_STRING_SIZE] = "";
     if (vr.instance) xrResultToString(vr.instance, result, reason);
-    return SDL_SetError("OpenXR %s failed (%d %s). Check the runtime and XR_RUNTIME_JSON.",
-                        call, result, reason);
+    return SDL_SetError("OpenXR error %d %s in %s", result, reason, call);
 }
 
 #define CHECK_XR(call) do { if (!xr_ok((call), #call)) return 0; } while (0)
@@ -156,8 +174,7 @@ static int refresh_targets(void)
     return 1;
 }
 
-#ifdef XR_EXT_view_configuration_views_change
-static int supports_resize(void)
+static int supports(const char *name)
 {
     uint32_t count;
     if (XR_FAILED(xrEnumerateInstanceExtensionProperties(NULL, 0, &count, NULL))) return 0;
@@ -166,15 +183,12 @@ static int supports_resize(void)
     for (uint32_t i = 0; i < count; ++i) props[i].type = XR_TYPE_EXTENSION_PROPERTIES;
     int supported = 0;
     if (XR_SUCCEEDED(xrEnumerateInstanceExtensionProperties(NULL, count, &count, props))) {
-        for (uint32_t i = 0; i < count; ++i) {
-            if (!strcmp(props[i].extensionName, XR_EXT_VIEW_CONFIGURATION_VIEWS_CHANGE_EXTENSION_NAME))
-                supported = 1;
-        }
+        for (uint32_t i = 0; i < count; ++i)
+            if (!strcmp(props[i].extensionName, name)) supported = 1;
     }
     free(props);
     return supported;
 }
-#endif
 
 static int start_runtime(void)
 {
@@ -186,11 +200,13 @@ static int start_runtime(void)
     XrGraphicsBindingOpenGLXlibKHR glx = {.type = XR_TYPE_GRAPHICS_BINDING_OPENGL_XLIB_KHR};
     XrGraphicsBindingEGLMNDX egl = {.type = XR_TYPE_GRAPHICS_BINDING_EGL_MNDX};
     if (!graphics_binding(&glx, &egl)) return 0;
-    const char *extensions[3] = {XR_KHR_OPENGL_ENABLE_EXTENSION_NAME};
+    const char *extensions[4] = {XR_KHR_OPENGL_ENABLE_EXTENSION_NAME};
     uint32_t enabled = 1;
     if (!glx.glxContext) extensions[enabled++] = XR_MNDX_EGL_ENABLE_EXTENSION_NAME;
+    vr.presence = supports(XR_EXT_USER_PRESENCE_EXTENSION_NAME);
+    if (vr.presence) extensions[enabled++] = XR_EXT_USER_PRESENCE_EXTENSION_NAME;
 #ifdef XR_EXT_view_configuration_views_change
-    vr.resize_events = supports_resize();
+    vr.resize_events = supports(XR_EXT_VIEW_CONFIGURATION_VIEWS_CHANGE_EXTENSION_NAME);
     if (vr.resize_events) extensions[enabled++] = XR_EXT_VIEW_CONFIGURATION_VIEWS_CHANGE_EXTENSION_NAME;
 #endif
     XrInstanceCreateInfo ci = {
@@ -200,11 +216,19 @@ static int start_runtime(void)
     };
     XrResult result = xrCreateInstance(&ci, &vr.instance);
     if (result == XR_ERROR_EXTENSION_NOT_PRESENT && !glx.glxContext)
-        return SDL_SetError("Runtime lacks OpenGL or XR_MNDX_egl_enable. Try SDL_VIDEO_DRIVER=x11.");
+        return SDL_SetError("The OpenXR runtime is too old for this window (XR_MNDX_egl_enable). Update it");
     if (!xr_ok(result, "xrCreateInstance")) return 0;
     XrSystemGetInfo info = {.type = XR_TYPE_SYSTEM_GET_INFO,
                             .formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};
     CHECK_XR(xrGetSystem(vr.instance, &info, &vr.system));
+    if (vr.presence) {
+        XrSystemUserPresencePropertiesEXT presence = {
+            .type = XR_TYPE_SYSTEM_USER_PRESENCE_PROPERTIES_EXT};
+        XrSystemProperties system = {.type = XR_TYPE_SYSTEM_PROPERTIES, .next = &presence};
+        CHECK_XR(xrGetSystemProperties(vr.instance, vr.system, &system));
+        vr.presence = presence.supportsUserPresence;
+        vr.present = 1;
+    }
     PFN_xrGetOpenGLGraphicsRequirementsKHR requirements;
     CHECK_XR(xrGetInstanceProcAddr(vr.instance, "xrGetOpenGLGraphicsRequirementsKHR",
                                    (PFN_xrVoidFunction *)&requirements));
@@ -225,6 +249,7 @@ static int start_runtime(void)
     vr.blend = modes[0];
     XrSessionCreateInfo session = {.type = XR_TYPE_SESSION_CREATE_INFO, .systemId = vr.system,
                                    .next = glx.glxContext ? (const void *)&glx : (const void *)&egl};
+    forget_errors();
     CHECK_XR(xrCreateSession(vr.instance, &session, &vr.session));
     XrReferenceSpaceCreateInfo space = {.type = XR_TYPE_REFERENCE_SPACE_CREATE_INFO,
         .referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL, .poseInReferenceSpace.orientation.w = 1};
@@ -243,6 +268,10 @@ static int start_runtime(void)
     if (!format) return SDL_SetError("No OpenXR RGBA8 swapchain format");
     vr.format = format;
     vr.next_size_check = SDL_GetTicks() + 2000;
+    XrInstanceProperties runtime = {.type = XR_TYPE_INSTANCE_PROPERTIES};
+    CHECK_XR(xrGetInstanceProperties(vr.instance, &runtime));
+    if (strstr(runtime.runtimeName, "SteamVR")) vr_wear_start();
+    fprintf(stderr, "OpenXR: %s\n", runtime.runtimeName);
     fprintf(stderr, "OpenXR via %s, resolution changes via %s\n", glx.glxContext ? "GLX" : "EGL",
             vr.resize_events ? "XR_EXT_view_configuration_views_change" : "periodic checks");
     return refresh_targets();
@@ -277,7 +306,7 @@ static int simulate(const char *angles)
         float vertical = atanf((float)h / w);
         vr.views[i].fov = (XrFovf){-.78539816f, .78539816f, vertical, -vertical};
     }
-    vr.sim = 1;
+    vr.sim = vr.running = vr.worn = 1;
     return 1;
 }
 
@@ -285,38 +314,55 @@ static void upload(GLuint texture, int w, int h, const void *pixels);
 
 int vr_open(SDL_Window *window, struct vr_mailbox *mailbox, const char *simulation, GlView *flight)
 {
+    if (!flight) return SDL_SetError("The headset needs OpenGL 3.3");
+    memset(&vr, 0, sizeof vr);
     vr.window = window;
     vr.box = mailbox;
     for (int i = 0; i < 2; ++i) vr.views[i].type = XR_TYPE_VIEW;
-    if (flight) {
-        vr.flight = flight;
-        vr.context = gl_view_context(flight);
-        if (!SDL_GL_MakeCurrent(window, vr.context)) return 0;
-        glGenRenderbuffers(1, &vr.depth);
-    } else {
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
-        vr.context = SDL_GL_CreateContext(window);
-        SDL_GL_ResetAttributes();
-        if (!vr.context) return 0;
+    vr.flight = flight;
+    vr.context = gl_view_context(flight);
+    /* A pair left from an earlier session has old poses. */
+    unsigned stale = VR_READY;
+    __atomic_compare_exchange_n(&mailbox->state, &stale, VR_IDLE, 0,
+                                __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    if (!SDL_GL_MakeCurrent(window, vr.context)) return 0;
+    if (simulation ? !simulate(simulation) : !start_runtime()) {
+        /* Closing may reach SDL. Keep the reason. */
+        char reason[256];
+        SDL_strlcpy(reason, SDL_GetError(), sizeof reason);
+        vr_close();
+        return SDL_SetError("%s", reason);
     }
-    /* xrWaitFrame paces the headset independently of the monitor. */
-    SDL_GL_SetSwapInterval(0);
-    if (simulation) {
-        if (!simulate(simulation)) return 0;
-    } else if (!start_runtime()) return 0;
+    glGenRenderbuffers(1, &vr.depth);
     glGenFramebuffers(1, &vr.fbo);
     glGenTextures(2, vr.world);
     glGenTextures(1, &vr.panel);
     glGenTextures(1, &vr.overlay);
-    glGenTextures(1, &vr.menu);
+    glGenTextures(1, &vr.dialog);
+    glGenTextures(VR_MENU_COUNT, vr.menu);
     glGenTextures(1, &vr.preview);
     if (vr.sim) upload(vr.preview, vr.targets[0].w, vr.targets[0].h, NULL);
-    glEnable(GL_TEXTURE_2D);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glClearColor(0, 0, 0, 1);
     return 1;
+}
+
+int vr_worn(void)
+{
+    return vr.worn;
+}
+
+int vr_shown(void)
+{
+    return vr.shown;
+}
+
+int vr_has_scene(void)
+{
+    return vr.ready;
+}
+
+void vr_forget_scene(void)
+{
+    vr.ready = 0;
 }
 
 void vr_recenter(void)
@@ -342,18 +388,29 @@ static void upload(GLuint texture, int w, int h, const void *pixels)
 static void update_panel(void)
 {
     static uint32_t panel[VR_WIDTH * VR_HEIGHT], overlay[VR_WIDTH * VR_HEIGHT];
+    int w = vr.box->panel_width, h = vr.box->panel_height;
+    if (w <= 0 || h <= 0 || w > VR_WIDTH || h > VR_HEIGHT) {
+        vr.panel_focal = 0;
+        return;
+    }
+    if (w != vr.panel_width || h != vr.panel_height) {
+        upload(vr.panel, w, h, NULL);
+        upload(vr.overlay, w, h, NULL);
+        vr.panel_width = w;
+        vr.panel_height = h;
+    }
     uint32_t palette[256];
     memcpy(palette, vr.box->palette, sizeof palette);
-    for (int i = 0; i < VR_WIDTH * VR_HEIGHT; ++i) {
+    for (int i = 0; i < w * h; ++i) {
         uint32_t color = palette[vr.box->panel[i]] | 0xff000000u;
         unsigned mask = vr.box->mask[i];
         overlay[i] = mask == LIVE_OVERLAY ? color : 0;
         panel[i] = mask == LIVE_PANEL ? color : mask == LIVE_GLASS ? 0x20000000u : 0;
     }
     glBindTexture(GL_TEXTURE_2D, vr.panel);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VR_WIDTH, VR_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, panel);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, panel);
     glBindTexture(GL_TEXTURE_2D, vr.overlay);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VR_WIDTH, VR_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
 }
 
 /* Both polygon and span streams draw into the same eye textures. Row
@@ -468,10 +525,6 @@ static int update_views(void)
         memcpy(vr.rendered, box->eyes, sizeof vr.rendered);
         vr.panel_top = box->panel_top;
         vr.panel_focal = box->panel_focal;
-        if (!vr.ready) {
-            upload(vr.panel, VR_WIDTH, VR_HEIGHT, NULL);
-            upload(vr.overlay, VR_WIDTH, VR_HEIGHT, NULL);
-        }
         if (vr.panel_focal) update_panel();
         vr.ready = 1;
     } else if (state == VR_BUSY || (state == VR_REQUEST && !vr_claim(box))) {
@@ -514,8 +567,10 @@ static void mirror_eye(int i)
 /* Project the original eye's image plane into the newest asymmetric frustum.
  * Translation is already in the world image. Only the finite cockpit plane
  * and dialogs need the current translation during late composition. */
-static int draw_eye(int i, GLuint image, int width, int height, int dialog, int mirror)
+static int draw_eye(int i, GLuint image, int width, int height, const struct vr_picture *picture,
+                    int mirror)
 {
+    int dialog = picture->dialog != NULL;
     const struct vr_eye *now = &vr.current[i], *old = &vr.rendered[i];
     XrFovf f = vr.views[i].fov;
     glBindFramebuffer(GL_FRAMEBUFFER, vr.fbo);
@@ -524,7 +579,11 @@ static int draw_eye(int i, GLuint image, int width, int height, int dialog, int 
     if (status != GL_FRAMEBUFFER_COMPLETE)
         return SDL_SetError("Incomplete VR framebuffer (0x%x). Check GL and runtime GPU selection.", status);
     glDisable(GL_FRAMEBUFFER_SRGB);
+    glEnable(GL_TEXTURE_2D);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glColor4f(1, 1, 1, 1);
     glViewport(0, 0, width, height);
+    glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -550,51 +609,44 @@ static int draw_eye(int i, GLuint image, int width, int height, int dialog, int 
     if (!dialog && vr.ready && vr.panel_focal) {
         /* Collimate markings drawn over the forward view. */
         float scale = 1.f / vr.panel_focal;
-        quad(vr.overlay, VR_WIDTH*scale, vr.panel_top*scale, VR_HEIGHT*scale, 1);
+        quad(vr.overlay, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, 1);
     }
     float unit = -.3048f / 2560;
     glTranslatef(now->offset[0]*unit, now->offset[1]*unit, now->offset[2]*unit);
     if (dialog) {
-        quad(vr.menu, 1.28f, .48f, .96f, 1.2f);
+        /* A screen in the room, 2 m away. */
+        float h = 1.8f * picture->screen, w = h * vr.dialog_aspect;
+        if (w > 1.7f * h) h *= 1.7f * h / w, w = h * vr.dialog_aspect;
+        quad(vr.dialog, w, h/2, h, 2);
     } else if (vr.ready && vr.panel_focal) {
         float scale = .75f / vr.panel_focal;
-        quad(vr.panel, VR_WIDTH*scale, vr.panel_top*scale, VR_HEIGHT*scale, .75f);
+        quad(vr.panel, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, .75f);
+    }
+    /* The window gets its own, flat menu. */
+    if (mirror) mirror_eye(i);
+    if (picture->menu[VR_MENU]) {
+        /* Nearer than the instruments, with the side panels turned in. */
+        const float w = .72f, h = .54f, z = .7f, side = w * VR_SIDE_WIDTH / VR_MENU_WIDTH;
+        quad(vr.menu[VR_MENU], w, h/2, h, z);
+        for (int k = VR_MENU_LEFT; k < VR_MENU_COUNT; ++k) {
+            float sign = k == VR_MENU_LEFT ? -1 : 1;
+            if (!picture->menu[k]) continue;
+            glPushMatrix();
+            glTranslatef(sign * (w/2 + .02f), 0, z);
+            glRotatef(sign * 35, 0, 1, 0);
+            glTranslatef(sign * side/2, 0, 0);
+            quad(vr.menu[k], side, h/2, h, 0);
+            glPopMatrix();
+        }
     }
     glDisable(GL_BLEND);
-    if (mirror) mirror_eye(i);
+    glDisable(GL_TEXTURE_2D);
     if (image != vr.preview)
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     GLenum error = glGetError();
     if (error != GL_NO_ERROR) return SDL_SetError("OpenGL VR drawing failed (0x%x)", error);
     return 1;
-}
-
-SDL_Surface *vr_preview(void)
-{
-    if (!vr.ready) {
-        SDL_SetError("No complete stereo frame yet");
-        return NULL;
-    }
-    if (!SDL_GL_MakeCurrent(vr.window, vr.context)) return NULL;
-    int w = vr.targets[0].w, h = vr.targets[0].h;
-    if (!vr.pair || vr.pair->w != 2*w || vr.pair->h != h) {
-        if (vr.pair) SDL_DestroySurface(vr.pair);
-        vr.pair = SDL_CreateSurface(2*w, h, SDL_PIXELFORMAT_RGBA32);
-        if (!vr.pair) return NULL;
-        if (!vr.sim) upload(vr.preview, w, h, NULL);
-    }
-    for (int i = 0; i < 2; ++i) {
-        if (!draw_eye(i, vr.preview, w, h, 0, 0)) return NULL;
-        glBindFramebuffer(GL_FRAMEBUFFER, vr.fbo);
-        glPixelStorei(GL_PACK_ROW_LENGTH, vr.pair->pitch / 4);
-        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
-                     (unsigned char *)vr.pair->pixels + i*w*4);
-        glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    }
-    SDL_FlipSurface(vr.pair, SDL_FLIP_VERTICAL);
-    return vr.pair;
 }
 
 static int poll_session(void)
@@ -605,7 +657,12 @@ static int poll_session(void)
         if (result == XR_EVENT_UNAVAILABLE) return 1;
         CHECK_XR(result);
         if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
-            return SDL_SetError("OpenXR instance lost");
+            return SDL_SetError("The headset has ended");
+        /* The player recentered in the runtime's own menu. */
+        if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING)
+            vr.seat = (struct vr_seat){0};
+        if (event.type == XR_TYPE_EVENT_DATA_USER_PRESENCE_CHANGED_EXT)
+            vr.present = ((XrEventDataUserPresenceChangedEXT *)&event)->isUserPresent;
 #ifdef XR_EXT_view_configuration_views_change
         if (event.type == XR_TYPE_EVENT_DATA_VIEW_CONFIGURATION_VIEWS_CHANGED_EXT) {
             const XrEventDataViewConfigurationViewsChangedEXT *change = (const void *)&event;
@@ -616,6 +673,7 @@ static int poll_session(void)
 #endif
         if (event.type != XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) continue;
         XrSessionState state = ((XrEventDataSessionStateChanged *)&event)->state;
+        vr.visible = state == XR_SESSION_STATE_VISIBLE || state == XR_SESSION_STATE_FOCUSED;
         if (state == XR_SESSION_STATE_READY) {
             XrSessionBeginInfo begin = {.type = XR_TYPE_SESSION_BEGIN_INFO,
                 .primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
@@ -625,13 +683,13 @@ static int poll_session(void)
             CHECK_XR(xrEndSession(vr.session));
             vr.running = 0;
         } else if (state == XR_SESSION_STATE_EXITING || state == XR_SESSION_STATE_LOSS_PENDING) {
-            return SDL_SetError("OpenXR session ended");
+            return SDL_SetError("The headset has ended");
         }
     }
 }
 
 static int render_views(XrTime time, XrCompositionLayerProjection *layer,
-                        XrCompositionLayerProjectionView views[2], int dialog)
+                        XrCompositionLayerProjectionView views[2], const struct vr_picture *picture)
 {
     XrViewLocateInfo locate = {.type = XR_TYPE_VIEW_LOCATE_INFO, .space = vr.space,
         .displayTime = time, .viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
@@ -641,7 +699,7 @@ static int render_views(XrTime time, XrCompositionLayerProjection *layer,
     const XrViewStateFlags valid = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
     if (count != 2 || (state.viewStateFlags & valid) != valid) return 1;
     if (!update_views()) return 0;
-    if (!dialog && !vr.ready) return 1;
+    if (!picture->dialog && !picture->menu[VR_MENU] && !vr.ready) return 1;
     for (int i = 0; i < 2; ++i) {
         struct eye_target *target = &vr.targets[i];
         XrSwapchainImageAcquireInfo acquire = {.type = XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
@@ -651,7 +709,7 @@ static int render_views(XrTime time, XrCompositionLayerProjection *layer,
         uint32_t index;
         CHECK_XR(xrAcquireSwapchainImage(target->chain, &acquire, &index));
         CHECK_XR(xrWaitSwapchainImage(target->chain, &wait));
-        int ok = draw_eye(i, target->images[index].image, target->w, target->h, dialog, !dialog);
+        int ok = draw_eye(i, target->images[index].image, target->w, target->h, picture, !picture->dialog);
         glFlush();
         CHECK_XR(xrReleaseSwapchainImage(target->chain, &release));
         if (!ok) return 0;
@@ -665,25 +723,103 @@ static int render_views(XrTime time, XrCompositionLayerProjection *layer,
     return 1;
 }
 
-int vr_frame(SDL_Renderer *dialog)
+/* The window's picture for the flat screen in the room. */
+static int read_dialog(const struct vr_picture *picture)
 {
-    if (!vr.box) return 1;
+    SDL_FRect bounds;
+    if (!SDL_GetRenderLogicalPresentationRect(picture->dialog, &bounds)) return 0;
+    SDL_Rect rect = {(int)bounds.x, (int)bounds.y, (int)bounds.w, (int)bounds.h};
+    SDL_Surface *surface = SDL_RenderReadPixels(picture->dialog, &rect);
+    if (!surface) return 0;
+    SDL_Surface *rgba = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
+    SDL_DestroySurface(surface);
+    if (!rgba) return 0;
+    if (picture->pointer) {
+        int size = SDL_max(12, rgba->h / 40);
+        int x = (int)picture->pointer_x - rect.x;
+        int y = (int)picture->pointer_y - rect.y;
+        for (int row = 0; row < size; ++row) {
+            SDL_Rect dark = {x, y + row, row * 2 / 3 + 2, 1}, light = {x + 1, y + row, row * 2 / 3, 1};
+            SDL_FillSurfaceRect(rgba, &dark, 0xff000000u);
+            if (row && row < size - 1) SDL_FillSurfaceRect(rgba, &light, 0xffffffffu);
+        }
+    }
+    int ok = SDL_GL_MakeCurrent(vr.window, vr.context);
+    if (ok) {
+        vr.dialog_aspect = (float)rgba->w / rgba->h;
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, rgba->pitch / 4);
+        upload(vr.dialog, rgba->w, rgba->h, rgba->pixels);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    }
+    SDL_DestroySurface(rgba);
+    return ok;
+}
+
+static void upload_picture(const struct vr_picture *picture)
+{
+    for (int k = 0; k < VR_MENU_COUNT; ++k)
+        if (picture->menu[k])
+            upload(vr.menu[k], k == VR_MENU ? VR_MENU_WIDTH : VR_SIDE_WIDTH, VR_MENU_HEIGHT,
+                   picture->menu[k]);
+}
+
+SDL_Surface *vr_preview(const struct vr_picture *picture)
+{
+    if (!vr.ready && !picture->dialog && !picture->menu[VR_MENU]) {
+        SDL_SetError("No complete stereo frame yet");
+        return NULL;
+    }
+    if (picture->dialog && !read_dialog(picture)) return NULL;
+    if (!SDL_GL_MakeCurrent(vr.window, vr.context)) return NULL;
+    upload_picture(picture);
+    int w = vr.targets[0].w, h = vr.targets[0].h;
+    if (!vr.pair || vr.pair->w != 2*w || vr.pair->h != h) {
+        if (vr.pair) SDL_DestroySurface(vr.pair);
+        vr.pair = SDL_CreateSurface(2*w, h, SDL_PIXELFORMAT_RGBA32);
+        if (!vr.pair) return NULL;
+        if (!vr.sim) upload(vr.preview, w, h, NULL);
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (!draw_eye(i, vr.preview, w, h, picture, 0)) return NULL;
+        glBindFramebuffer(GL_FRAMEBUFFER, vr.fbo);
+        glPixelStorei(GL_PACK_ROW_LENGTH, vr.pair->pitch / 4);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
+                     (unsigned char *)vr.pair->pixels + i*w*4);
+        glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    SDL_FlipSurface(vr.pair, SDL_FLIP_VERTICAL);
+    return vr.pair;
+}
+
+static void update_worn(void)
+{
+    int worn = vr_wear_poll();
+    if (worn < 0) worn = vr.presence ? vr.present : vr.visible;
+    vr.worn = worn;
+}
+
+int vr_frame(const struct vr_picture *picture)
+{
+    vr.shown = 0;
     if (!SDL_GL_MakeCurrent(vr.window, vr.context)) return 0;
+    forget_errors();
     if (vr.sim) {
-        if (dialog) SDL_Delay(15);
+        if (picture->dialog || picture->menu[VR_MENU]) SDL_Delay(15);
         if (!update_views()) return 0;
-        if (dialog || !vr.ready || !vr.mirror) return 1;
+        vr.shown = 1;
+        if (picture->dialog || (!vr.ready && !picture->menu[VR_MENU]) || !vr.mirror) return 1;
+        upload_picture(picture);
         int w = vr.targets[0].w, h = vr.targets[0].h;
         for (int i = 0; i < 2; ++i) {
-            if ((vr.mirror & (1 << i)) && !draw_eye(i, vr.preview, w, h, 0, 1)) return 0;
+            if ((vr.mirror & (1 << i)) && !draw_eye(i, vr.preview, w, h, picture, 1)) return 0;
         }
+        if (picture->before_swap) picture->before_swap();
         return SDL_GL_SwapWindow(vr.window);
     }
     if (!poll_session()) return 0;
-    if (!vr.running) {
-        if (dialog) SDL_Delay(15);
-        return 1;
-    }
+    update_worn();
+    if (!vr.running) return 1;
     /* No acquired images and no frame in progress here. Older runtimes
      * may only expose the new recommendation on the next launch. */
     if (vr.resize_pending || (!vr.resize_events && SDL_GetTicks() >= vr.next_size_check)) {
@@ -692,21 +828,10 @@ int vr_frame(SDL_Renderer *dialog)
         if (!refresh_targets())
             fprintf(stderr, "VR keeping previous resolution: %s\n", SDL_GetError());
     }
-    if (dialog) {
-        SDL_FRect bounds;
-        if (!SDL_GetRenderLogicalPresentationRect(dialog, &bounds)) return 0;
-        SDL_Rect rect = {(int)bounds.x, (int)bounds.y, (int)bounds.w, (int)bounds.h};
-        SDL_Surface *surface = SDL_RenderReadPixels(dialog, &rect);
-        if (!surface) return 0;
-        SDL_Surface *rgba = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
-        SDL_DestroySurface(surface);
-        if (!rgba) return 0;
-        if (!SDL_GL_MakeCurrent(vr.window, vr.context)) {
-            SDL_DestroySurface(rgba);
-            return 0;
-        }
-        upload(vr.menu, rgba->w, rgba->h, rgba->pixels);
-        SDL_DestroySurface(rgba);
+    int visible = vr.worn || !picture->only_worn;
+    if (visible) {
+        if (picture->dialog && !read_dialog(picture)) return 0;
+        upload_picture(picture);
     }
     XrFrameState state = {.type = XR_TYPE_FRAME_STATE};
     XrFrameWaitInfo wait = {.type = XR_TYPE_FRAME_WAIT_INFO};
@@ -716,23 +841,45 @@ int vr_frame(SDL_Renderer *dialog)
     XrCompositionLayerProjectionView views[2];
     XrCompositionLayerProjection layer = {.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION,
                                           .space = vr.space, .views = views};
-    int ok = !state.shouldRender || render_views(state.predictedDisplayTime, &layer, views, dialog != NULL);
+    int ok = !visible || !state.shouldRender ||
+             render_views(state.predictedDisplayTime, &layer, views, picture);
     const XrCompositionLayerBaseHeader *layers[] = {(const XrCompositionLayerBaseHeader *)&layer};
     XrFrameEndInfo end = {.type = XR_TYPE_FRAME_END_INFO, .displayTime = state.predictedDisplayTime,
                           .environmentBlendMode = vr.blend, .layerCount = layer.viewCount ? 1 : 0,
                           .layers = layers};
     CHECK_XR(xrEndFrame(vr.session, &end));
-    if (ok && !dialog && layer.viewCount && vr.mirror) return SDL_GL_SwapWindow(vr.window);
+    if (SDL_GL_GetCurrentContext() != vr.context) SDL_GL_MakeCurrent(vr.window, vr.context);
+    vr.shown = layer.viewCount != 0;
+    if (ok && !picture->dialog && layer.viewCount && vr.mirror) {
+        if (picture->before_swap) picture->before_swap();
+        return SDL_GL_SwapWindow(vr.window);
+    }
     return ok;
 }
 
 void vr_close(void)
 {
-    if (vr.context) SDL_GL_MakeCurrent(vr.window, vr.context);
+    if (!vr.context) return;
+    vr_wear_stop();
+    SDL_GL_MakeCurrent(vr.window, vr.context);
+    forget_errors();
     for (int i = 0; i < 2; ++i) destroy_target(&vr.targets[i]);
     if (vr.space) xrDestroySpace(vr.space);
     if (vr.session) xrDestroySession(vr.session);
     if (vr.instance) xrDestroyInstance(vr.instance);
+    SDL_GL_MakeCurrent(vr.window, vr.context);
+    glDeleteRenderbuffers(1, &vr.depth);
+    glDeleteFramebuffers(1, &vr.fbo);
+    glDeleteTextures(2, vr.world);
+    glDeleteTextures(1, &vr.panel);
+    glDeleteTextures(1, &vr.overlay);
+    glDeleteTextures(1, &vr.dialog);
+    glDeleteTextures(VR_MENU_COUNT, vr.menu);
+    glDeleteTextures(1, &vr.preview);
     if (vr.pair) SDL_DestroySurface(vr.pair);
-    if (vr.context && !vr.flight) SDL_GL_DestroyContext(vr.context);
+    /* Without a request the runner draws for the window only. */
+    unsigned request = VR_REQUEST;
+    __atomic_compare_exchange_n(&vr.box->state, &request, VR_IDLE, 0,
+                                __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    memset(&vr, 0, sizeof vr);
 }

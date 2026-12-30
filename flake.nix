@@ -15,8 +15,8 @@
         version = "0.1.0";
         src = self;
         nativeBuildInputs = with pkgs; [ cmake pkg-config ];
-        buildInputs = with pkgs; [ sdl3 openxr-loader libglvnd libx11 ];
-        cmakeFlags = [ "-DA10_OPENXR=ON" "-DBUILD_TESTING=OFF" ];
+        buildInputs = with pkgs; [ sdl3 openxr-loader openvr libglvnd libx11 ];
+        cmakeFlags = [ "-DA10_OPENXR=ON" "-DA10_OPENVR=ON" "-DBUILD_TESTING=OFF" ];
         buildFlags = [ "a10-sdl-host" ];
         installPhase = ''
           runHook preInstall
@@ -35,8 +35,6 @@
         name = "a10cuba";
         runtimeInputs = with pkgs; [ coreutils findutils p7zip qemu-user python3 unar ];
         text = ''
-          export A10_MISSION_PLANNER=${self.packages.x86_64-linux.a10-mission-planner}/bin/a10-mission-planner
-          export A10_START_MENU=${self.packages.x86_64-linux.a10-mission-planner}/bin/a10-start-menu
           export A10_UI_TOOLS=${./tools}
           export A10_PE32_NATIVE_BIN=${self.packages.x86_64-linux.a10cuba-native}/bin/a10-pe32-native
           export A10_SDL_HOST=${self.packages.x86_64-linux.a10cuba-sdl-host}/bin/a10-sdl-host
@@ -186,11 +184,10 @@
         nativeBuildInputs = with pkgs; [ cmake pkg-config ];
         buildInputs = [ pkgs.sdl3 ];
         cmakeFlags = [ "-DBUILD_TESTING=OFF" ];
-        buildFlags = [ "a10-mission-planner" "a10-start-menu" ];
+        buildFlags = [ "a10-mission-planner" ];
         installPhase = ''
           runHook preInstall
           install -Dm755 a10-mission-planner "$out/bin/a10-mission-planner"
-          install -Dm755 a10-start-menu "$out/bin/a10-start-menu"
           runHook postInstall
         '';
         meta = {
@@ -208,6 +205,7 @@
           packages = with pkgs; [
             sdl3
             openxr-loader
+            openvr
             libglvnd
             libx11
             binutils

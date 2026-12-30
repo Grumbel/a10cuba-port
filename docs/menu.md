@@ -1,0 +1,34 @@
+# In-game menu
+
+**Pause**, **Alt+M** or **Start** (or Guide) on a gamepad opens and closes the
+port's own menu, on the start screen, the Tactical Map, the game's lists and in
+flight. F11 and F12 were not free: they select weapon stations. Esc keeps its
+meaning in the game, the in-flight map.
+
+| Entry | |
+|---|---|
+| Continue | |
+| Graphics | full screen (also Alt+Enter), 3D view OpenGL or original, vsync |
+| Sound | volume, mute |
+| Controls | keys, gamepad layout, connected gamepad |
+| Headset | [off, on or auto](renderer-vr.md#switching-while-the-game-runs), what the window shows (Ctrl+M), size of flat screens, recenter (Ctrl+R) |
+| Restart the mission | with the same weapons |
+| Edit flight paths | the [Tactical Map](tactical-map.md) for this mission |
+| Choose another mission | the start screen |
+| Quit | |
+
+Entries that end a flight have to be selected twice. There are no saved games
+or save states.
+
+Settings apply at once and are kept in `a10cuba/config` in the XDG config
+directory (`--config-dir`, `--show-paths`). The headset setting is not kept.
+Command line options are for one run and are not written.
+
+## Pausing
+
+The original has no pause besides its map. The host sends option 1
+(`src/host_input.h`); the runner then waits after the current frame with its
+clock stopped, so the game does not notice. Held keys are released first, and
+sound that is already queued is dropped. When a setting changes the picture, or
+the headset has just been switched on, the runner draws a single frame under
+the menu.

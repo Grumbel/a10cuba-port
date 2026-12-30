@@ -1,0 +1,28 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#ifndef A10_START_MENU_H
+#define A10_START_MENU_H
+
+#include <stdbool.h>
+
+struct start_options {
+    const char *data;           /* unpacked games */
+    const char *importer;       /* a10import.py, or null */
+    const char *const *find;    /* folders to search, null-terminated */
+    bool search;                /* search them now if games are missing */
+    const char *message;        /* why the last flight failed, or null */
+};
+
+struct start_choice {
+    int game;                   /* selected in the list */
+    const char *theater;        /* null for A-10 Cuba! */
+    int mission;                /* from 1 */
+    bool plan;                  /* edit the flight paths first */
+};
+
+/* Runs in the window of app.h. CHOICE has the first selection. Returns 1 when
+ * a mission was chosen and 0 to quit. */
+int start_menu_run(const struct start_options *options, struct start_choice *choice);
+
+#endif

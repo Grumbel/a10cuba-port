@@ -119,38 +119,27 @@ class GameTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("needs a value", result.stderr)
 
-    def test_theater_leaves_the_installed_game_alone(self):
+    def test_theater_is_passed_on(self):
         result = self.launch("--import", self.disc.parent, "--import",
-                             self.theater, "--theater", "redflag",
+                             self.theater, "--theater", "red-flag",
                              "--mission", "2")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Red Flag is ready: 2 missions", result.stdout)
-        self.assertIn(f"--game-dir {self.data / 'flown-redflag'} ",
+        self.assertIn(f"--data {self.data} --game-dir {self.data / 'game'} ",
                       result.stdout)
-        self.assertIn("--mission 6", result.stdout)
-        flown = self.data / "flown-redflag/Missions/CubaModels.db"
-        self.assertIn(b"redflg0", flown.read_bytes())
-        self.assertEqual(
-            (self.data / "game/Missions/CubaModels.db").read_text(),
-            "original")
+        self.assertIn("--mission 2 --theater redflag", result.stdout)
         self.assertEqual(
             (self.data / "theaters/redflag/titles.txt").read_text(),
             "Red Flag 1\nRed Flag 2\n")
-        result = self.launch("--theater", "redflag", "--mission", "3")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("missions 1 to 2", result.stderr)
 
-    def test_start_window_choice(self):
-        menu = self.tmp / "menu"
-        menu.write_text("#!/bin/sh\nwhile [ \"$1\" != --choice ]; do shift; done\n"
-                        "echo redflag 1 fly > \"$2\"\nexit 10\n")
-        menu.chmod(0o755)
-        result = self.launch("--import", self.disc.parent, "--import",
-                             self.theater, A10_START_MENU=str(menu))
+    def test_start_screen_is_the_default(self):
+        result = self.launch()      # the screen itself explains what to add
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--mission 5", result.stdout)
-        self.assertIn("--theater-dir", result.stdout)
-        self.assertEqual(list(self.data.glob(".*")), [])
+        self.assertIn("--importer", result.stdout)
+        self.assertNotIn("--no-menu", result.stdout)
+        result = self.launch("--game-dir", self.disc, "--vr")
+        self.assertIn(f"--game-dir {self.disc} ", result.stdout)
+        self.assertIn("--vr --no-menu", result.stdout)
 
 
 if __name__ == "__main__":

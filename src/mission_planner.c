@@ -5,6 +5,8 @@
    Modelled on the map of the Mac game A-10 Attack!. See docs/tactical-map.md. */
 #include "db_mesh.h"
 #include "mission_plan.h"
+#include "app_hooks.h"
+#include "planner.h"
 
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -12,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PANEL = 352, STATUS = 20, ROW = 14, MAX_BUTTONS = 160, EXIT_FLY = 10 };
+enum { PANEL = 352, STATUS = 20, ROW = 14, MAX_BUTTONS = 160 };
 
 /* A nautical mile. World units are tenths of a foot. */
 static const double MILE = 60761.0;
@@ -46,21 +48,24 @@ typedef struct {
     const char *output;
     int mission, unit, point;
     bool enemies, grid, dragging, panning, moved, quit_asked;
-    int exit_code, limit;
-    bool running;
+    int limit;
+    bool running, fly;
 
     MapTri *tris;
     int ntris;
     MapObject *objects;
     int nobjects;
 
-    SDL_Window *window;
     SDL_Renderer *renderer;
     SDL_Texture *map;
     bool map_stale;
-    int width, height; /* Window size. */
+    int width, height; /* Of the picture. */
     double cx, cz, scale; /* Centre and world units per pixel. */
     float press_x, press_y;
+    bool pad;               /* the gamepad moves the pointer */
+    float at_x, at_y;
+    double stick[6];        /* left, right, triggers */
+    Uint64 stick_time;
 
     Button buttons[MAX_BUTTONS];
     int nbuttons;
@@ -716,7 +721,7 @@ static void press(Planner *p, const Button *b)
         break;
     case DO_FLY:
         if (saved(p)) {
-            p->exit_code = EXIT_FLY;
+            p->fly = true;
             p->running = false;
         }
         break;
@@ -889,16 +894,51 @@ static void key_down(Planner *p, SDL_Keycode key, bool ctrl)
     press(p, &b);
 }
 
+static void read_stick(Planner *p, const SDL_Event *event);
+
+static void leave(Planner *p)
+{
+    if (p->plan.modified && !p->quit_asked) {
+        p->quit_asked = true;
+        say(p, "Unsaved changes. Save keeps them, leave again to discard them.");
+        app_hooks.stay();
+    } else {
+        p->running = false;
+    }
+}
+
+static void pad_down(Planner *p, int pressed)
+{
+    p->pad = true;
+    switch (pressed) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: mouse_down(p, p->at_x, p->at_y, false); break;
+    case SDL_GAMEPAD_BUTTON_NORTH:
+        if (p->at_x < map_width(p) && p->at_y < map_height(p)) add_waypoint(p, p->at_x, p->at_y);
+        break;
+    case SDL_GAMEPAD_BUTTON_WEST: key_down(p, SDLK_DELETE, false); break;
+    case SDL_GAMEPAD_BUTTON_EAST:
+    case SDL_GAMEPAD_BUTTON_BACK: leave(p); break;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: key_down(p, SDLK_PAGEUP, false); break;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: key_down(p, SDLK_PAGEDOWN, false); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: key_down(p, SDLK_TAB, false); break;
+    default: break;
+    }
+}
+
 static void handle(Planner *p, const SDL_Event *event)
 {
     switch (event->type) {
     case SDL_EVENT_QUIT:
-        if (p->plan.modified && !p->quit_asked) {
-            p->quit_asked = true;
-            say(p, "Unsaved changes. Ctrl+S saves, close again to discard them.");
-        } else {
-            p->running = false;
-        }
+        leave(p);
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        pad_down(p, event->gbutton.button);
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        p->dragging = p->panning = false;
+        break;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        read_stick(p, event);
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (event->button.button == SDL_BUTTON_LEFT) {
@@ -910,6 +950,10 @@ static void handle(Planner *p, const SDL_Event *event)
         p->dragging = p->panning = false;
         break;
     case SDL_EVENT_MOUSE_MOTION:
+        if (p->pad) SDL_ShowCursor();
+        p->pad = false;
+        p->at_x = event->motion.x;
+        p->at_y = event->motion.y;
         mouse_move(p, event->motion.x, event->motion.y, event->motion.xrel, event->motion.yrel);
         break;
     case SDL_EVENT_MOUSE_WHEEL:
@@ -918,6 +962,10 @@ static void handle(Planner *p, const SDL_Event *event)
         }
         break;
     case SDL_EVENT_KEY_DOWN:
+        if (event->key.key == SDLK_ESCAPE) {
+            if (!event->key.repeat) leave(p);
+            break;
+        }
         key_down(p, event->key.key, (event->key.mod & SDL_KMOD_CTRL) != 0);
         break;
     default:
@@ -991,143 +1039,141 @@ static int replay(Planner *p, const char *path)
     return rc;
 }
 
-static void usage(const char *name)
+static void read_stick(Planner *p, const SDL_Event *e)
 {
-    printf("Usage: %s FILE.db [-o PLAN.db] [OPTIONS]\n"
-           "Edit the flight paths of a mission database on a tactical map.\n"
-           "  -o FILE           write the plan here (default: plan.db)\n"
-           "  --terrain FILE    terrain database (default: found next to FILE.db)\n"
-           "  --mission N|NAME  start with this mission: its position in the file\n"
-           "                    (1 is the first) or a name such as miss0\n"
-           "  --unit NAME       select this unit, for example cuba0g21\n"
-           "  --all             show enemy units that are not discovered yet\n"
-           "  --size WxH        window size (default 1280x800)\n"
-           "  --limit N         offer only the first N missions\n"
-           "  --mission-file F  write the position of the mission to fly\n"
-           "  --input FILE      replay clicks and keys (for tests)\n"
-           "  --snapshot FILE   save a BMP and exit\n"
-           "Exits with status %d after the Fly button.\n", name, EXIT_FLY);
+    double value = e->gaxis.value / 32767.0;
+    value = fabs(value) < 0.2 ? 0 : value;
+    switch (e->gaxis.axis) {
+    case SDL_GAMEPAD_AXIS_LEFTX: p->stick[0] = value; break;
+    case SDL_GAMEPAD_AXIS_LEFTY: p->stick[1] = value; break;
+    case SDL_GAMEPAD_AXIS_RIGHTX: p->stick[2] = value; break;
+    case SDL_GAMEPAD_AXIS_RIGHTY: p->stick[3] = value; break;
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: p->stick[4] = value; break;
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: p->stick[5] = value; break;
+    default: break;
+    }
 }
 
-int main(int argc, char **argv)
+/* Gamepad: the left stick moves a pointer, the right one the map. */
+static void move_sticks(Planner *p)
 {
-    static Planner p = {.unit = -1, .point = -1, .grid = true, .running = true,
-                        .width = 1280, .height = 800};
-    const char *file = NULL, *terrain = NULL, *start = NULL, *start_unit = NULL;
-    const char *shot = NULL, *input = NULL, *mission_file = NULL;
-    char guessed[1024];
-    for (int i = 1; i < argc; ++i) {
-        const char *next = i + 1 < argc ? argv[i + 1] : NULL;
-        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            usage(argv[0]);
-            return 0;
-        } else if (!strcmp(argv[i], "--all")) {
-            p.enemies = true;
-        } else if (argv[i][0] != '-' && !file) {
-            file = argv[i];
-        } else if (next && !strcmp(argv[i], "-o")) {
-            p.output = argv[++i];
-        } else if (next && !strcmp(argv[i], "--terrain")) {
-            terrain = argv[++i];
-        } else if (next && !strcmp(argv[i], "--mission")) {
-            start = argv[++i];
-        } else if (next && !strcmp(argv[i], "--unit")) {
-            start_unit = argv[++i];
-        } else if (next && !strcmp(argv[i], "--limit") && atoi(next) > 0) {
-            p.limit = atoi(argv[++i]);
-        } else if (next && !strcmp(argv[i], "--mission-file")) {
-            mission_file = argv[++i];
-        } else if (next && !strcmp(argv[i], "--input")) {
-            input = argv[++i];
-        } else if (next && !strcmp(argv[i], "--snapshot")) {
-            shot = argv[++i];
-        } else if (next && !strcmp(argv[i], "--size") &&
-                   sscanf(next, "%dx%d", &p.width, &p.height) == 2 &&
-                   p.width >= 640 && p.height >= 400 && p.width <= 8192 && p.height <= 8192) {
-            ++i;
-        } else {
-            usage(argv[0]);
-            return 2;
-        }
+    Uint64 now = SDL_GetTicks();
+    double seconds = SDL_min(now - p->stick_time, 100) / 1000.0;
+    double *s = p->stick;
+    p->stick_time = now;
+    if (s[0] != 0 || s[1] != 0) {
+        double speed = 700 * seconds;
+        float dx = (float)(s[0] * fabs(s[0]) * speed), dy = (float)(s[1] * fabs(s[1]) * speed);
+        p->pad = true;
+        p->at_x = SDL_clamp(p->at_x + dx, 0, (float)p->width - 1);
+        p->at_y = SDL_clamp(p->at_y + dy, 0, (float)p->height - 1);
+        mouse_move(p, p->at_x, p->at_y, dx, dy);
+        SDL_HideCursor();
     }
-    if (!file) {
-        usage(argv[0]);
-        return 2;
+    if (s[2] != 0 || s[3] != 0) {
+        p->cx += s[2] * 500 * seconds * p->scale;
+        p->cz -= s[3] * 500 * seconds * p->scale;
+        p->map_stale = true;
     }
-    if (plan_open(&p.plan, file) != 0 || db_open(file, &p.db) != 0) {
-        return 1;
+    if (s[4] != 0 || s[5] != 0)
+        zoom(p, map_width(p) / 2, map_height(p) / 2, pow(4, (s[4] - s[5]) * seconds));
+}
+
+static void draw_pointer(Planner *p)
+{
+    if (!p->pad) return;
+    for (int k = 0; k < 2; ++k) {
+        float o = k ? 0 : 1;
+        color(p, k ? 255 : 0, k ? 255 : 0, k ? 255 : 0);
+        SDL_RenderLine(p->renderer, p->at_x - 9 + o, p->at_y + o, p->at_x + 9 + o, p->at_y + o);
+        SDL_RenderLine(p->renderer, p->at_x + o, p->at_y - 9 + o, p->at_x + o, p->at_y + 9 + o);
     }
-    if (!terrain && find_terrain(file, guessed, sizeof guessed)) {
+}
+
+/* Draw in units of about one pixel of a 1024x640 window, so that the text can
+ * be read on a large screen and in the headset. */
+static void set_scale(Planner *p)
+{
+    int w, h;
+    if (!SDL_GetRenderOutputSize(p->renderer, &w, &h) || w <= 0 || h <= 0) return;
+    double part = app_hooks.large_text ? 0.6 : 1;
+    double scale = floor(2 * SDL_min(w / (1024 * part), h / (640 * part))) / 2;
+    if (scale < 1) scale = 1;
+    SDL_SetRenderLogicalPresentation(p->renderer, (int)(w / scale), (int)(h / scale),
+                                     SDL_LOGICAL_PRESENTATION_LETTERBOX);
+}
+
+int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
+{
+    Planner state = {.unit = -1, .point = -1, .grid = true, .running = true,
+                     .renderer = renderer, .enemies = o->all, .limit = o->limit,
+                     .output = o->output ? o->output : "plan.db"};
+    Planner *p = &state;
+    const char *terrain = o->terrain;
+    char guessed[4096];
+    int rc = 0;
+    if (plan_open(&p->plan, o->file) != 0) return -1;
+    if (db_open(o->file, &p->db) != 0) {
+        plan_close(&p->plan);
+        return -1;
+    }
+    if (!terrain && find_terrain(o->file, guessed, sizeof guessed)) {
         terrain = guessed;
     }
-    p.has_terrain = terrain && db_open(terrain, &p.terrain) == 0;
+    p->has_terrain = terrain && db_open(terrain, &p->terrain) == 0;
     int first = -1;
-    p.limit = p.limit ? SDL_min(p.limit, p.plan.nmissions) : p.plan.nmissions;
-    for (int i = 0; i < p.limit; ++i) {
-        if (p.plan.missions[i].nunits &&
-            (start ? !strcmp(p.plan.missions[i].name, start) || atoi(start) == i + 1 :
-                     first < 0)) {
+    p->limit = p->limit ? SDL_min(p->limit, p->plan.nmissions) : p->plan.nmissions;
+    for (int i = 0; i < p->limit; ++i) {
+        if (p->plan.missions[i].nunits &&
+            (o->mission ? !strcmp(p->plan.missions[i].name, o->mission) ||
+                          atoi(o->mission) == i + 1 : first < 0)) {
             first = i;
         }
     }
     if (first < 0) {
-        fprintf(stderr, "no such mission: %s\n", start ? start : "(none has units)");
-        return 1;
+        fprintf(stderr, "no such mission: %s\n", o->mission ? o->mission : "(none has units)");
+        rc = -1;
+        goto done;
     }
-    /* The window is hidden for scripted runs. */
-    if (!SDL_Init(SDL_INIT_VIDEO) ||
-        !SDL_CreateWindowAndRenderer("A-10 Tactical Map", p.width, p.height,
-                                     SDL_WINDOW_RESIZABLE | (shot || input ? SDL_WINDOW_HIDDEN : 0),
-                                     &p.window, &p.renderer)) {
-        fprintf(stderr, "SDL: %s\n", SDL_GetError());
-        return 1;
-    }
-    SDL_SetRenderVSync(p.renderer, 1);
-    select_mission(&p, first);
-    for (int i = 0; start_unit && i < mission(&p)->nunits; ++i) {
-        if (!strcmp(mission(&p)->units[i].name, start_unit)) {
-            p.unit = i;
+    set_scale(p);
+    SDL_GetCurrentRenderOutputSize(renderer, &p->width, &p->height);
+    p->at_x = map_width(p) / 2;
+    p->at_y = map_height(p) / 2;
+    p->stick_time = SDL_GetTicks();
+    select_mission(p, first);
+    for (int i = 0; o->unit && i < mission(p)->nunits; ++i) {
+        if (!strcmp(mission(p)->units[i].name, o->unit)) {
+            p->unit = i;
         }
     }
-    if (!p.output) {
-        p.output = "plan.db";
-    }
-    int rc = 0;
-    if (input && replay(&p, input) != 0) {
-        rc = 1;
-    }
-    if (shot && rc == 0) {
-        rc = snapshot(&p, shot);
-    }
-    if (!shot && !input) {
-        while (p.running) {
-            draw(&p);
-            SDL_RenderPresent(p.renderer);
+    if (o->input && replay(p, o->input) != 0) rc = -1;
+    if (o->snapshot && rc == 0 && snapshot(p, o->snapshot) != 0) rc = -1;
+    if (!o->snapshot && !o->input) {
+        app_hooks.free_stick = true;
+        while (p->running) {
             SDL_Event event;
-            if (SDL_WaitEvent(&event)) {
-                do {
-                    handle(&p, &event);
-                } while (SDL_PollEvent(&event));
+            set_scale(p);
+            while (p->running && app_hooks.poll(&event)) {
+                SDL_ConvertEventToRenderCoordinates(renderer, &event);
+                handle(p, &event);
             }
+            move_sticks(p);
+            draw(p);
+            draw_pointer(p);
+            app_hooks.present(renderer);
         }
+        app_hooks.free_stick = false;
+        if (p->pad) SDL_ShowCursor();
     }
-    if (rc == 0) {
-        rc = p.exit_code;
+    if (rc == 0 && p->fly) rc = p->mission + 1;
+done:
+    free(p->tris);
+    free(p->objects);
+    SDL_DestroyTexture(p->map);
+    db_close(&p->db);
+    if (p->has_terrain) {
+        db_close(&p->terrain);
     }
-    if (rc == EXIT_FLY && mission_file) {
-        FILE *fp = fopen(mission_file, "w");
-        if (!fp || fprintf(fp, "%d\n", p.mission + 1) < 0 || fclose(fp) != 0) {
-            fprintf(stderr, "cannot write %s\n", mission_file);
-            rc = 1;
-        }
-    }
-    free(p.tris);
-    free(p.objects);
-    db_close(&p.db);
-    if (p.has_terrain) {
-        db_close(&p.terrain);
-    }
-    plan_close(&p.plan);
-    SDL_Quit();
+    plan_close(&p->plan);
     return rc;
 }

@@ -30,6 +30,7 @@
 #include "vr_protocol.h"
 #include "live_frame.h"
 #include "ui_layout.h"
+#include "host_input.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -125,13 +126,16 @@ static void sleep_milliseconds(u32 milliseconds)
     (void)syscall2(SYS_NANOSLEEP, (u32)request, 0);
 }
 
+/* Time spent paused, which the game must not notice. */
+static u32 clock_paused;
+
 static u32 monotonic_milliseconds(void)
 {
     u32 ts[2]; /* i386 timespec: 32-bit seconds and nanoseconds */
     if (syscall2(SYS_CLOCK_GETTIME, 1, (u32)ts) < 0) {
         return 0;
     }
-    return ts[0] * 1000u + ts[1] / 1000000u;
+    return ts[0] * 1000u + ts[1] / 1000000u - clock_paused;
 }
 
 static s32 read_standard_fd(u32 fd, void *buffer, u32 count)
@@ -1375,6 +1379,7 @@ static struct {
     u8 *image, *target;
     const u8 *face;
     int wide_coords, world_exponent, ground;
+    int off;                /* the host shows the software picture */
     u32 count, words[LIVE_WORDS];
     u32 saved, clipped[LIVE_WORDS];
     u32 width, height;
@@ -1433,7 +1438,7 @@ static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
          * for the next eye cannot overwrite the first eye's spans. */
         u32 current = read32(pixmap + 0x18), previous = read32(pixmap + 0x1c);
         write32(pixmap + 0x18, (u32)vr->world[eye].spans);
-        if (live.width) live_begin(eye_view, pixmap);
+        if (live.width && !live.off) live_begin(eye_view, pixmap);
         stereo.draw(eye_view, 0, camera);
         *(short *)(pixmap + 0xae) = 1;
         if (live.target) live_fill(pixmap);
@@ -1685,7 +1690,7 @@ static void live_desktop(u8 *view, u8 *p)
 {
     u32 width = viewport.width ? viewport.width : live.width;
     live.target = 0;
-    if (live.width && read16(view + 0x178) == 1 && !read32(view + 0x17e) &&
+    if (live.width && !live.off && read16(view + 0x178) == 1 && !read32(view + 0x17e) &&
         read32(p + 8) && read16(p + 0xc) == width && read16(p + 0xe) <= live.height &&
         read16(p + 0x48) >= width && read16(p + 0x54) >= live.height)
         live_begin(view, p);
@@ -1805,13 +1810,21 @@ static void capture_mask(u8 *image, u8 *p, const u8 *pixels, u32 pitch,
     }
 }
 
-static void vr_finish(const u8 *palette)
+/* Hand the cockpit art, centred in the frame of the given width, and its
+ * part of the frame's mask to the host together with both eyes. */
+static void vr_finish(const u8 *palette, const u8 *pixels, u32 pitch, const u8 *mask,
+                      u32 width, u32 height)
 {
     copy_bytes(vr->palette, palette, sizeof vr->palette);
     if (vr->panel_focal) {
-        copy_bytes(vr->panel, (u8 *)read32(vr_desktop + 8), sizeof vr->panel);
-        capture_mask(stereo.image, vr_desktop, vr->panel, VR_WIDTH,
-                     VR_WIDTH, VR_HEIGHT, vr->mask);
+        u32 margin = a10_cockpit_margin(width, height);
+        u32 art = width - 2 * margin;
+        for (u32 y = 0; y < height; ++y) {
+            copy_bytes(vr->panel + y * art, pixels + y * pitch + margin, art);
+            copy_bytes(vr->mask + y * art, mask + y * width + margin, art);
+        }
+        vr->panel_width = (int)art;
+        vr->panel_height = (int)height;
     }
     vr_desktop = 0;
     __atomic_store_n(&vr->state, VR_READY, __ATOMIC_RELEASE);
@@ -1831,17 +1844,17 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
         !pixmaps || pixmap != (u8 *)read32(pixmaps) ||
         !read32(pixmap + 8) || read16(pixmap + 4) ||
         (panel && !read16(panel + 4))) {
+        if (vr && pixmap && pixmaps && pixmap == (u8 *)read32(pixmaps))
+            live_desktop(view, pixmap);
         stereo.draw(view, 0, camera);
         return;
     }
 
     stereo.gear_count = 0;
     if (vr) {
-        if (read16(pixmap + 0x48) != VR_WIDTH || read16(pixmap + 0x54) != VR_HEIGHT) {
-            stereo.draw(view, 0, camera);
-            return;
-        }
-        vr_draw(view, camera, pixmap);
+        /* Without a request this is an ordinary desktop frame. */
+        if (read16(pixmap + 0xc) <= A10_SCREEN_MAX_WIDTH && read16(pixmap + 0xe) <= VR_HEIGHT)
+            vr_draw(view, camera, pixmap);
         live_desktop(view, pixmap);
         stereo.draw(view, 0, camera);
         return;
@@ -1910,6 +1923,8 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
     return 0;
 }
 
+static int host_paused, host_step, host_gone;
+
 static void host_input_poll(void)
 {
     u32 rec[4 * 16];
@@ -1919,23 +1934,40 @@ static void host_input_poll(void)
     }
     while ((n = syscall3(SYS_READ, (u32)input_fd, (u32)rec, sizeof rec)) >= 16) {
         for (i = 0; i + 16 <= n; i += 16) {
-            if (rec[i / 4] == 7 && (rec[i / 4 + 1] & 0x100)) {
+            if (rec[i / 4] == INPUT_UI_RESULT && (rec[i / 4 + 1] & 0x100)) {
                 pe32_wnd_set_station((s32)(rec[i / 4 + 1] & 0xff), (s32)rec[i / 4 + 2]);
                 continue;
             }
-            if (rec[i / 4] == 8) {          /* host window size changed */
+            if (rec[i / 4] == INPUT_SCREEN) {
                 request_screen(rec[i / 4 + 1], rec[i / 4 + 2]);
                 continue;
             }
-            if (rec[i / 4] == 7) {          /* native screen result */
+            if (rec[i / 4] == INPUT_UI_RESULT) {
                 ui_result = (s32)rec[i / 4 + 2];
                 ui_ready = 1;
+                continue;
+            }
+            if (rec[i / 4] == INPUT_OPTION) {
+                if (rec[i / 4 + 1] == OPTION_PAUSE) {
+                    host_paused = rec[i / 4 + 2] != 0;
+                    host_step = rec[i / 4 + 2] == 2;
+                }
+                if (rec[i / 4 + 1] == OPTION_POLYGONS) live.off = !rec[i / 4 + 2];
                 continue;
             }
             if (rec[i / 4] == PE32_INPUT_MOVE) rec[i / 4 + 1] += view_inset();
             pe32_user_input_event(rec[i / 4], rec[i / 4 + 1], rec[i / 4 + 2]);
         }
     }
+    host_gone = n == 0;
+}
+
+/* Wait for the host without outliving it. */
+static void host_wait(void)
+{
+    sleep_milliseconds(5);
+    host_input_poll();
+    if (host_gone) exit_process(0);
 }
 
 /* Mix DirectSound buffers for the time elapsed since the last frame and hand
@@ -2020,9 +2052,7 @@ static int host_ui(int screen, int arg)
     ui_ready = 0;
     while (!ui_ready) {
         host_input_poll();
-        if (!ui_ready) {
-            pe32_win32_sleep(10);
-        }
+        if (!ui_ready) host_wait();
     }
     return (int)ui_result;
 }
@@ -2090,31 +2120,28 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     for (y = 0; y < 1024; y++) {
         palette[y] = frame->palette ? frame->palette[y] : (unsigned char)(y / 4);
     }
-    static u8 desktop_mask[A10_SCREEN_MAX_WIDTH * 870];
-    const u8 *mask = desktop_mask;
+    static u8 mask[A10_SCREEN_MAX_WIDTH * VR_HEIGHT];
     const u8 *pixels = frame->pixels + inset;
     u32 pitch = frame->pitch;
-    if (vr_desktop) {
-        /* Reuse the panel classification for the 2D mirror. The host
-         * only reads the mask until this runner draws another pair. */
-        if (vr->panel_focal && live.target == vr_desktop &&
-            width == VR_WIDTH && frame->height == VR_HEIGHT)
-            mask = vr->mask;
-        vr_finish(palette);
-    }
-    if (live.target && live.count > LIVE_PROJECTION &&
-        width == read16(live.target + 0xc) &&
-        frame->height >= read16(live.target + 0xe) && frame->height <= live.height &&
-        width <= A10_SCREEN_MAX_WIDTH && frame->height <= 870) {
-        header[0] = A10_LIVE_FRAME;
+    u8 *drawn = vr_desktop ? vr_desktop : live.target;
+    int fits = drawn && width == read16(drawn + 0xc) &&
+               frame->height >= read16(drawn + 0xe) && frame->height <= VR_HEIGHT &&
+               width <= A10_SCREEN_MAX_WIDTH;
+    int polygons = fits && live.target == drawn && live.count > LIVE_PROJECTION &&
+                   frame->height <= live.height;
+    if (polygons || (fits && vr_desktop && vr->panel_focal)) {
         /* BltFast can leave the last row and column of the primary
-         * surface untouched. Read the completed cockpit directly, as
-         * in vr_finish, so that border cannot be mistaken for HUD ink. */
-        pixels = (u8 *)read32(live.target + 8);
-        pitch = read16(live.target + 0x48);
-        if (mask == desktop_mask)
-            capture_mask(live.image, live.target, pixels, pitch,
-                         width, frame->height, desktop_mask);
+         * surface untouched. Read the completed cockpit directly, so
+         * that border cannot be mistaken for HUD ink. */
+        pixels = (u8 *)read32(drawn + 8);
+        pitch = read16(drawn + 0x48);
+        capture_mask(vr_desktop ? stereo.image : live.image, drawn, pixels, pitch,
+                     width, frame->height, mask);
+    }
+    if (polygons) header[0] = A10_LIVE_FRAME;
+    if (vr_desktop) {
+        if (!fits) vr->panel_focal = 0;
+        vr_finish(palette, pixels, pitch, mask, width, frame->height);
     }
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
@@ -2132,6 +2159,12 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     live.target = 0;
     audio_pump();
     host_input_poll();
+    if (host_paused) {
+        u32 since = monotonic_milliseconds();
+        while (host_paused && !host_step) host_wait();
+        host_step = 0;
+        clock_paused += monotonic_milliseconds() - since;
+    }
 }
 
 static u32 parse_number(const char *s)
@@ -2164,7 +2197,8 @@ static const char runner_usage[] =
     "  --mission N       start mission N (1-16) without the mission screen\n"
     "  --opengl          stream live polygons to the SDL host\n"
     "  --stereo          draw side by side (--screen is per eye)\n"
-    "  --vr-fd FD        shared OpenXR mailbox from the SDL host\n"
+    "  --vr-fd FD        shared OpenXR mailbox from the SDL host, which can ask\n"
+    "                    for both eyes at any time\n"
     "  --eye-offset N    stereo, -128 to 128 per eye (default 16, negative for cross-eye)\n"
     "  --screen WxH      display size, at least 640x480. The game renders at\n"
     "                    the cockpit-art height that fits (480, 624, 768, 870)\n"
@@ -2279,8 +2313,8 @@ int pe32_main(int argc, char **argv)
         return 2;
     }
     if (resizable) {
-        if (module_count != 2 || !screen_width || vr || frame_fd < 0 || input_fd < 0) {
-            print_error("PE32: --resizable needs a desktop game, --screen and host pipes\n");
+        if (module_count != 2 || !screen_width || frame_fd < 0 || input_fd < 0) {
+            print_error("PE32: --resizable needs the game, --screen and host pipes\n");
             return 2;
         }
         viewport.width = viewport.pending = screen_width;
@@ -2292,9 +2326,8 @@ int pe32_main(int argc, char **argv)
         print_error("PE32: --opengl requires the game and a frame pipe without --stereo\n");
         return 2;
     }
-    if (vr && (stereo_enabled || frame_fd < 0 ||
-               screen_width != VR_WIDTH || screen_height != VR_HEIGHT)) {
-        print_error("PE32: VR requires a 1152x870 desktop frame pipe and no --stereo\n");
+    if (vr && (stereo_enabled || frame_fd < 0)) {
+        print_error("PE32: VR requires a frame pipe and no --stereo\n");
         return 2;
     }
     if (stereo_enabled || vr) {

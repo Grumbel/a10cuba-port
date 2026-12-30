@@ -16,8 +16,9 @@ Both paths require your own game files.
 - Displaying extracted indexed bitmaps with the SDL3 probe (`a10-bitmap-viewer`).
 - Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`, and dumping a whole database to text with `tools/a10export.py` (symbols, colours, every node, placements, tokens and mesh LODs). The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
 - Converting the databases of the Mac game A-10 Attack! to the same layout with `tools/a10mac.py`. See [docs/mac-attack.md](docs/mac-attack.md) for the Mac files, the Tactical Map and emulation options.
-- Flying the Germany, Red Flag and Quick Start missions of A-10 Attack! in the native port as well as A-10 Cuba! itself. `nix run .#a10cuba` opens a [start window](docs/launcher.md) that says which game files are needed and unpacks them.
-- Editing flight paths on a [Tactical Map](docs/tactical-map.md) before a mission with `nix run .#a10cuba -- --plan`.
+- Flying the Germany, Red Flag and Quick Start missions of A-10 Attack! in the native port as well as A-10 Cuba! itself. `nix run .#a10cuba` opens a [start screen](docs/launcher.md) that says which game files are needed and unpacks them.
+- Editing flight paths on a [Tactical Map](docs/tactical-map.md) before a mission, from the start screen, the menu or with `nix run .#a10cuba -- --plan`.
+- An [in-game menu](docs/menu.md) for graphics, sound, the headset and other missions, in the same window as everything else.
 - Running A-10 Attack! in Basilisk II with `nix run .#a10attack-basilisk`. It needs your own Mac ROM and a System 7 disk; see [the setup steps](docs/mac-attack.md#running-it-in-basilisk-ii).
 - Viewing individual meshes and [static scenes with terrain](#view-a-mission-scene) in OpenGL ES 2 or OpenGL 3.3, and extracting OBJ/MTL with `nix run .#a10mesh`.
 - Unit tests for the Python tools and launcher (`python3 -m unittest discover -s tests -v`). Some integration tests also run when local game files are available.
@@ -169,11 +170,23 @@ of the mission. Tall windows and views beyond the game's 2040-column
 limit have black bars to keep the instruments in proportion. See
 [the viewport notes](docs/renderer-vr.md#resizing-in-flight).
 
+### Menu
+
+**Pause**, **Alt+M** or **Start** on a gamepad opens the menu on every
+screen. The game stands still behind it. It switches full screen, the 3D
+view, volume and the headset at once, shows the controls, restarts the
+mission and leads to the flight paths and other missions without a new
+window. See [the menu notes](docs/menu.md).
+
 ### OpenGL flight renderer
 
 ```sh
-nix run .#a10cuba -- --opengl --mission 1 --screen 1920x1080
+nix run .#a10cuba -- --mission 1 --screen 1920x1080             # OpenGL
+nix run .#a10cuba -- --original --mission 1 --screen 1920x1080  # as in 1996
 ```
+
+OpenGL is the default where version 3.3 is available. The menu switches
+between both in flight.
 
 Press **3** for chase view and **1** to return to the cockpit. OpenGL 3.3
 projects and clips the live scenery and aircraft at the window's pixel
@@ -187,8 +200,9 @@ both sides of the panel on wide screens. The game still draws the
 instruments and HUD at the cockpit art resolution. See the
 [rendering notes](docs/renderer-vr.md#desktop-opengl-flight).
 
-Use `--opengl` on the desktop or with `--vr` and `--vr-sim`. Omit it
-for the original software renderer or for `--stereo` and `--eye-offset`.
+`--original` works in the headset as well. `--opengl` insists on OpenGL and
+stops with an error without it. `--stereo` and `--eye-offset` always use the
+software renderer.
 
 ### Experimental side-by-side stereo
 
@@ -209,25 +223,27 @@ and canopy stay at screen depth.
 
 ### Experimental OpenXR flight
 
-Start your OpenXR runtime and run
+Start your OpenXR runtime, then choose **Headset → VR Headset** in the menu:
 
-```sh
-nix run .#a10cuba -- --vr --mission 1
-nix run .#a10cuba -- --opengl --vr --mission 1
-```
+| Setting | Effect |
+|---|---|
+| off | The window only. No OpenXR session exists |
+| on | The headset shows the game |
+| auto | The headset shows the game while you wear it, otherwise the window does |
 
-The second command draws the scenery and canopy from live polygons
-for each eye. It requires an OpenGL 3.3 compatibility context. Both
-modes keep the game's instruments and HUD.
+You can switch at any time, also in the middle of a flight. If it does not
+work, the menu says why and the game goes on in the window. The setting is
+not kept for the next start. `--vr` and `--vr-auto` start with the headset on
+and stop with an error if there is none. The start screen, lists and the
+Tactical Map appear on a screen in front of you.
 
 The cockpit uses the runtime's local origin and heading. You can look
 in any direction at startup. Press **Ctrl+R** in flight to recenter
 position and heading manually. The headset controls the view.
-Fly with the usual keyboard, mouse or gamepad. Omit
-`--mission 1` to use the mission menu. OpenXR supplies eye spacing and
+Fly with the usual keyboard, mouse or gamepad. OpenXR supplies eye spacing and
 projections, so use `--vr` separately from `--stereo` and `--eye-offset`.
 
-Press **Ctrl+M** in flight to cycle the desktop window through the 2D
+Press **Ctrl+M** or use the menu to cycle the desktop window through the 2D
 cockpit, left eye, right eye and both eyes side by side. Choose the
 initial view with `--vr-mirror 2d|left|right|both`. The headset defaults
 to a 2D desktop and `--vr-sim` defaults to both eyes.

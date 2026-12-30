@@ -3,6 +3,7 @@
 
 #include "ui_screens.h"
 
+#include "app_hooks.h"
 #include "ui_layout.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -12,19 +13,7 @@
 #define MAX_TEXTURES 96
 
 const char *ui_snapshot_path;
-int (*ui_frame_hook)(SDL_Renderer *renderer);
 const char *ui_theater_dir;
-
-static void present(SDL_Renderer *renderer)
-{
-    if (ui_frame_hook && !ui_frame_hook(renderer)) {
-        fprintf(stderr, "Dialog display: %s\n", SDL_GetError());
-        SDL_Event quit = {.type = SDL_EVENT_QUIT};
-        SDL_PushEvent(&quit);
-    }
-    SDL_RenderPresent(renderer);
-    if (!ui_frame_hook) SDL_Delay(15);
-}
 
 struct ui_assets {
     SDL_Renderer *renderer;
@@ -170,10 +159,9 @@ static int map_screen(struct ui_assets *a, int index)
     for (;;) {
         SDL_Event e;
         char name[16];
-        while (SDL_PollEvent(&e)) {
+        while (app_hooks.poll(&e)) {
             float x, y;
             if (e.type == SDL_EVENT_QUIT) {
-                SDL_PushEvent(&e);
                 return 0;
             }
             if (e.type == SDL_EVENT_KEY_DOWN &&
@@ -207,7 +195,7 @@ static int map_screen(struct ui_assets *a, int index)
         snprintf(name, sizeof name, "MISMAP%d", index);
         draw(a, name, ui_map_view.x, ui_map_view.y);
         draw_button(a, "MAPOK", pressed && hover ? 'D' : 'F', &ui_map_ok);
-        present(a->renderer);
+        app_hooks.present(a->renderer);
     }
 }
 
@@ -233,12 +221,11 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
         SDL_Event e;
         int row;
         char name[16];
-        while (SDL_PollEvent(&e)) {
+        while (app_hooks.poll(&e)) {
             float x = 0, y = 0;
             int mouse = 0, button;
             switch (e.type) {
             case SDL_EVENT_QUIT:
-                SDL_PushEvent(&e);
                 result = 0; running = 0;
                 break;
             case SDL_EVENT_KEY_DOWN:
@@ -363,7 +350,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
             }
             *value = st.selected; result = 1; running = 0;
         }
-        present(renderer);
+        app_hooks.present(renderer);
     }
     free_assets(&a);
     return result;
@@ -474,12 +461,11 @@ int ui_weapons_screen(SDL_Renderer *renderer, const char *ui_dir,
     while (running) {
         SDL_Event e;
         int act = -1;               /* button activated this frame */
-        while (SDL_PollEvent(&e)) {
+        while (app_hooks.poll(&e)) {
             float x, y;
             int row;
             switch (e.type) {
             case SDL_EVENT_QUIT:
-                SDL_PushEvent(&e);
                 result = 0; running = 0;
                 break;
             case SDL_EVENT_KEY_DOWN:
@@ -555,7 +541,7 @@ int ui_weapons_screen(SDL_Renderer *renderer, const char *ui_dir,
             }
             result = 1; running = 0;
         }
-        present(renderer);
+        app_hooks.present(renderer);
     }
     free_assets(&a);
     return result;
@@ -652,11 +638,10 @@ int ui_pause_map_screen(SDL_Renderer *renderer, const char *ui_dir, int mission,
     while (running) {
         SDL_Event e;
         int act = UI_PBTN_NONE, yes = -1;
-        while (SDL_PollEvent(&e)) {
+        while (app_hooks.poll(&e)) {
             float x, y;
             switch (e.type) {
             case SDL_EVENT_QUIT:
-                SDL_PushEvent(&e);
                 free_assets(&a);
                 return 0;
             case SDL_EVENT_KEY_DOWN:
@@ -765,7 +750,7 @@ int ui_pause_map_screen(SDL_Renderer *renderer, const char *ui_dir, int mission,
             }
             result = 1; running = 0;
         }
-        present(renderer);
+        app_hooks.present(renderer);
     }
     free_assets(&a);
     return result;

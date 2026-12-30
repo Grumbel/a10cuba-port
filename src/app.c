@@ -1,0 +1,717 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#define _GNU_SOURCE
+#include "app.h"
+#include "app_hooks.h"
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+struct app app = {.mailbox_fd = -1};
+
+static uint32_t side_pixels[2][MENU_SIDE_WIDTH * MENU_HEIGHT];
+static bool menu_wanted, told;
+static char notice[96];         /* first message of the next menu */
+static SDL_Keycode swallowed;   /* the key that closed the menu, until it is up */
+static int stick_x, stick_y;    /* direction the left stick is held in */
+static SDL_Gamepad *pads[8];
+
+/* ---- Scripts: input at certain pictures, for tests -------------------------- */
+
+static struct {
+    char *text, *next, *path;
+    int wait;
+} script;
+
+static void push_key(const char *name, bool down)
+{
+    SDL_Event e = {.key = {.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP, .down = down}};
+    for (const char *plus; (plus = strchr(name, '+')) && plus[1]; name = plus + 1)
+        e.key.mod |= !strncmp(name, "Alt", 3) ? SDL_KMOD_LALT : !strncmp(name, "Ctrl", 4) ? SDL_KMOD_LCTRL
+                                                                                         : SDL_KMOD_LSHIFT;
+    e.key.key = SDL_GetKeyFromName(name);
+    SDL_PushEvent(&e);
+}
+
+static void push_click(float x, float y)
+{
+    SDL_Event e = {.motion = {.type = SDL_EVENT_MOUSE_MOTION, .x = x, .y = y}};
+    e.motion.windowID = SDL_GetWindowID(app.window);
+    SDL_PushEvent(&e);
+    for (int down = 1; down >= 0; --down) {
+        e = (SDL_Event){.button = {.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP,
+                                   .button = SDL_BUTTON_LEFT, .down = down, .clicks = 1, .x = x, .y = y}};
+        e.button.windowID = SDL_GetWindowID(app.window);
+        SDL_PushEvent(&e);
+    }
+}
+
+/* One command per line, until the next wait:
+ *   wait N        for N pictures
+ *   key NAME      press and release, also Alt+M; keydown, keyup
+ *   click X Y     in the window
+ *   pad BUTTON    SDL's name, for example a or start
+ *   drop PATH     a file on the window
+ *   snapshot FILE the next picture
+ *   eyes FILE     the next picture for both eyes, with --vr-sim
+ *   print TEXT    to stdout
+ *   quit */
+static void run_script(void)
+{
+    if (!script.next || app.busy || (script.wait && --script.wait)) return;
+    while (script.next && *script.next && !script.wait && !app.snapshot && !app.eyes && !app.busy) {
+        char *line = script.next, *arg;
+        script.next = line + strcspn(line, "\n");
+        if (*script.next) *script.next++ = 0;
+        arg = line + strcspn(line, " ");
+        if (*arg) *arg++ = 0;
+        float x, y;
+        if (!*line || *line == '#') continue;
+        if (!strcmp(line, "wait")) {
+            script.wait = SDL_max(1, atoi(arg));
+        } else if (!strcmp(line, "key")) {
+            push_key(arg, true);
+            push_key(arg, false);
+            script.wait = 1;
+        } else if (!strcmp(line, "keydown") || !strcmp(line, "keyup")) {
+            push_key(arg, line[3] == 'd');
+        } else if (!strcmp(line, "click") && sscanf(arg, "%f %f", &x, &y) == 2) {
+            push_click(x, y);
+            script.wait = 1;
+        } else if (!strcmp(line, "pad")) {
+            SDL_Event e = {.gbutton = {.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN, .down = true,
+                                       .button = (Uint8)SDL_GetGamepadButtonFromString(arg)}};
+            SDL_PushEvent(&e);
+            e.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+            e.gbutton.down = false;
+            SDL_PushEvent(&e);
+            script.wait = 1;
+        } else if (!strcmp(line, "drop")) {
+            SDL_Event e = {.drop = {.type = SDL_EVENT_DROP_FILE, .data = arg}};
+            SDL_PushEvent(&e);
+            script.wait = 2;
+        } else if (!strcmp(line, "snapshot")) {
+            app.snapshot = arg;
+        } else if (!strcmp(line, "eyes") && app.simulation && app_headset_on()) {
+            app.eyes = arg;
+        } else if (!strcmp(line, "print")) {
+            printf("%s\n", arg);
+            fflush(stdout);
+        } else if (!strcmp(line, "quit")) {
+            SDL_Event e = {.quit = {.type = SDL_EVENT_QUIT}};
+            SDL_PushEvent(&e);
+            script.next = NULL;
+        } else {
+            fprintf(stderr, "%s: cannot do \"%s %s\"\n", script.path, line, arg);
+            app.failed = true;
+            app.request = APP_QUIT;
+            script.next = NULL;
+        }
+    }
+}
+
+void app_shown(void)
+{
+    run_script();
+}
+
+void app_save_snapshot(void)
+{
+    if (!app.snapshot) return;
+    SDL_RendererLogicalPresentation mode;
+    int w, h;
+    SDL_GetRenderLogicalPresentation(app.renderer, &w, &h, &mode);
+    SDL_SetRenderLogicalPresentation(app.renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+    SDL_Surface *shot = SDL_RenderReadPixels(app.renderer, NULL);
+    SDL_SetRenderLogicalPresentation(app.renderer, w, h, mode);
+    if (!shot || !SDL_SaveBMP(shot, app.snapshot)) {
+        fprintf(stderr, "%s: %s\n", app.snapshot, SDL_GetError());
+        app.failed = true;
+    }
+    SDL_DestroySurface(shot);
+    app.snapshot = NULL;
+}
+
+/* ---- Window, settings ------------------------------------------------------- */
+
+static void apply_vsync(void)
+{
+    /* The headset sets the pace while it is on. */
+    int interval = app.settings.now[SET_VSYNC] && app.menu.headset == HEADSET_OFF;
+    if (app.gl && SDL_GL_MakeCurrent(app.window, gl_view_context(app.gl)))
+        SDL_GL_SetSwapInterval(interval);
+    SDL_SetRenderVSync(app.renderer, interval);
+}
+
+static void apply_setting(enum setting key)
+{
+    int value = app.settings.now[key];
+    switch (key) {
+    case SET_FULLSCREEN:
+        if (!SDL_SetWindowFullscreen(app.window, value != 0))
+            fprintf(stderr, "Full screen: %s\n", SDL_GetError());
+        break;
+    case SET_VSYNC:
+        apply_vsync();
+        break;
+    case SET_VOLUME:
+    case SET_MUTE: {
+        /* Loudness is closer to the square of the amplitude. */
+        float level = (float)app.settings.now[SET_VOLUME] / 100;
+        if (app.audio) SDL_SetAudioStreamGain(app.audio, app.settings.now[SET_MUTE] ? 0 : level * level);
+        break;
+    }
+    case SET_VR_MIRROR:
+        vr_set_mirror((enum vr_mirror)value);
+        break;
+    default:
+        break;
+    }
+}
+
+static void toggle_fullscreen(void)
+{
+    settings_set(&app.settings, SET_FULLSCREEN, !app.settings.now[SET_FULLSCREEN]);
+    apply_setting(SET_FULLSCREEN);
+}
+
+static void open_mailbox(void)
+{
+#ifdef A10_OPENXR
+    int fd = memfd_create("a10-vr", MFD_CLOEXEC);
+    void *box = MAP_FAILED;
+    if (fd >= 0 && ftruncate(fd, sizeof *app.mailbox) == 0)
+        box = mmap(NULL, sizeof *app.mailbox, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (box == MAP_FAILED) {
+        perror("No headset support: shared memory");
+        if (fd >= 0) close(fd);
+        return;
+    }
+    /* The runner gets it as descriptor 6. */
+    app.mailbox_fd = fcntl(fd, F_DUPFD_CLOEXEC, 10);
+    app.mailbox = box;
+    close(fd);
+#endif
+}
+
+static bool hook_poll(SDL_Event *e);
+static void hook_present(SDL_Renderer *renderer);
+static void hook_stay(void);
+static bool keep_size;
+
+bool app_open(const struct app_options *o)
+{
+    int *set = app.settings.now;
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) return false;
+    if (o->fullscreen) settings_override(&app.settings, SET_FULLSCREEN, 1);
+    if (o->original) settings_override(&app.settings, SET_POLYGONS, 0);
+    if (o->opengl) settings_override(&app.settings, SET_POLYGONS, 1);
+    int w = o->width ? o->width : set[SET_WINDOW_WIDTH] ? set[SET_WINDOW_WIDTH] : o->fallback_width;
+    int h = o->width ? o->height : set[SET_WINDOW_HEIGHT] ? set[SET_WINDOW_HEIGHT] : o->fallback_height;
+    if (set[SET_FULLSCREEN]) flags |= SDL_WINDOW_FULLSCREEN;
+
+    /* Lists and maps use SDL's context. Flight and headset share another,
+     * which needs the compatibility profile for the headset. */
+    app.window = SDL_CreateWindow("A-10 Cuba!", w, h, flags | SDL_WINDOW_OPENGL);
+    app.renderer = app.window ? SDL_CreateRenderer(app.window, "opengl") : NULL;
+    app.gl = app.renderer ? gl_flight_open(app.window, true) : NULL;
+    if (app.gl) {
+        fprintf(stderr, "OpenGL flight: %s\n", gl_view_detail(app.gl));
+    } else {
+        char reason[256];
+        SDL_strlcpy(reason, SDL_GetError(), sizeof reason);
+        if (o->opengl) return SDL_SetError("OpenGL flight startup: %s", reason);
+        fprintf(stderr, "No OpenGL 3.3, using the game's own picture: %s\n", reason);
+        if (app.renderer) SDL_DestroyRenderer(app.renderer);
+        if (app.window) SDL_DestroyWindow(app.window);
+        app.window = SDL_CreateWindow("A-10 Cuba!", w, h, flags);
+        app.renderer = app.window ? SDL_CreateRenderer(app.window, NULL) : NULL;
+        if (!app.renderer) return false;
+    }
+    if (app.gl && !o->no_vr) open_mailbox();
+
+    /* Without a device the game runs silently. */
+    SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
+    app.audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    if (app.audio) SDL_ResumeAudioStreamDevice(app.audio);
+    else fprintf(stderr, "No sound: %s\n", SDL_GetError());
+
+    app.menu.settings = &app.settings;
+    app.menu.has_opengl = app.gl != NULL && !o->no_vr;
+    app.menu.has_headset = app.mailbox != NULL;
+    menu_draw_side(0, side_pixels[0]);
+    menu_draw_side(1, side_pixels[1]);
+    apply_vsync();
+    apply_setting(SET_VOLUME);
+    if (o->script) {
+        script.path = SDL_strdup(o->script);
+        script.text = script.next = SDL_LoadFile(o->script, NULL);
+        if (!script.text) return false;
+    }
+    app_hooks.poll = hook_poll;
+    app_hooks.present = hook_present;
+    app_hooks.stay = hook_stay;
+    keep_size = !o->width;
+    return true;
+}
+
+void app_close(void)
+{
+    int w, h;
+    if (app.window && !(SDL_GetWindowFlags(app.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)) &&
+        keep_size && SDL_GetWindowSize(app.window, &w, &h)) {
+        settings_set(&app.settings, SET_WINDOW_WIDTH, w);
+        settings_set(&app.settings, SET_WINDOW_HEIGHT, h);
+    }
+    settings_save(&app.settings);
+    if (app.menu.headset != HEADSET_OFF) vr_close();
+    app.menu.headset = HEADSET_OFF;
+    if (app.audio) SDL_DestroyAudioStream(app.audio);
+    for (size_t i = 0; i < SDL_arraysize(pads); ++i)
+        if (pads[i]) SDL_CloseGamepad(pads[i]);
+    if (app.renderer) SDL_DestroyRenderer(app.renderer);
+    gl_view_destroy(app.gl);
+    if (app.window) SDL_DestroyWindow(app.window);
+    if (app.mailbox) munmap(app.mailbox, sizeof *app.mailbox);
+    if (app.mailbox_fd >= 0) close(app.mailbox_fd);
+    SDL_free(script.text);
+    SDL_free(script.path);
+    SDL_Quit();
+}
+
+void app_flight_size(int *width, int *height)
+{
+    if (!SDL_GetWindowSizeInPixels(app.window, width, height) || *width <= 0 || *height <= 0) {
+        *width = 640;
+        *height = 480;
+    }
+    /* In the headset the instruments are worth the largest art, whatever the
+     * window. Only the shape of the window matters for its own picture. */
+    if (app_headset_on()) {
+        float grow = SDL_max((float)VR_WIDTH / (float)*width, (float)VR_HEIGHT / (float)*height);
+        if (grow > 1) {
+            *width = (int)SDL_ceilf((float)*width * grow);
+            *height = (int)SDL_ceilf((float)*height * grow);
+        }
+    }
+}
+
+/* ---- Headset ---------------------------------------------------------------- */
+
+bool app_headset_on(void)
+{
+    return app.menu.headset != HEADSET_OFF;
+}
+
+bool app_set_headset(enum headset mode)
+{
+    if (mode == app.menu.headset) return true;
+    if (mode != HEADSET_OFF && !app_headset_on()) {
+        if (!app.mailbox) return SDL_SetError("There is no OpenXR or no OpenGL 3.3 here");
+        if (!vr_open(app.window, app.mailbox, app.simulation, app.gl)) {
+            fprintf(stderr, "Headset: %s\n", SDL_GetError());
+            return false;
+        }
+        vr_set_mirror((enum vr_mirror)app.settings.now[SET_VR_MIRROR]);
+        /* The window rarely has the focus then. */
+        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    } else if (mode == HEADSET_OFF) {
+        vr_close();
+        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+    }
+    app.menu.headset = mode;
+    app_hooks.large_text = mode != HEADSET_OFF;
+    apply_vsync();
+    fprintf(stderr, "Headset %s\n", mode == HEADSET_OFF ? "off" : mode == HEADSET_ON ? "on" : "auto");
+    return true;
+}
+
+static bool headset_shows(void)
+{
+    return app_headset_on() && (app.menu.headset == HEADSET_ON || vr_worn());
+}
+
+bool app_window_mirrors(void)
+{
+    return app_headset_on() && app.settings.now[SET_VR_MIRROR] != VR_MIRROR_2D && vr_shown();
+}
+
+/* The window shows an eye. The menu lies flat over it, for the mouse. */
+static void draw_over_mirror(void)
+{
+    gl_flight_draw_overlay(app.gl);
+    if (app.snapshot && gl_flight_save(app.gl, app.snapshot) != 0) {
+        fprintf(stderr, "%s: %s\n", app.snapshot, SDL_GetError());
+        app.failed = true;
+    }
+    app.snapshot = NULL;
+}
+
+void app_headset_frame(SDL_Renderer *dialog)
+{
+    static int worn = -1;
+    struct vr_picture picture = {.dialog = dialog, .only_worn = app.menu.headset == HEADSET_AUTO};
+    if (!app_headset_on()) return;
+    if (!dialog) {
+        GlOverlay overlays[3];
+        int count = app_overlays(overlays);
+        gl_flight_overlay(app.gl, overlays, count);
+        picture.before_swap = draw_over_mirror;
+    }
+    picture.screen = (float)app.settings.now[SET_VR_SCREEN] / 100;
+    if (dialog && SDL_CursorVisible()) {
+        float x, y, density = SDL_GetWindowPixelDensity(app.window);
+        SDL_GetMouseState(&x, &y);
+        picture.pointer = 1;
+        picture.pointer_x = x * density;
+        picture.pointer_y = y * density;
+    }
+    if (app.menu.depth) {
+        picture.menu[VR_MENU] = app.menu.pixels;
+        picture.menu[VR_MENU_LEFT] = side_pixels[0];
+        picture.menu[VR_MENU_RIGHT] = side_pixels[1];
+    }
+    if (app.eyes) {
+        SDL_Surface *pair = vr_preview(&picture);
+        if (!pair || !SDL_SaveBMP(pair, app.eyes)) {
+            fprintf(stderr, "%s: %s\n", app.eyes, SDL_GetError());
+            app.failed = true;
+        }
+        app.eyes = NULL;
+    }
+    if (!vr_frame(&picture)) {
+        /* The game goes on in the window. */
+        SDL_strlcpy(notice, SDL_GetError(), sizeof notice);
+        fprintf(stderr, "Headset: %s\n", notice);
+        app_set_headset(HEADSET_OFF);
+        if (app.menu.depth) SDL_strlcpy(app.menu.message, notice, sizeof app.menu.message);
+        else menu_wanted = true;
+        return;
+    }
+    if (app.menu.headset == HEADSET_AUTO && vr_worn() != worn) {
+        worn = vr_worn();
+        fprintf(stderr, "Headset %s\n", worn ? "worn" : "taken off, showing the window");
+    }
+}
+
+/* ---- Menu ------------------------------------------------------------------- */
+
+static SDL_FRect menu_place(void)
+{
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(app.window, &w, &h);
+    float scale = SDL_min((float)w / MENU_WIDTH, (float)h / MENU_HEIGHT);
+    return (SDL_FRect){((float)w - MENU_WIDTH * scale) / 2, ((float)h - MENU_HEIGHT * scale) / 2,
+                       MENU_WIDTH * scale, MENU_HEIGHT * scale};
+}
+
+int app_overlays(GlOverlay out[3])
+{
+    if (!app.menu.depth) return 0;
+    SDL_FRect at = menu_place();
+    float side = at.w * MENU_SIDE_WIDTH / MENU_WIDTH;
+    out[0] = (GlOverlay){app.menu.pixels, MENU_WIDTH, MENU_HEIGHT, at};
+    if (at.x < side) return 1;
+    for (int i = 0; i < 2; ++i) {
+        SDL_FRect beside = {i ? at.x + at.w : at.x - side, at.y, side, at.h};
+        out[1 + i] = (GlOverlay){side_pixels[i], MENU_SIDE_WIDTH, MENU_HEIGHT, beside};
+    }
+    return 3;
+}
+
+void app_draw_overlays(void)
+{
+    GlOverlay overlays[3];
+    SDL_RendererLogicalPresentation mode;
+    int w, h, count = app_overlays(overlays);
+    if (!count) return;
+    SDL_GetRenderLogicalPresentation(app.renderer, &w, &h, &mode);
+    SDL_SetRenderLogicalPresentation(app.renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+    for (int i = 0; i < count; ++i) {
+        SDL_Surface *surface = SDL_CreateSurfaceFrom(overlays[i].width, overlays[i].height,
+                                                     SDL_PIXELFORMAT_RGBA32, (void *)overlays[i].pixels,
+                                                     overlays[i].width * 4);
+        SDL_Texture *texture = surface ? SDL_CreateTextureFromSurface(app.renderer, surface) : NULL;
+        if (texture) {
+            SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+            SDL_RenderTexture(app.renderer, texture, NULL, &overlays[i].dest);
+        }
+        SDL_DestroyTexture(texture);
+        SDL_DestroySurface(surface);
+    }
+    SDL_SetRenderLogicalPresentation(app.renderer, w, h, mode);
+}
+
+/* The left stick as a direction pad for lists. Returns the button or -1. */
+static int stick_button(const SDL_Event *e)
+{
+    if (e->type != SDL_EVENT_GAMEPAD_AXIS_MOTION) return -1;
+    bool across = e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX;
+    if (!across && e->gaxis.axis != SDL_GAMEPAD_AXIS_LEFTY) return -1;
+    int *held = across ? &stick_x : &stick_y;
+    int direction = e->gaxis.value > 18000 ? 1 : e->gaxis.value < -18000 ? -1 : 0;
+    if (!direction && abs(e->gaxis.value) > 12000) return -1;
+    if (direction == *held) return -1;
+    *held = direction;
+    if (!direction) return -1;
+    return across ? direction > 0 ? SDL_GAMEPAD_BUTTON_DPAD_RIGHT : SDL_GAMEPAD_BUTTON_DPAD_LEFT
+                  : direction > 0 ? SDL_GAMEPAD_BUTTON_DPAD_DOWN : SDL_GAMEPAD_BUTTON_DPAD_UP;
+}
+
+static void name_gamepad(void)
+{
+    app.menu.gamepad[0] = 0;
+    for (size_t i = 0; i < SDL_arraysize(pads); ++i) {
+        if (!pads[i]) continue;
+        const char *name = SDL_GetGamepadName(pads[i]);
+        SDL_strlcpy(app.menu.gamepad, name ? name : "gamepad", sizeof app.menu.gamepad);
+        return;
+    }
+}
+
+/* What works everywhere, also in the menu. Returns whether that was all. */
+static bool handle_common(const SDL_Event *e)
+{
+    switch (e->type) {
+    case SDL_EVENT_QUIT:
+        app.request = APP_QUIT;
+        return true;
+    case SDL_EVENT_KEY_DOWN:
+        if ((e->key.key == SDLK_RETURN || e->key.key == SDLK_KP_ENTER) && (e->key.mod & SDL_KMOD_ALT)) {
+            if (!e->key.repeat) toggle_fullscreen();
+            swallowed = e->key.key;
+            return true;
+        }
+        if (headset_shows() && e->key.key == SDLK_R && (e->key.mod & SDL_KMOD_CTRL)) {
+            if (!e->key.repeat) vr_recenter();
+            swallowed = e->key.key;
+            return true;
+        }
+        if (app_headset_on() && e->key.key == SDLK_M && (e->key.mod & SDL_KMOD_CTRL)) {
+            if (!e->key.repeat) {
+                settings_set(&app.settings, SET_VR_MIRROR, (app.settings.now[SET_VR_MIRROR] + 1) % 4);
+                apply_setting(SET_VR_MIRROR);
+            }
+            swallowed = e->key.key;
+            return true;
+        }
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK && headset_shows() &&
+            !(pads[0] && SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)))
+            vr_recenter();
+        break;
+    case SDL_EVENT_GAMEPAD_ADDED:
+        for (size_t i = 0; i < SDL_arraysize(pads); ++i) {
+            if (pads[i]) continue;
+            pads[i] = SDL_OpenGamepad(e->gdevice.which);
+            break;
+        }
+        name_gamepad();
+        break;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        for (size_t i = 0; i < SDL_arraysize(pads); ++i) {
+            if (!pads[i] || SDL_GetGamepadID(pads[i]) != e->gdevice.which) continue;
+            SDL_CloseGamepad(pads[i]);
+            pads[i] = NULL;
+        }
+        name_gamepad();
+        break;
+    default:
+        break;
+    }
+    return false;
+}
+
+static bool opens_menu(const SDL_Event *e)
+{
+    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat)
+        return e->key.key == SDLK_PAUSE || (e->key.key == SDLK_M && (e->key.mod & SDL_KMOD_ALT));
+    return e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+           (e->gbutton.button == SDL_GAMEPAD_BUTTON_START || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE);
+}
+
+static void act(enum menu_action action)
+{
+    static const char *const names[] = {"off", "on", "auto"};
+    switch (action) {
+    case MENU_CHANGED: apply_setting(app.menu.setting); break;
+    case MENU_HEADSET:
+        if (app_set_headset(app.menu.wanted))
+            snprintf(app.menu.message, sizeof app.menu.message, "VR Headset %s", names[app.menu.wanted]);
+        else
+            snprintf(app.menu.message, sizeof app.menu.message, "%.90s", SDL_GetError());
+        break;
+    case MENU_RECENTER: vr_recenter(); break;
+    case MENU_RESTART: app.request = APP_RESTART; break;
+    case MENU_PLAN: app.request = APP_PLAN; break;
+    case MENU_START: app.request = APP_START; break;
+    case MENU_QUIT: app.request = APP_QUIT; break;
+    case MENU_NOTHING: break;
+    }
+}
+
+static void menu_event(const SDL_Event *e)
+{
+    int button = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? e->gbutton.button : stick_button(e);
+    if (opens_menu(e)) {        /* the same button closes it */
+        app.menu.depth = 0;
+        if (e->type == SDL_EVENT_KEY_DOWN) swallowed = e->key.key;
+        return;
+    }
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: act(menu_key(&app.menu, MENU_UP)); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: act(menu_key(&app.menu, MENU_DOWN)); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: act(menu_key(&app.menu, MENU_LEFT)); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: act(menu_key(&app.menu, MENU_RIGHT)); break;
+    case SDL_GAMEPAD_BUTTON_SOUTH: act(menu_key(&app.menu, MENU_SELECT)); break;
+    case SDL_GAMEPAD_BUTTON_EAST: act(menu_key(&app.menu, MENU_BACK)); break;
+    default: break;
+    }
+    if (e->type == SDL_EVENT_KEY_DOWN) {
+        enum menu_key key;
+        switch (e->key.key) {
+        case SDLK_UP: key = MENU_UP; break;
+        case SDLK_DOWN: key = MENU_DOWN; break;
+        case SDLK_LEFT: key = MENU_LEFT; break;
+        case SDLK_RIGHT: key = MENU_RIGHT; break;
+        case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: key = MENU_SELECT; break;
+        case SDLK_ESCAPE: case SDLK_BACKSPACE: key = MENU_BACK; break;
+        default: return;
+        }
+        if (e->key.repeat && (key == MENU_SELECT || key == MENU_BACK)) return;
+        act(menu_key(&app.menu, key));
+        if (!app.menu.depth) swallowed = e->key.key;
+    }
+    if (e->type == SDL_EVENT_MOUSE_WHEEL)
+        act(menu_key(&app.menu, e->wheel.y > 0 ? MENU_UP : MENU_DOWN));
+    if (e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        bool click = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+        float density = SDL_GetWindowPixelDensity(app.window);
+        float x = (click ? e->button.x : e->motion.x) * density;
+        float y = (click ? e->button.y : e->motion.y) * density;
+        SDL_FRect at = menu_place();
+        bool hit = menu_point(&app.menu, (int)((x - at.x) * MENU_WIDTH / at.w),
+                              (int)((y - at.y) * MENU_HEIGHT / at.h));
+        if (click && e->button.button == SDL_BUTTON_RIGHT) act(menu_key(&app.menu, MENU_BACK));
+        else if (click && hit) act(menu_key(&app.menu, MENU_SELECT));
+    }
+}
+
+void app_run_menu(void)
+{
+    SDL_Texture *still = NULL;
+    SDL_FRect whole = {0};
+    bool pointer = SDL_CursorVisible();
+    if (!menu_wanted || app.request != APP_GO_ON) return;
+    menu_wanted = false;
+    if (!app.redraw) {
+        /* The screen has just drawn its picture. */
+        SDL_RendererLogicalPresentation mode;
+        SDL_FRect bounds;
+        int w, h;
+        SDL_GetRenderLogicalPresentationRect(app.renderer, &bounds);
+        SDL_GetRenderLogicalPresentation(app.renderer, &w, &h, &mode);
+        whole = (SDL_FRect){0, 0, mode == SDL_LOGICAL_PRESENTATION_DISABLED ? bounds.w : (float)w,
+                            mode == SDL_LOGICAL_PRESENTATION_DISABLED ? bounds.h : (float)h};
+        SDL_Rect rect = {(int)bounds.x, (int)bounds.y, (int)bounds.w, (int)bounds.h};
+        SDL_Surface *surface = SDL_RenderReadPixels(app.renderer, &rect);
+        still = surface ? SDL_CreateTextureFromSurface(app.renderer, surface) : NULL;
+        SDL_DestroySurface(surface);
+    }
+    if (app.menu_opened) app.menu_opened(true);
+    if (app.audio) SDL_PauseAudioStreamDevice(app.audio);
+    if (app.audio) SDL_ClearAudioStream(app.audio);
+    menu_open(&app.menu);
+    SDL_strlcpy(app.menu.message, notice, sizeof app.menu.message);
+    notice[0] = 0;
+    if (!pointer) SDL_ShowCursor();
+    while (app.menu.depth && app.request == APP_GO_ON) {
+        SDL_Event e;
+        while (app.menu.depth && app.request == APP_GO_ON && SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_KEY_UP && e.key.key == swallowed) swallowed = 0;
+            if (!handle_common(&e)) menu_event(&e);
+        }
+        menu_draw(&app.menu);
+        if (app.redraw) {
+            app.redraw();
+        } else {
+            SDL_SetRenderDrawColor(app.renderer, 0, 0, 0, 255);
+            SDL_RenderClear(app.renderer);
+            SDL_RenderTexture(app.renderer, still, NULL, &whole);
+            app_headset_frame(app.renderer);
+            app_draw_overlays();
+            app_save_snapshot();
+            SDL_RenderPresent(app.renderer);
+        }
+        if (!vr_shown()) SDL_Delay(10);
+        app_shown();
+    }
+    app.menu.depth = 0;
+    SDL_DestroyTexture(still);
+    settings_save(&app.settings);
+    if (!pointer) SDL_HideCursor();
+    if (app.audio) SDL_ResumeAudioStreamDevice(app.audio);
+    if (app.menu_opened) app.menu_opened(false);
+}
+
+/* ---- Hooks of the screens --------------------------------------------------- */
+
+static bool hook_poll(SDL_Event *e)
+{
+    while (app.request == APP_GO_ON && SDL_PollEvent(e)) {
+        if ((e->type == SDL_EVENT_KEY_UP || (e->type == SDL_EVENT_KEY_DOWN && e->key.repeat)) &&
+            swallowed && e->key.key == swallowed) {
+            if (e->type == SDL_EVENT_KEY_UP) swallowed = 0;
+            continue;
+        }
+        if (handle_common(e)) continue;
+        if (opens_menu(e)) {
+            menu_wanted = true;
+            if (e->type == SDL_EVENT_KEY_DOWN) swallowed = e->key.key;
+            continue;
+        }
+        if (!app_hooks.free_stick) {
+            int button = stick_button(e);
+            if (button >= 0) {
+                SDL_JoystickID which = e->gaxis.which;
+                *e = (SDL_Event){.gbutton = {.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN, .which = which,
+                                             .button = (Uint8)button, .down = true}};
+            }
+        }
+        told = false;
+        return true;
+    }
+    if (app.request == APP_GO_ON) {
+        told = false;
+        return false;
+    }
+    if (told) return false;
+    told = true;
+    *e = (SDL_Event){.quit = {.type = SDL_EVENT_QUIT}};
+    return true;
+}
+
+static void hook_stay(void)
+{
+    app.request = APP_GO_ON;
+}
+
+static void hook_present(SDL_Renderer *renderer)
+{
+    if (menu_wanted && app.request == APP_GO_ON) {
+        app_run_menu();
+        return;
+    }
+    app_headset_frame(renderer);
+    app_save_snapshot();
+    SDL_RenderPresent(renderer);
+    if (!vr_shown()) SDL_Delay(10);
+    app_shown();
+}

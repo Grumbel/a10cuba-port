@@ -1,0 +1,23 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#ifndef A10_HOST_INPUT_H
+#define A10_HOST_INPUT_H
+
+/* Records {type, a, b, 0} of 32-bit words that the SDL host writes to the
+ * runner's --input-fd. */
+enum host_input {
+    INPUT_KEY = 1, INPUT_MOVE = 2, INPUT_BUTTON = 3,
+    INPUT_JOY_AXIS = 4, INPUT_JOY_BUTTON = 5, INPUT_JOY_PRESENT = 6,
+    INPUT_UI_RESULT = 7,    /* answer to a native screen (ui_layout.h) */
+    INPUT_SCREEN = 8,       /* size of the window in pixels, per eye */
+    INPUT_OPTION = 9        /* a: enum host_option, b: its value */
+};
+
+enum host_option {
+    OPTION_PAUSE = 1,       /* 1: stand still after the current frame, 0: go on,
+                             * 2: draw one frame, then stand still */
+    OPTION_POLYGONS = 2     /* stream polygons (--opengl) or draw in software */
+};
+
+#endif

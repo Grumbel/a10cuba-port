@@ -24,18 +24,19 @@ enum gamepad_button {
 /* Layer 0 = base, 1 = LB held, 2 = RB held, 3 = LB and RB held. */
 static inline unsigned gamepad_vk(int button, int lb, int rb)
 {
+    /* Start opens the port's menu, so it has no key. */
     static const unsigned char table[4][GP_BUTTON_COUNT] = {
-        /* base: A Return, B Space, X G, Y M, D-pad look, RT cannon, LT Tab */
-        { 0x0d, 0x20, 'G', 'M', 0x08, 0x1b, 0, 0, 0, 0,
+        /* base: A Return, B Space, X G, Y M, Back Esc, D-pad look, RT cannon, LT Tab */
+        { 0x0d, 0x20, 'G', 'M', 0x1b, 0, 0, 0, 0, 0,
           0x26, 0x28, 0x25, 0x27, 0x09, 0x60 },
         /* LB: A F, B D, X C, Y A, D-pad views 1/2/3/6, LT flare, RT chaff, Back J */
-        { 'F', 'D', 'C', 'A', 'J', 0x1b, 0, 0, 0, 0,
+        { 'F', 'D', 'C', 'A', 'J', 0, 0, 0, 0, 0,
           '1', '2', '3', '6', 0xde, 0xba },
-        /* RB: A S, B T, X H, Y B, D-pad F12/L/9/0, sticks Z/X, RT ECM */
-        { 'S', 'T', 'H', 'B', 0x08, 0x1b, 'Z', 'X', 0, 0,
+        /* RB: A S, B T, X H, Y B, Back Backspace, D-pad F12/L/9/0, sticks Z/X, RT ECM */
+        { 'S', 'T', 'H', 'B', 0x08, 0, 'Z', 'X', 0, 0,
           0x7b, 'L', '9', '0', 0x09, 'E' },
         /* LB+RB: A-Y F1-F4, D-pad F5-F8 */
-        { 0x70, 0x71, 0x72, 0x73, 0x08, 0x1b, 0, 0, 0, 0,
+        { 0x70, 0x71, 0x72, 0x73, 0x08, 0, 0, 0, 0, 0,
           0x74, 0x75, 0x76, 0x77, 0, 0 },
     };
     if (button < 0 || button >= GP_BUTTON_COUNT) {

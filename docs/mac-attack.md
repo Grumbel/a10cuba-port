@@ -121,7 +121,7 @@ vertices in its nearest LOD against 928 in Cuba.
 ## Flying the theaters in the native port
 
 Cuba's simulator runs the Mac missions. Start the port and add
-`a10_attack.sit` (version 1.1 or 1.5) in the [start window](launcher.md), or:
+`a10_attack.sit` (version 1.1 or 1.5) on the [start screen](launcher.md), or:
 
 ```sh
 nix run .#a10cuba -- --import a10_attack.sit

@@ -50,7 +50,7 @@ class StereoTests(unittest.TestCase):
         return [row[:middle] for row in rows], [row[middle:] for row in rows]
 
     def test_vr_views(self):
-        self.check_vr_views()
+        self.check_vr_views("--original")
 
     def test_vr_opengl_views(self):
         self.check_vr_views("--opengl")
@@ -80,7 +80,7 @@ class StereoTests(unittest.TestCase):
         self.assertEqual(blue_pixels(turned), 0)
 
     def test_vr_high_resolution(self):
-        self.check_vr_high_resolution()
+        self.check_vr_high_resolution("--original")
 
     def test_vr_opengl_high_resolution(self):
         self.check_vr_high_resolution("--opengl")

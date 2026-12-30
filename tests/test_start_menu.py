@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Ingo Ruhnke
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Drive the start window and the importer with made-up game files."""
+"""Drive the start screen, the port's menu and the importer with made-up game
+files. The runner is a stand-in that prints what it was started with."""
 
 import os
 from pathlib import Path
@@ -12,11 +13,12 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-MENU = Path(sys.argv.pop(1) if len(sys.argv) > 1 and "menu" in sys.argv[1]
-            else ROOT / "build/a10-start-menu").resolve()
+HOST = Path(sys.argv.pop(1) if len(sys.argv) > 1 and "host" in sys.argv[1]
+            else ROOT / "build/a10-sdl-host").resolve()
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tools")]
 import a10import  # noqa: E402
 from test_a10mac import build_container, build_theater  # noqa: E402
+from test_mission_planner import Builder  # noqa: E402
 
 
 def resource_fork(items):
@@ -60,46 +62,151 @@ class StartMenuTest(unittest.TestCase):
             (b"STR ", 1000, b"\7Prelude"), (b"STR ", 1002, b"\5Third"),
             (b"Bref", 1002, "Heading 128° “now”.\rGo".encode("mac_roman"))]))
 
-    def menu(self, script, *args):
-        if not MENU.exists():
-            self.skipTest(f"{MENU} has not been built")
+    def run_host(self, script, *args, status=0):
+        """Returns what each start of the runner flew: (directory, options)."""
+        if not HOST.exists():
+            self.skipTest(f"{HOST} has not been built")
         (self.tmp / "script").write_text(script)
-        (self.tmp / "choice").write_text("")
+        log = self.tmp / "log"
+        log.write_text("")
+        runner = self.tmp / "runner"
+        # Frames of 640x480 until the host ends the process.
+        runner.write_text(f"""#!{sys.executable}
+import os, struct, sys
+with open({str(log)!r}, "a") as log:
+    print(*sys.argv[1:], sep="\\t", file=log)
+frame = struct.pack("<III", 0xa10f0001, 640, 480) + bytes(1024 + 640 * 480)
+with os.fdopen(3, "wb") as pipe:
+    while True:
+        pipe.write(frame)
+""")
+        runner.chmod(0o755)
         result = subprocess.run(
-            [str(MENU), "--data", str(self.data), "--choice",
-             str(self.tmp / "choice"), "--importer",
-             str(ROOT / "tools/a10import.py"), "--input",
-             str(self.tmp / "script"), *map(str, args)],
+            [str(HOST), "--data", str(self.data), "--game-dir",
+             str(self.data / "game"), "--importer",
+             str(ROOT / "tools/a10import.py"), "--runner", str(runner),
+             "--no-qemu", "--config-dir", str(self.tmp / "config"),
+             "--script", str(self.tmp / "script"), *map(str, args)],
             env=dict(os.environ, SDL_VIDEO_DRIVER="dummy",
-                     SDL_RENDER_DRIVER="software"),
-            capture_output=True, text=True, check=False)
-        return result, (self.tmp / "choice").read_text()
+                     SDL_AUDIO_DRIVER="dummy", SDL_RENDER_DRIVER="software"),
+            capture_output=True, text=True, check=False, timeout=60)
+        self.assertEqual(result.returncode, status, result.stderr)
+        self.stdout = result.stdout
+        flights = []
+        for line in log.read_text().splitlines():
+            args = line.split("\t")
+            mission = (args[args.index("--mission") + 1]
+                       if "--mission" in args else None)
+            flights.append((Path(args[0]).parent.name, mission))
+        return flights
 
     def test_nothing_installed(self):
-        result, choice = self.menu("key Return\nkey E\n")
-        self.assertEqual((result.returncode, choice), (0, ""), result.stderr)
+        self.assertEqual(self.run_host("key Return\nkey E\nwait 3\nquit\n"), [])
 
     def test_add_files_and_choose(self):
-        result, choice = self.menu(
-            f"drop {self.cuba}\nwait\ndrop {self.theater}\nwait\n"
-            "key Right\nkey Down\nkey Down\nkey Return\n")
-        self.assertEqual((result.returncode, choice), (10, "germany 3 fly\n"),
-                         result.stderr)
-        # The first four missions of Cuba cannot be planned.
-        result, choice = self.menu("key E\nkey Down\nkey Down\nkey Down\n"
-                                   "key E\nkey Down\nkey E\n")
-        self.assertEqual((result.returncode, choice), (10, "cuba 5 plan\n"))
+        flights = self.run_host(
+            f"drop {self.cuba}\ndrop {self.theater}\n"
+            "key Right\nkey Down\nkey Down\nkey Return\nwait 10\nquit\n")
+        # Theaters have 4 training missions before their own.
+        self.assertEqual(flights, [("flown-germany", "7")])
+        flown = self.data / "flown-germany"
+        self.assertIn(b"germny0",
+                      (flown / "Missions/CubaModels.db").read_bytes())
+        # The installed game is untouched, and shared where it is the same.
+        game = self.data / "game"
+        self.assertEqual((game / "Missions/CubaModels.db").read_text(),
+                         "original")
+        self.assertTrue((flown / "A10Cuba.exe").samefile(game / "A10Cuba.exe"))
+        self.assertEqual(list(self.data.rglob("*.part")), [])
 
     def test_theater_needs_cuba(self):
-        result, choice = self.menu(
-            f"drop {self.theater}\nwait\nkey Right\nkey Return\n")
-        self.assertEqual((result.returncode, choice), (0, ""))
+        self.assertEqual(self.run_host(
+            f"drop {self.theater}\nkey Right\nkey Return\nwait 3\nquit\n"), [])
 
     def test_failed_import_goes_on(self):
-        result, choice = self.menu("drop /nonexistent\nwait\nkey Right\n",
-                                   "--snapshot", self.tmp / "shot.bmp")
-        self.assertEqual((result.returncode, choice), (0, ""))
-        self.assertEqual((self.tmp / "shot.bmp").read_bytes()[:2], b"BM")
+        shot = self.tmp / "shot.bmp"
+        self.run_host(f"drop /nonexistent\nkey Right\nsnapshot {shot}\n"
+                      "wait 2\nquit\n")
+        self.assertEqual(shot.read_bytes()[:2], b"BM")
+
+    def install(self):
+        for source in (self.cuba, self.theater):
+            result = self.run_import(source)
+            self.assertEqual(result.returncode, 0, result.stdout)
+        # Two missions with units that have flight paths.
+        (self.data / "theaters/germany/CubaModels.db").write_bytes(
+            Builder().build())
+
+    def test_everything_in_one_window(self):
+        """Start screen, map, flight, map again, start screen, flight."""
+        self.install()
+        flights = self.run_host(
+            "key Right\nkey E\nwait 3\nkey F\nwait 10\n"
+            # The menu: Restart is entry 6, then the map, then the start.
+            "key Pause\nkey Down\nkey Down\nkey Down\nkey Down\n"
+            "key Return\nwait 3\nkey Return\nwait 10\n"
+            "key Alt+M\nkey Up\nkey Up\nkey Up\nkey Return\nkey Return\n"
+            "wait 3\nkey PageDown\nkey F\nwait 10\n"
+            "pad start\npad dpup\npad dpup\npad a\npad a\nwait 3\n"
+            "key Left\nkey Return\nwait 10\nquit\n")
+        self.assertEqual(flights, [
+            ("planned-germany", "5"), ("planned-germany", "5"),
+            ("planned-germany", "6"), ("game", "1")])
+
+    def test_plan_keeps_the_original(self):
+        self.install()
+        original = (self.data / "theaters/germany/CubaModels.db").read_bytes()
+        plan = self.data / "plan-germany.db"
+        # Select a unit, then delete the first waypoint in its list.
+        edit = ("wait 2\nkey Tab\nclick 1000 114\nkey Delete\nkey F\n"
+                "wait 5\nquit\n")
+        args = ("--theater", "germany", "--mission", "1", "--plan")
+        self.assertEqual(self.run_host(edit, *args), [("planned-germany", "5")])
+        self.assertEqual((self.data / "planned-germany/Missions/CubaModels.db")
+                         .read_bytes(), plan.read_bytes())
+        self.assertNotEqual(plan.read_bytes(), original)
+        self.assertEqual((self.data / "theaters/germany/CubaModels.db")
+                         .read_bytes(), original)
+        self.assertEqual((self.data / "flown-germany/Missions/CubaModels.db")
+                         .read_bytes(), original)
+        self.assertEqual((self.data / "game/Missions/CubaModels.db")
+                         .read_text(), "original")
+
+    def test_map_returns_to_the_start_screen(self):
+        self.install()
+        flights = self.run_host("key Right\nkey E\nwait 2\nkey Escape\n"
+                                "wait 2\nkey Return\nwait 5\nquit\n")
+        self.assertEqual(flights, [("flown-germany", "5")])
+
+    def test_command_line(self):
+        self.install()
+        fly = "wait 5\nquit\n"
+        self.assertEqual(self.run_host(fly, "--theater", "germany", "--mission",
+                                       "2"), [("flown-germany", "6")])
+        self.assertEqual(self.run_host(fly, "--mission", "3"), [("game", "3")])
+        self.assertEqual(self.run_host(fly, "--no-menu"), [("game", None)])
+        self.run_host(fly, "--theater", "germany", "--mission", "4", status=2)
+        self.run_host(fly, "--plan", "--mission", "4", status=2)
+        # Asked for on the command line, the headset must work.
+        self.run_host(fly, "--mission", "1", "--vr", status=1)
+
+    def test_settings_are_kept(self):
+        self.install()
+        config = self.tmp / "config/config"
+        volume = ("key Pause\nkey Down\nkey Down\nkey Return\nkey Left\n"
+                  "key Escape\nkey Escape\nwait 2\nquit\n")
+        self.run_host(volume)
+        self.assertIn("master-volume = 90\n", config.read_text())
+        self.run_host(volume, "--fullscreen", "--original")
+        text = config.read_text()
+        self.assertIn("master-volume = 80\n", text)
+        # Options of the command line are for one run.
+        self.assertIn("fullscreen = 0\n", text)
+        self.assertIn("opengl = 1\n", text)
+        config.write_bytes(b"x" * 600)
+        self.run_host(volume)
+        self.assertTrue(config.with_name("config.bad").exists())
+        self.assertIn("master-volume = 90\n", config.read_text())
 
     def test_titles_and_briefings(self):
         a10import.import_theater(str(self.theater), str(self.data),

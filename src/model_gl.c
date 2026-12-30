@@ -59,6 +59,7 @@ enum {
     GL_RENDERER = 0x1F01,
     GL_PROGRAM_POINT_SIZE = 0x8642,
     GL_POINTS = 0,
+    GL_ONE = 1,
     GL_LINES = 0x0001,
     GL_TRIANGLES = 0x0004,
     GL_TRIANGLE_STRIP = 0x0005
@@ -316,6 +317,9 @@ struct GlView {
     int hud_w;
     char hud_status[256];
     char hud_help[256];
+    GlOverlay overlays[4];
+    int noverlays;
+    unsigned overlay_tex;
 };
 
 static int load_procs(GlView *v, int need_vao)
@@ -980,7 +984,7 @@ void gl_view_destroy(GlView *view)
         view->gl.DeleteBuffers(1, &view->blit_vbo);
     }
     if (view->gl.DeleteTextures) {
-        unsigned textures[2];
+        unsigned textures[3];
         int n = 0;
         if (view->color) {
             textures[n++] = view->color;
@@ -988,6 +992,7 @@ void gl_view_destroy(GlView *view)
         if (view->hud_tex) {
             textures[n++] = view->hud_tex;
         }
+        if (view->overlay_tex) textures[n++] = view->overlay_tex;
         if (n) {
             view->gl.DeleteTextures(n, textures);
         }
@@ -1415,6 +1420,14 @@ static int flight_snapshot(GlView *v, const char *path, int w, int h)
     return ok ? 0 : -1;
 }
 
+int gl_flight_save(GlView *v, const char *path)
+{
+    int w, h;
+    if (!SDL_GetWindowSizeInPixels(v->window, &w, &h)) return -1;
+    v->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    return flight_snapshot(v, path, w, h);
+}
+
 static float flight_daylight(const uint32_t *words)
 {
     return 1.0f - (words[2] >> 16) / 256.0f;
@@ -1462,6 +1475,37 @@ int gl_flight_eye(GlView *v, int width, int height, const unsigned char *palette
     return gl_ok(v, "flight eye");
 }
 
+void gl_flight_overlay(GlView *v, const GlOverlay *overlays, int count)
+{
+    v->noverlays = SDL_min(count, (int)SDL_arraysize(v->overlays));
+    for (int i = 0; i < v->noverlays; ++i) v->overlays[i] = overlays[i];
+}
+
+void gl_flight_draw_overlay(GlView *v)
+{
+    int w, h;
+    if (!v->noverlays || !SDL_GetWindowSizeInPixels(v->window, &w, &h)) return;
+    bind_vao(v);
+    v->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    v->gl.Viewport(0, 0, w, h);
+    v->gl.UseProgram(v->tex_prog);
+    v->gl.Enable(GL_BLEND);
+    v->gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    v->gl.ActiveTexture(GL_TEXTURE0);
+    if (!v->overlay_tex) v->gl.GenTextures(1, &v->overlay_tex);
+    v->gl.BindTexture(GL_TEXTURE_2D, v->overlay_tex);
+    tex_params(v);
+    for (int i = 0; i < v->noverlays; ++i) {
+        const GlOverlay *o = &v->overlays[i];
+        float x = o->dest.x / w * 2 - 1, y = 1 - o->dest.y / h * 2;
+        v->gl.TexImage2D(GL_TEXTURE_2D, 0, v->internal_rgba, o->width, o->height, 0, GL_RGBA,
+                         GL_UNSIGNED_BYTE, o->pixels);
+        draw_quad(v, x, y, x + o->dest.w / w * 2, y - o->dest.h / h * 2, 0, 0, 1, 1);
+    }
+    v->gl.Disable(GL_BLEND);
+    flight_end(v);
+}
+
 int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
                       const unsigned char *palette, const unsigned char *pixels,
                       const unsigned char *mask, unsigned tint,
@@ -1496,6 +1540,7 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     }
     draw_quad(v, -1, -1, 1, 1, 0, 0, 1, 1);
     flight_end(v);
+    gl_flight_draw_overlay(v);
     if (gl_ok(v, "flight composite") != 0 ||
         (snapshot && flight_snapshot(v, snapshot, w, h) != 0)) return -1;
     return SDL_GL_SwapWindow(v->window) ? 0 : -1;

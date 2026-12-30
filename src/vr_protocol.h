@@ -14,7 +14,7 @@ enum { VR_IDLE, VR_REQUEST, VR_BUSY, VR_READY };
  * Reserve space for the DLL's 1000-entry active edge list per scanline,
  * including the count and terminal span. Only written pages are backed. */
 enum { VR_MAX_SIZE = 4096, VR_SPAN_WORDS = 1024 * VR_MAX_SIZE };
-enum { VR_WIDTH = 1152, VR_HEIGHT = 870 };
+enum { VR_WIDTH = 1152, VR_HEIGHT = 870 };    /* largest cockpit art */
 
 struct vr_eye {
     short axes[9];       /* eye axes in seat space, Q14, right/up/forward */
@@ -34,9 +34,10 @@ struct vr_mailbox {
         unsigned words[LIVE_WORDS];
     } world[2];
     unsigned char palette[1024];
+    /* The cockpit art of the mission's screen size, rows without gaps. */
     unsigned char panel[VR_WIDTH * VR_HEIGHT];
     unsigned char mask[VR_WIDTH * VR_HEIGHT];
-    int panel_top, panel_focal;
+    int panel_width, panel_height, panel_top, panel_focal;
 };
 
 static inline int vr_valid_eye(const struct vr_eye *eye)

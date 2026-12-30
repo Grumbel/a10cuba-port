@@ -18,7 +18,9 @@ int main(void)
     assert(gamepad_vk(GP_RT, 0, 1) == 'E');
     assert(gamepad_vk(GP_A, 1, 1) == 0x70);
     assert(gamepad_vk(GP_DRIGHT, 1, 1) == 0x77);
-    assert(gamepad_vk(GP_START, 0, 0) == 0x1b);
+    assert(gamepad_vk(GP_BACK, 0, 0) == 0x1b);
+    /* Start opens the menu of the port. */
+    for (layer = 0; layer < 4; layer++) assert(gamepad_vk(GP_START, layer & 1, layer >> 1) == 0);
     assert(gamepad_vk(GP_BUTTON_COUNT, 0, 0) == 0);
     /* The shift buttons themselves never produce keys. */
     for (layer = 0; layer < 4; layer++) {

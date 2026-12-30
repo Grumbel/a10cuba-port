@@ -1,7 +1,7 @@
 # Gamepad and joystick
 
 **Connect the gamepad before starting a mission.** With `nix run .` you
-can connect it on the mission list. With `--mission N`, connect it before
+can connect it on the start screen or the mission list. With `--mission N`, connect it before
 launching. Check the terminal for `Flight controls: joystick 0` and the
 SDL device name, or `Flight controls: mouse`. If you connect a pad after
 the game has picked the mouse, start a new mission to change devices.
@@ -13,7 +13,7 @@ native launcher skips that menu and selects the device automatically.
 
 ## Mapping
 
-The SDL host (`src/sdl_host.c`) opens the first SDL gamepad and forwards it to
+The SDL host (`src/flight.c`) opens the first SDL gamepad and forwards it to
 the runner over the input pipe:
 
 - **Joystick API** — WinMM joystick 0 maps left stick X to roll, left
@@ -38,9 +38,16 @@ the runner over the input pipe:
 | D-pad right | Right | 6 | 0 | F8 |
 | RT | Num0 (cannon) | `;` (chaff) | E (ECM) | - |
 | LT | Tab | `'` (flare) | Tab | - |
-| Back | Backspace | J | Backspace | Backspace |
-| Start | Esc | Esc | Esc | Esc |
+| Back | Esc (map) | J | Backspace | Backspace |
+| Start | [menu](menu.md) | menu | menu | menu |
 | Stick clicks | - | - | Z / X | - |
+
+While the headset is on, a click of the right stick without RB recenters it.
+
+In menus and lists the D-pad or left stick chooses, A selects and B goes back.
+On the Tactical Map the left stick moves a pointer, A clicks and drags, Y adds
+a waypoint, X deletes it, LB and RB change the mission, the right stick pans,
+the triggers zoom, D-pad right selects the next unit and B leaves.
 
 Keyboard and mouse events are also posted as `WM_KEYDOWN`, `WM_KEYUP`,
 `WM_CHAR` and mouse messages to the focus window, besides updating
