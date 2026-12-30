@@ -1,0 +1,99 @@
+# Live map interface of the simulator
+
+How the Mac Tactical Map talks to its simulator, and what of it exists in
+Cuba's `A10Sim.dll`. Short answer: nearly all of it. The port does not use it
+yet; [its map](tactical-map.md) edits the mission database before a flight.
+
+Sources: the symbols in the Mac `macsim1.3` (`WayInfo.MACo`, `SimInfo.MACo`,
+`Path.MACo`, `CScenario.MACo`) and application 1.1, compared with the
+disassembly of the DLL. "Tried" means called in a running mission 1 (Training:
+Takeoff) of the native port, from a throw-away build of the runner.
+
+## Named records
+
+Application and simulator run in one process and share records found by name
+(`0x10033820`). The map changes the running simulation only through function
+pointers in them. All are `cdecl`. A unit is a 32-bit number (`ordinal`).
+
+**`wayinfo`** (pointer at `0x100be62c`). The caller writes the unit to `+0x14`
+first. Mac and Cuba have the same offsets.
+
+| Slot | Mac name | Cuba | Tried |
+|---|---|---|---|
+| `+0x18` | `okToEdit()` friendly aircraft | `0x10032f00` | yes |
+| `+0x1c` | `okToTacan()` | `0x10032f60` | |
+| `+0x20` | `getParameters(Parameters **)` returns the count | `0x10032fc0` | |
+| `+0x24` | `setParameters(Parameters *, count)` | `0x10033040` | |
+| `+0x28` | `getWaypoints(Point3DL **, long *current)` returns the count; current is 1-based | `0x10033140` | yes |
+| `+0x2c` | `setWaypoints(Point3DL *, current, count)` copies the points | `0x100331c0` | yes |
+| `+0x30` | `nextWaypoint()` | `0x10033290` | |
+| `+0x34` | `initialPoint(Point3DL *)` position or runway end | `0x100332d0` | |
+| `+0x38` | `setTacan(on)` autopilot along the path | `0x10033330` | off |
+| `+0x3c` | `getTacan()` | `0x100333f0` | yes |
+| `+0x40` | set by the application: `TacanChanged(unit, waypoint)` | called at `0x10007f7f` | |
+
+**`siminfo`** (pointer at `0x100b11cc`). Cuba's offset is the Mac's plus `0x46`.
+
+| Cuba | Mac name | Tried |
+|---|---|---|
+| `+0x4a` | word: speed, 0 paused, 1 normal, 2 triple | 2 |
+| `+0x11e`, `+0x122` | `newPerson()`, `deletePerson(person)` | new |
+| `+0x126`, `+0x12a` | `haunt(user, person)`, `exorcise(person)` | haunt |
+| `+0x12e`, `+0x132` | `okToVisit(unit)`, `okToEmbark(unit)` | yes |
+| `+0x136`, `+0x13a` | `visit(user, unit)`, `unvisit(user)` | yes |
+| `+0x13e`, `+0x142` | `isFriendly(unit)`, `hasDriver(unit)` | yes |
+| `+0x146` to `+0x14e` | `newUser`, `deleteUser`, `configUser` | |
+| `+0x152`, `+0x156` | `embark(person, unit)`, `disembark(person)` | embark |
+
+The local person's number is at `0x100c32a8`, `0x10074cd0` finds a person, and
+its user is at `+0xe`.
+
+**`mapinfo`** (pointer at `0x100c3348`): the application sets `+0x14`
+`chit(ChitDope *, name)` and `+0x18` `chitDeleted(unit)`. `scanChits`
+(`0x10032690`) calls them for every unit known to the player's side. `ChitDope`
+has 62 bytes: `+4` unit, `+8` name (for `SIM_GetName`), `+0xa` side, `+0xc`
+rotation, `+0x20` position (z negated), `+0x2c` speed in knots, `+0x30`
+driver, `+0x34` heading, `+0x36` radar range.
+
+`SIM_ProcessEvent(1, 0, 0, 0)` advances the simulation and scans the chits
+without drawing: the map mode. `(0, 1, surface, pitch)` draws a flight frame.
+Cuba's EXE still has both calls and a list of chits, which its map uses. It has
+no caller for the `wayinfo` functions.
+
+## Results in a running mission
+
+- `scanChits` listed all A-10s and F-16s with positions, speed and heading; in
+  mission 5 also enemies, which `okToEdit` refuses.
+- An A-10 in the air got three new waypoints. It turned round, flew to each and
+  switched its autopilot off after the last. Without the change it went on
+  along its 19 waypoints.
+- `visit` shows the unit in chase view. After `unvisit` the view is black
+  until the player is put back with `haunt`.
+- **Take command:** `newPerson`, `embark`, `haunt` puts the player in the
+  cockpit of another flying A-10; `haunt` with the first person returns.
+  `setTacan(0)` releases its autopilot. The autopilot light stayed lit.
+  **Not shown:** flying it. Neither keypad keys nor a simulated joystick had
+  an effect, and the same input was not tried in the player's own aircraft.
+
+## Saving a mission
+
+The Mac game cannot do it. The manual describes Save Mission, but
+`CA10AttackDoc_DoSave` and `_DoSaveAs` in 1.1 only return "true", the menu
+entries are gone, and the simulator has no function for it. Pilots and
+preferences are the only things saved.
+
+Two ways were tried in the port, both within one process:
+
+- **Game memory:** the data sections of the EXE and the DLL and all Win32
+  heaps, about 3 MB, copied between two frames. Loading it 250 ticks later,
+  after taking command of another aircraft, brought the player back to the
+  first one, and the other aircraft repeated its track to the unit. The palette
+  and instrument panel stayed old: DirectDraw surfaces are outside this memory
+  and have to be saved or redrawn. For a file that works after a restart, heaps
+  must also get the same addresses again, and the runner's own handles
+  (sounds, windows, files) must match. Not tried.
+- **Mission state:** writing back rotation, position (`+0x10`, 32 bytes) and
+  velocity (`+0xb0`, 12 bytes) of an aircraft moved it, and it flew on almost
+  as before. A complete save would need every other property as well: damage,
+  weapons, fuel, detections, destroyed units, projectiles, and the counters of
+  the mission's script.

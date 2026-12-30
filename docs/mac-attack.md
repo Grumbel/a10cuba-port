@@ -53,8 +53,9 @@ runs live behind it, and the player can:
 It does not create units, triggers, objectives or campaigns. Nothing found
 so far writes a mission file. The manual describes Open Saved Mission, Save
 Mission and Save Mission As, but the File menu of both 1.1 and 1.5 only
-contains Quit. The class library's `CA10AttackData_Save` handlers are still
-in 1.1, so saving looks unfinished; that code has not been disassembled.
+contains Quit. The save handlers in 1.1 do nothing. See the
+[live map interface](live-map.md) for that, for the way the map and the
+simulator interact, and for how much of it Cuba still has.
 
 The edits map onto tokens already known from Cuba: `path`, `V<n>`, `alt`,
 `vel`, `takeOff`, `land`, `targets` and the weapon stations. `STR# 7000` in
