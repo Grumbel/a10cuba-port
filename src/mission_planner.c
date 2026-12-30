@@ -38,7 +38,7 @@ typedef struct {
 typedef enum {
     DO_NONE, DO_MISSION, DO_UNIT, DO_POINT, DO_STEP, DO_TOGGLE, DO_NEW, DO_DELETE,
     DO_SAVE, DO_FLY, DO_ENEMIES, DO_GRID, DO_FOLLOW,
-    DO_PAUSE, DO_SPEED, DO_VIEW, DO_COCKPIT, DO_NEXT, DO_AUTOPILOT, DO_TAKE_OVER,
+    DO_PAUSE, DO_SPEED, DO_VIEW, DO_COCKPIT, DO_NEXT, DO_AUTOPILOT, DO_TAKE_OVER, DO_PICTURE,
 } Action;
 
 typedef struct {
@@ -53,6 +53,14 @@ typedef struct {
     enum { ON_NOTHING, ON_POINT, ON_UNIT } kind;
     int index;
 } Target;
+
+/* Where a unit has been while the map was open. */
+enum { TRAIL = 60 };
+typedef struct {
+    uint32_t number;
+    int count;                  /* of all places; the last TRAIL are kept */
+    float x[TRAIL], z[TRAIL];
+} Trail;
 
 typedef struct {
     Plan plan;
@@ -71,6 +79,12 @@ typedef struct {
     bool reported, edited, paused, follow;
     Uint64 step_time;
     uint32_t edited_unit;
+    /* The simulator's picture of the selected unit, in a corner of the map. */
+    bool inset, inset_high, chosen;     /* chosen: the view stays when the map closes */
+    uint32_t looked_before, looking;    /* unit in view, 0: cockpit */
+    int settle;                 /* steps until its camera has swung round */
+    SDL_FRect inset_box;                /* empty while it is not shown */
+    Trail trails[LIVE_UNIT_LIMIT];
 
     MapTri *tris;
     int ntris;
@@ -139,7 +153,9 @@ static float map_height(const Planner *p)
 
 static bool on_map(const Planner *p, float x, float y)
 {
-    return x >= 0 && y >= 0 && x < map_width(p) && y < map_height(p);
+    SDL_FPoint at = {x, y};
+    return x >= 0 && y >= 0 && x < map_width(p) && y < map_height(p) &&
+           !(p->inset_box.w > 0 && SDL_PointInRectFloat(&at, &p->inset_box));
 }
 
 static SDL_FPoint to_screen(const Planner *p, double x, double z)
@@ -532,6 +548,29 @@ static const char *chit_text(Planner *p, int index)
     return is_player(p, index) ? "You" : type_name(mission(p)->units[index].brain);
 }
 
+static void draw_trails(Planner *p)
+{
+    SDL_SetRenderDrawBlendMode(p->renderer, SDL_BLENDMODE_BLEND);
+    for (int i = 0; i < mission(p)->nunits && i < LIVE_UNIT_LIMIT; ++i) {
+        const PlanUnit *u = &mission(p)->units[i];
+        const Trail *trail = NULL;
+        for (int k = 0; k < LIVE_UNIT_LIMIT && p->trails[k].number; ++k)
+            if (p->trails[k].number == p->now.units[i].number) trail = &p->trails[k];
+        if (!trail) continue;
+        SDL_FPoint last = to_screen(p, u->x, u->z);
+        for (int k = 1; k <= TRAIL && k <= trail->count; ++k) {
+            int at = (trail->count - k) % TRAIL;
+            SDL_FPoint next = to_screen(p, trail->x[at], trail->z[at]);
+            Uint8 alpha = (Uint8)(230 * (TRAIL + 1 - k) / (TRAIL + 1));
+            if (u->side == 3) SDL_SetRenderDrawColor(p->renderer, 255, 120, 100, alpha);
+            else SDL_SetRenderDrawColor(p->renderer, 150, 220, 255, alpha);
+            line(p, last, next, i == p->unit ? 4 : 2.5f);
+            last = next;
+        }
+    }
+    SDL_SetRenderDrawBlendMode(p->renderer, SDL_BLENDMODE_NONE);
+}
+
 /* Units on one airfield would hide each other: stack their chits and
    anchor each with a line, as the Mac map does. */
 static void place_chits(Planner *p)
@@ -803,6 +842,51 @@ static bool may_edit(Planner *p)
     return info ? (info->flags & LIVE_EDITABLE) != 0 : u->side == 1 || p->enemies;
 }
 
+/* The picture lies in the lower right corner, or above if the unit is there. */
+static void place_inset(Planner *p)
+{
+    SDL_Texture *picture = p->inset && p->live && unit(p) ? p->live->picture() : NULL;
+    p->inset_box = (SDL_FRect){0};
+    if (!picture) return;
+    float w = SDL_clamp(map_width(p) * 0.36f, 200, 520), h = w * (float)picture->h / (float)picture->w;
+    SDL_FRect box = {map_width(p) - w - 10, 0, w, h + ROW};
+    SDL_FPoint s = to_screen(p, unit(p)->x, unit(p)->z);
+    if (s.x > box.x - 30) {
+        if (p->inset_high && s.y < box.h + 40) p->inset_high = false;
+        else if (!p->inset_high && s.y > map_height(p) - box.h - 40) p->inset_high = true;
+    }
+    box.y = p->inset_high ? 10 : map_height(p) - box.h - 10;
+    if (box.x > 0 && box.h < map_height(p) - 20) p->inset_box = box;
+}
+
+static void draw_inset(Planner *p)
+{
+    SDL_FRect box = p->inset_box;
+    const struct live_info *info = info_of(p, p->unit);
+    char title[96];
+    if (box.w <= 0 || !info) return;
+    SDL_FRect edge = {box.x - 2, box.y - 2, box.w + 4, box.h + 4};
+    bool hot = under_pointer(p, &box);
+    color(p, 255, hot ? 255 : 225, hot ? 255 : 40);     /* like the selected chit */
+    SDL_RenderFillRect(p->renderer, &edge);
+    side_color(p, unit(p)->side);
+    SDL_RenderFillRect(p->renderer, &box);
+    describe_unit(p, p->unit, title, sizeof title);
+    if (text_width(SMALL, FONT_BOLD, title) > box.w - 12) title[strcspn(title, ":")] = 0;
+    color(p, 255, 255, 255);
+    text_draw(p->renderer, box.x + 6, box.y + ROW / 2.0f, SMALL, FONT_BOLD, title);
+    SDL_FRect picture = {box.x, box.y + ROW, box.w, box.h - ROW};
+    if (p->looking == (info->flags & LIVE_PLAYER ? 0 : info->number)) {
+        SDL_RenderTexture(p->renderer, p->live->picture(), NULL, &picture);
+    } else {
+        color(p, 20, 22, 25);
+        SDL_RenderFillRect(p->renderer, &picture);
+        color(p, 160, 160, 160);
+        text(p, picture.x + 12, picture.y + picture.h / 2, "This unit cannot be shown.");
+    }
+    add_button(p, box, DO_VIEW, NULL, 0);
+}
+
 /* With Shift held: the waypoint that a click would add. */
 static void draw_addition(Planner *p)
 {
@@ -964,7 +1048,8 @@ static float draw_live_buttons(Planner *p, float x, float y)
     color(p, 255, 255, 255);
     text_draw(p->renderer, x, y + BUTTON / 2.0f, TEXT + 1, FONT_BOLD,
               p->paused ? "Live map, paused" : "Live map");
-    button(p, x + 212, y, 140, "Cockpit", DO_COCKPIT, NULL, 0, false);
+    button(p, x + 156, y, 88, "Picture", DO_PICTURE, NULL, 0, p->inset);
+    button(p, x + 248, y, 104, "Cockpit", DO_COCKPIT, NULL, 0, false);
     y += BUTTON + 6;
     button(p, x, y, 84, p->paused ? "Go on" : "Pause", DO_PAUSE, NULL, 0, p->paused);
     button(p, x + 88, y, 60, "1\u00d7", DO_SPEED, NULL, 1, !p->paused && p->now.speed != 2);
@@ -1061,7 +1146,7 @@ static const char *help(const Planner *p)
                          "LT RT: zoom   D-pad: next unit, waypoint   B: back";
     }
     return p->live ? "Drag waypoints   Shift+click: add   Delete: remove   Wheel: zoom   "
-                     "Space: pause   V: look at it   T: take over   Esc: back"
+                     "Space: pause   V: look at it   P: picture   T: take over   Esc: back"
                    : "Drag waypoints   Shift+click: add   Delete: remove   Wheel: zoom   "
                      "Drag the map: pan   Tab: next unit   Esc: leave";
 }
@@ -1101,6 +1186,7 @@ static void draw(Planner *p)
         draw_map(p);
     }
     place_chits(p);
+    place_inset(p);
     p->hover = p->pointing && !p->dragging && !p->moved ? target_at(p, p->at_x, p->at_y) :
                (Target){ON_NOTHING, -1};
     color(p, 0, 0, 0);
@@ -1127,12 +1213,14 @@ static void draw(Planner *p)
     if (hovered && hovered != selected) {
         draw_path(p, hovered, PATH_HOVERED, 0);
     }
+    if (p->live) draw_trails(p);
     draw_chits(p);
     if (selected) {
         const struct live_info *info = info_of(p, p->unit);
         draw_path(p, selected, PATH_SELECTED, info ? info->current : 0);
     }
     draw_addition(p);
+    draw_inset(p);
     draw_hint(p);
     if (p->hover.kind == ON_POINT && !on_map(p, p->at_x, p->at_y) && selected &&
         p->hover.index < selected->npoints) {
@@ -1261,6 +1349,16 @@ static void delete_point(Planner *p)
     changed(p);
 }
 
+/* Turn the simulator's picture to a unit, or with 0 to the cockpit. */
+static void look_at(Planner *p, uint32_t number)
+{
+    if (number == p->looking) return;
+    p->looking = number;
+    p->settle = number ? 12 : 0;
+    p->live->order(number ? LIVE_VIEW : LIVE_COCKPIT, number, 0, NULL, 0);
+    ++p->orders;
+}
+
 static void press(Planner *p, const Button *b)
 {
     PlanPath *path;
@@ -1347,6 +1445,7 @@ static void press(Planner *p, const Button *b)
             commit(p);
             order(p, info->flags & LIVE_PLAYER ? LIVE_COCKPIT : LIVE_VIEW, 0);
             p->running = false;
+            p->chosen = true;
         }
         break;
     case DO_TAKE_OVER:
@@ -1354,12 +1453,18 @@ static void press(Planner *p, const Button *b)
             commit(p);
             order(p, LIVE_TAKE_OVER, 0);
             p->running = false;
+            p->chosen = true;
         }
         break;
     case DO_COCKPIT:
         commit(p);
         p->live->order(LIVE_COCKPIT, 0, 0, NULL, 0);
         p->running = false;
+        p->chosen = true;
+        break;
+    case DO_PICTURE:
+        p->inset = !p->inset;
+        if (!p->inset) look_at(p, p->looked_before);
         break;
     default:
         break;
@@ -1554,6 +1659,7 @@ static void key_down(Planner *p, SDL_Keycode key, bool ctrl)
     case SDLK_V: b.action = live ? DO_VIEW : DO_NONE; break;
     case SDLK_C: b.action = live ? DO_COCKPIT : DO_NONE; break;
     case SDLK_T: b.action = live ? DO_TAKE_OVER : DO_NONE; break;
+    case SDLK_P: b.action = live ? DO_PICTURE : DO_NONE; break;
     case SDLK_N: b.action = live ? DO_NEXT : DO_NONE; break;
     case SDLK_A: b.action = live ? DO_AUTOPILOT : DO_NONE; break;
     case SDLK_HOME: frame_mission(p); p->follow = false; return;
@@ -1729,6 +1835,23 @@ static int find_number(Planner *p, uint32_t number)
     return -1;
 }
 
+static void extend_trails(Planner *p)
+{
+    for (int i = 0; i < mission(p)->nunits && i < LIVE_UNIT_LIMIT; ++i) {
+        const PlanUnit *u = &mission(p)->units[i];
+        int k = 0;
+        while (k < LIVE_UNIT_LIMIT - 1 && p->trails[k].number &&
+               p->trails[k].number != p->now.units[i].number) ++k;
+        Trail *trail = &p->trails[k];
+        if (trail->number && trail->number != p->now.units[i].number) continue;
+        trail->number = p->now.units[i].number;
+        int last = (trail->count + TRAIL - 1) % TRAIL;
+        if (trail->count && hypot(u->x - trail->x[last], u->z - trail->z[last]) < MILE / 8) continue;
+        trail->x[trail->count % TRAIL] = (float)u->x;
+        trail->z[trail->count++ % TRAIL] = (float)u->z;
+    }
+}
+
 static void take_report(Planner *p, const uint32_t *words, size_t size, int units)
 {
     struct live_info *info = info_of(p, p->unit);
@@ -1754,9 +1877,12 @@ static void take_report(Planner *p, const uint32_t *words, size_t size, int unit
         }
         frame_mission(p);
         p->reported = true;
+        p->looked_before = p->looking = p->now.viewed;
+        extend_trails(p);
         return;
     }
     p->unit = selected ? find_number(p, selected) : -1;
+    extend_trails(p);
     if (mine && p->unit >= 0 && p->now.done != p->orders + p->edited) {
         *p->plan.paths[p->unit] = *mine;
         unit(p)->path = p->unit;
@@ -1781,10 +1907,16 @@ static void follow_mission(Planner *p)
     if (words) take_report(p, words, size, units);
     if (ended) p->running = false;
     if (!p->dragging && p->held.action == DO_NONE) commit(p);
+    const struct live_info *info = info_of(p, p->unit);
+    if (p->reported && p->inset && info && p->now.done == p->orders &&
+        (info->flags & (LIVE_VISIBLE | LIVE_PLAYER)))
+        look_at(p, info->flags & LIVE_PLAYER ? 0 : info->number);
     /* While the mission stands still, orders need a step to be carried out. */
-    if (p->paused && (!p->reported || p->now.done != p->orders) && SDL_GetTicks() >= p->step_time) {
+    bool waiting = !p->reported || p->now.done != p->orders;
+    if (p->paused && (waiting || p->settle > 0) && SDL_GetTicks() >= p->step_time) {
         p->live->pause(true);
-        p->step_time = SDL_GetTicks() + 100;
+        p->step_time = SDL_GetTicks() + (waiting ? 100 : 30);
+        if (!waiting) --p->settle;
     }
 }
 
@@ -1892,7 +2024,7 @@ int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
 {
     Planner state = {.unit = -1, .point = -1, .grid = true, .running = true,
                      .renderer = renderer, .enemies = o->all, .limit = o->limit,
-                     .output = o->output ? o->output : "plan.db", .live = o->live};
+                     .output = o->output ? o->output : "plan.db", .live = o->live, .inset = true};
     Planner *p = &state;
     const char *terrain = o->terrain;
     char guessed[4096];
@@ -1958,6 +2090,7 @@ int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
         }
         app_hooks.free_stick = free_stick;
         SDL_ShowCursor();
+        if (p->live && p->reported && !p->chosen) look_at(p, p->looked_before);
     }
     if (rc == 0 && p->fly) rc = p->mission + 1;
 done:

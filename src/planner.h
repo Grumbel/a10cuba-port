@@ -18,6 +18,8 @@ struct planner_live {
                   size_t size);
     /* Let the mission stand still. */
     void (*pause)(bool on);
+    /* What the simulator shows, or null before the first picture. */
+    SDL_Texture *(*picture)(void);
     bool paused;                /* at the start */
 };
 

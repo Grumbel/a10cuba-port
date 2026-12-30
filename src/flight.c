@@ -377,6 +377,9 @@ static struct {
     int window_w, window_h, polygons;   /* last sent to the runner */
     bool paused;
     bool map, map_paused;       /* the live map is open; its own pause */
+    bool map_new;               /* a frame that the map has not shown */
+    SDL_Texture *small;         /* for the map */
+    uint32_t *small_rgba;
     uint32_t *report, report_size;
     int report_units;
     bool report_new;
@@ -943,6 +946,7 @@ static const uint32_t *map_report(size_t *words, int *units, bool *ended)
     for (int i = 0; i < 8 && !*ended && poll(&in, 1, 0) > 0; ++i) {
         enum received got = receive();
         *ended = got == GOT_END || got == GOT_SCREEN;
+        run.map_new |= got == GOT_FRAME && !run.live;
     }
     *ended |= run.gone || (app.menu.state_count && waitpid(run.child, NULL, WNOHANG) == run.child &&
                            (run.gone = true));
@@ -951,12 +955,48 @@ static const uint32_t *map_report(size_t *words, int *units, bool *ended)
     return run.report_new ? run.report : NULL;
 }
 
+/* The last frame, averaged down to at most twice MAP_PICTURE pixels. */
+static SDL_Texture *map_picture(void)
+{
+    enum { MAP_PICTURE = 480 };
+    if (!run.map_new) return run.small;
+    int part = SDL_max(1, run.width / MAP_PICTURE), w = run.width / part, h = run.height / part;
+    run.map_new = false;
+    if (!run.small || run.small->w != w || run.small->h != h) {
+        SDL_DestroyTexture(run.small);
+        free(run.small_rgba);
+        run.small_rgba = malloc((size_t)w * (size_t)h * sizeof *run.small_rgba);
+        run.small = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_RGBA32,
+                                      SDL_TEXTUREACCESS_STREAMING, w, h);
+        if (!run.small || !run.small_rgba) return NULL;
+        SDL_SetTextureBlendMode(run.small, SDL_BLENDMODE_NONE);
+    }
+    const unsigned n = (unsigned)(part * part);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            unsigned r = 0, g = 0, b = 0;
+            for (int j = 0; j < part; ++j) {
+                const uint8_t *from = run.pixels + (y * part + j) * run.width + x * part;
+                for (int i = 0; i < part; ++i) {
+                    const unsigned char *c = run.palette + from[i] * 4;
+                    r += c[0];
+                    g += c[1];
+                    b += c[2];
+                }
+            }
+            run.small_rgba[y * w + x] = 0xff000000u | b / n << 16 | g / n << 8 | r / n;
+        }
+    }
+    SDL_UpdateTexture(run.small, NULL, run.small_rgba, w * 4);
+    return run.small;
+}
+
 static bool show_map(void)
 {
     char file[4096], terrain[4096], mission[16];
     const bool training = run.mission <= 4;
     const char *kind = training ? "Training" : "";
-    const struct planner_live live = {map_report, map_order, map_pause, true};
+    const struct planner_live live = {map_report, map_order, map_pause, map_picture, true};
     snprintf(file, sizeof file, "%s/Missions/Cuba%sModels.db", run.o->game_dir, kind);
     snprintf(terrain, sizeof terrain, "%s/Missions/Cuba%sTerrain.db", run.o->game_dir, kind);
     snprintf(mission, sizeof mission, "%d", training ? run.mission : run.mission - 4);
@@ -970,12 +1010,17 @@ static bool show_map(void)
     app.menu_opened = map_menu_opened;
     app.redraw = NULL;
     send_input(run.input_fd, INPUT_OPTION, OPTION_MAP, 1);
+    /* The map draws with SDL and needs ready pictures. */
+    send_input(run.input_fd, INPUT_OPTION, OPTION_POLYGONS, 0);
+    run.polygons = -1;
     map_pause(true);
     bool ok = planner_run(app.renderer, &o) >= 0;
     if (!ok) fprintf(stderr, "The map cannot read %s.\n", file);
     send_input(run.input_fd, INPUT_OPTION, OPTION_MAP, 0);
     send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, 0);
-    run.map = false;
+    run.map = run.map_new = false;
+    SDL_DestroyTexture(run.small);
+    run.small = NULL;
     app.menu.can_map = true;
     app.menu_opened = menu_opened;
     app.redraw = redraw;
@@ -1134,6 +1179,7 @@ bool flight_run(const struct flight_options *options, int *mission)
     free(run.pixels);
     free(run.mask);
     free(run.rgba);
+    free(run.small_rgba);
     free(run.words);
     free(run.report);
     *mission = run.mission;

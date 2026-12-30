@@ -80,6 +80,10 @@ last one the current waypoint is 0 and the autopilot is off.
 - `visit` shows the unit in chase view. After `unvisit` the view is black.
   `haunt` alone does nothing, since the person still has this user: call
   `exorcise` first.
+- The simulator has one view. The map's picture of the selected unit is that
+  view, turned with `visit`; the runner draws it in software while the map is
+  open. The chase camera needs some frames to get behind a unit, so the
+  mission makes 12 more steps when it stands still.
 - **Take command:** `exorcise(person)`, `embark(person, unit)`, `haunt(user,
   person)`. `embark` alone moves the person, but view keys and controls stay
   dead. Tried with flying and parked A-10s, and back again.

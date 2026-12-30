@@ -63,12 +63,18 @@ are now. The mission stands still at first; `Esc` returns to the flight.
 | Input | Effect |
 |---|---|
 | `Space` / `1` / `3` | pause or go on / normal / triple speed |
-| `V`, "Look at it" | leave the map and watch the unit from outside |
+| `P`, "Picture" | show or hide the picture of the selected unit |
+| `V`, "Look at it", click on the picture | leave the map and watch the unit from outside |
 | `T`, "Take it over" | become the pilot of this friendly A-10; the simulator allows no other type |
 | `C`, "Cockpit" | back into your own aircraft, also in the menu |
 | `N` | let the aircraft skip to its next waypoint |
 | `A` | its autopilot |
 | `F` | keep the unit in the centre |
+
+The picture in the corner shows the selected unit from outside, your own
+aircraft from the cockpit. It moves to the other corner if the unit is under it.
+When you leave the map you are back in the view you came from. Aircraft draw a
+trail of where they have been since the map was opened.
 
 Paths of friendly aircraft can be edited as before a flight. The change takes
 effect at once and only for that aircraft, and is not saved. The waypoint it is
