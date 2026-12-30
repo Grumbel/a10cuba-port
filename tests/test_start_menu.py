@@ -172,6 +172,20 @@ with os.fdopen(3, "wb") as pipe:
         self.assertEqual((self.data / "game/Missions/CubaModels.db")
                          .read_text(), "original")
 
+    def test_unsaved_plan_is_not_lost_at_once(self):
+        self.install()
+        edit = "wait 2\nkey Tab\nclick 1000 114\nkey Delete\n"
+        args = ("--theater", "germany", "--mission", "1", "--plan")
+        # Leaving asks once, for Escape and for Quit in the menu.
+        for leave, end in (("key Escape\nwait 3\n", "quit\n"),
+                           ("key Pause\nkey Up\nkey Return\nwait 3\n", "")):
+            with self.subTest(leave=leave):
+                self.assertEqual(
+                    self.run_host(edit + leave + "key F\nwait 5\nquit\n", *args),
+                    [("planned-germany", "5")])
+                self.assertEqual(
+                    self.run_host(edit + leave + leave + end, *args), [])
+
     def test_map_returns_to_the_start_screen(self):
         self.install()
         flights = self.run_host("key Right\nkey E\nwait 2\nkey Escape\n"
