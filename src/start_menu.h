@@ -21,6 +21,9 @@ struct start_choice {
     bool plan;                  /* edit the flight paths first */
 };
 
+/* Missions of A-10 Cuba! as they are listed, or "". */
+const char *start_menu_title(int mission);
+
 /* Runs in the window of app.h. CHOICE has the first selection. Returns 1 when
  * a mission was chosen and 0 to quit. */
 int start_menu_run(const struct start_options *options, struct start_choice *choice);

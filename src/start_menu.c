@@ -64,6 +64,11 @@ static const char *const cuba_titles[MAX_MISSIONS] = {
     "6 Smoke 'em", "7 Bridge Buster", "8 The Red Eye", "9 Out'a Business", "10 Deep Six",
     "11 Wreckin' Reactor", "12 Canyon Run"};
 
+const char *start_menu_title(int mission)
+{
+    return mission >= 1 && mission <= MAX_MISSIONS ? cuba_titles[mission - 1] : "";
+}
+
 static const char need_cuba[] =
     "A-10 Cuba! is not set up yet.\n\n"
     "You need the game's CD as an image file, for example\n"

@@ -508,6 +508,17 @@ static void name_gamepad(void)
     }
 }
 
+static void quick_load(void)
+{
+    for (int i = 0; i < app.menu.state_count; ++i) {
+        if (!app.menu.states[i]->quick) continue;
+        app.load_state = app.menu.states[i]->process;
+        app.request = APP_LOAD;
+        return;
+    }
+    app_notice("No quick save yet (Alt+S)");
+}
+
 /* What works everywhere, also in the menu. Returns whether that was all. */
 static bool handle_common(const SDL_Event *e)
 {
@@ -524,8 +535,8 @@ static bool handle_common(const SDL_Event *e)
         if ((e->key.mod & SDL_KMOD_ALT) && (e->key.key == SDLK_S ? app.menu.can_save :
                                             e->key.key == SDLK_L && app.menu.can_load)) {
             if (e->key.repeat) return true;
-            if (e->key.key == SDLK_S) app.save_state = true;
-            else app.request = APP_LOAD;
+            if (e->key.key == SDLK_S) app.save_state = SAVE_QUICK;
+            else quick_load();
             app.menu.depth = 0;
             swallowed = e->key.key;
             return true;
@@ -593,8 +604,12 @@ static void act(enum menu_action action)
     case MENU_RECENTER: vr_recenter(); break;
     case MENU_MAP: app.open_map = true; break;
     case MENU_COCKPIT: app.to_cockpit = true; break;
-    case MENU_SAVE: app.save_state = true; break;
-    case MENU_LOAD: app.request = APP_LOAD; break;
+    case MENU_SAVE: app.save_state = app.menu.process ? app.menu.process : SAVE_NEW; break;
+    case MENU_LOAD:
+        app.load_state = app.menu.process;
+        app.request = APP_LOAD;
+        break;
+    case MENU_REMOVE: app.remove_state(app.menu.process); break;
     case MENU_RESTART: app.request = APP_RESTART; break;
     case MENU_PLAN: app.request = APP_PLAN; break;
     case MENU_START: app.request = APP_START; break;
@@ -618,6 +633,7 @@ static void menu_event(const SDL_Event *e)
     case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: act(menu_key(&app.menu, MENU_RIGHT)); break;
     case SDL_GAMEPAD_BUTTON_SOUTH: act(menu_key(&app.menu, MENU_SELECT)); break;
     case SDL_GAMEPAD_BUTTON_EAST: act(menu_key(&app.menu, MENU_BACK)); break;
+    case SDL_GAMEPAD_BUTTON_WEST: act(menu_key(&app.menu, MENU_DELETE)); break;
     default: break;
     }
     if (e->type == SDL_EVENT_KEY_DOWN) {
@@ -629,9 +645,10 @@ static void menu_event(const SDL_Event *e)
         case SDLK_RIGHT: key = MENU_RIGHT; break;
         case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: key = MENU_SELECT; break;
         case SDLK_ESCAPE: case SDLK_BACKSPACE: key = MENU_BACK; break;
+        case SDLK_DELETE: key = MENU_DELETE; break;
         default: return;
         }
-        if (e->key.repeat && (key == MENU_SELECT || key == MENU_BACK)) return;
+        if (e->key.repeat && key >= MENU_SELECT) return;
         act(menu_key(&app.menu, key));
         if (!app.menu.depth) swallowed = e->key.key;
     }

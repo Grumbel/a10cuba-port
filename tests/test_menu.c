@@ -75,6 +75,40 @@ int main(void)
     assert(menu.stack[0].at == 8);
     assert(!menu_point(&menu, 2, MENU_HEIGHT / 2));
 
+    /* Saved states: what is lost has to be confirmed. */
+    static struct saved_state states[MENU_STATES];
+    menu.can_save = menu.can_load = true;
+    menu_open(&menu);
+    keys(MENU_DOWN, 2);
+    keys(MENU_SELECT, 1);
+    menu_draw(&menu);
+    keys(MENU_SELECT, 1);           /* the empty list */
+    keys(MENU_DELETE, 2);
+    assert(menu.depth == 2);
+    for (int i = 0; i < MENU_STATES; ++i) {
+        states[i] = (struct saved_state){.process = 100 + i, .when = "2026-12-30 21:14",
+                                         .quick = i == 1, .width = STATE_WIDTH, .height = 2};
+        menu.states[menu.state_count++] = &states[i];
+    }
+    keys(MENU_UP, 1);
+    menu_draw(&menu);               /* scrolls to the last */
+    assert(menu.stack[1].top == MENU_STATES - 10);
+    assert(menu_key(&menu, MENU_SELECT) == MENU_LOAD && menu.process == 100 + MENU_STATES - 1);
+    assert(!menu.depth);
+    menu_open(&menu);
+    keys(MENU_DOWN, 1);
+    keys(MENU_SELECT, 1);
+    keys(MENU_SELECT, 1);           /* a new one, but the list is full */
+    assert(menu.message[0]);
+    keys(MENU_DOWN, 2);
+    keys(MENU_SELECT, 1);
+    keys(MENU_DELETE, 1);           /* another question */
+    assert(menu_key(&menu, MENU_DELETE) == MENU_REMOVE && menu.process == 102 && menu.depth == 2);
+    keys(MENU_SELECT, 1);
+    assert(menu_key(&menu, MENU_SELECT) == MENU_SAVE && menu.process == 102);
+    menu.state_count = 0;
+    menu.can_save = menu.can_load = false;
+
     /* Text pages scroll and close. */
     menu_open(&menu);
     keys(MENU_DOWN, 3);

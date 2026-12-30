@@ -40,6 +40,9 @@ typedef struct {
 void gl_flight_overlay(GlView *view, const GlOverlay *overlays, int count);
 /* Draw them on the window at once, in the view's context. */
 void gl_flight_draw_overlay(GlView *view);
+/* Hand over the next picture of the window, RGBA bytes, before anything is
+ * drawn over it. */
+void gl_flight_capture(GlView *view, void (*done)(const uint32_t *pixels, int width, int height));
 /* Save the window's back buffer as a BMP. */
 int gl_flight_save(GlView *view, const char *path);
 void gl_view_destroy(GlView *view);

@@ -18,7 +18,7 @@
 
 /* Where to go next. Anything but APP_GO_ON makes the current screen return. */
 enum app_request { APP_GO_ON, APP_QUIT, APP_START, APP_PLAN, APP_RESTART,
-                   APP_LOAD /* the saved state; the flight sees to it */ };
+                   APP_LOAD /* app.load_state; the flight sees to it */ };
 
 struct app {
     SDL_Window *window;
@@ -31,7 +31,9 @@ struct app {
     struct menu menu;
     const char *simulation;     /* --vr-sim: poses instead of a runtime */
     enum app_request request;
-    bool open_map, to_cockpit, save_state;  /* asked for in the menu, for the flight */
+    bool open_map, to_cockpit;  /* asked for in the menu, for the flight */
+    int save_state;             /* the same: SAVE_NEW, SAVE_QUICK, a process to replace, or 0 */
+    int load_state;             /* its process */
     bool busy;                  /* a script waits */
     bool failed;                /* a script had an error */
     const char *snapshot;       /* save the next window picture here */
@@ -40,7 +42,10 @@ struct app {
     /* Set by the flight. Without redraw the menu lies over a still picture. */
     void (*menu_opened)(bool open);
     void (*redraw)(void);
+    void (*remove_state)(int process);
 };
+
+enum { SAVE_NEW = -1, SAVE_QUICK = -2 };
 
 extern struct app app;
 

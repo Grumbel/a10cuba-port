@@ -18,7 +18,18 @@ enum { MENU_WIDTH = 480, MENU_HEIGHT = 360, MENU_SIDE_WIDTH = 240, MENU_DEPTH = 
 
 enum headset { HEADSET_OFF, HEADSET_ON, HEADSET_AUTO };
 
-enum menu_key { MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT, MENU_SELECT, MENU_BACK };
+enum menu_key { MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT, MENU_SELECT, MENU_BACK, MENU_DELETE };
+
+/* A saved state of the mission, see docs/savestates.md. */
+enum { MENU_STATES = 32, STATE_WIDTH = 160 * MENU_SCALE, STATE_HEIGHT = 120 * MENU_SCALE };
+struct saved_state {
+    int process;            /* the waiting copy of the game */
+    int mission;
+    bool quick;             /* of the shortcut; only one */
+    char when[24], where[48];
+    int width, height;      /* of the picture, or 0 */
+    uint32_t picture[STATE_WIDTH * STATE_HEIGHT];   /* RGBA bytes, no gaps */
+};
 
 enum menu_action {
     MENU_NOTHING,
@@ -26,14 +37,15 @@ enum menu_action {
     MENU_HEADSET,           /* menu->wanted */
     MENU_RECENTER,
     MENU_MAP,               /* of the running mission */
-    MENU_SAVE, MENU_LOAD,   /* the state of the mission */
+    MENU_SAVE, MENU_LOAD,   /* menu->process */
     MENU_COCKPIT,           /* from another unit back to the player's own */
+    MENU_REMOVE,            /* the state menu->process */
     MENU_RESTART, MENU_PLAN, MENU_START, MENU_QUIT
 };
 
 enum menu_page {
     PAGE_MAIN, PAGE_GRAPHICS, PAGE_SOUND, PAGE_CONTROLS, PAGE_KEYBOARD, PAGE_GAMEPAD,
-    PAGE_HEADSET
+    PAGE_HEADSET, PAGE_SAVE, PAGE_LOAD
 };
 
 struct menu {
@@ -41,6 +53,8 @@ struct menu {
     struct settings *settings;
     bool flying, can_plan, can_start;
     bool can_save, can_load;
+    struct saved_state *states[MENU_STATES];    /* newest first */
+    int state_count;
     bool can_map, viewing;  /* the live map works; the player looks at another unit */
     bool has_opengl, has_headset;
     enum headset headset;
@@ -49,10 +63,11 @@ struct menu {
     /* Filled in for the action. */
     enum setting setting;
     enum headset wanted;
+    int process;            /* of a saved state, 0 for a new one */
 
     struct {
         enum menu_page page;
-        int at;
+        int at, top;        /* selected and first visible entry */
     } stack[MENU_DEPTH];
     int depth;              /* 0 while the menu is closed */
     int confirm;            /* action to select again, or 0 */

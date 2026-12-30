@@ -131,9 +131,9 @@ class LiveMapTest(unittest.TestCase):
         self.assertEqual([line[5] for line in paths], ["2", "1"])
 
     def test_look_at_a_unit(self):
-        # The menu then offers the cockpit as its third entry.
-        got = self.fly("wait 3\npad start\npad dpdown\npad a\nwait 20\npad dpright\npad dpright\n"
-                       "pad leftstick\nwait 20\nkey Pause\nkey Down\nkey Down\nkey Return\n"
+        # The menu then offers the cockpit as its fifth entry.
+        got = self.fly("wait 3\npad start\npad dpdown\npad dpdown\npad dpdown\npad a\nwait 20\npad dpright\npad dpright\n"
+                       "pad leftstick\nwait 20\nkey Pause\n" + 4 * "key Down\n" + "key Return\n"
                        "wait 20\nquit\nwait 3\nquit\n")
         self.assertEqual([line[:3] for line in got if line[0] == "order"],
                          [["order", "4", "7"], ["order", "5", "0"]])

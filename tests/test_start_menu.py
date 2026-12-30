@@ -142,8 +142,8 @@ with os.fdopen(3, "wb") as pipe:
         self.install()
         flights = self.run_host(
             "key Right\nkey E\nwait 3\nkey F\nwait 10\n"
-            # The menu: Restart is entry 7, then the map, then the start.
-            "key Pause\n" + 6 * "key Down\n" +
+            # The menu: Restart is entry 8, then the map, then the start.
+            "key Pause\n" + 7 * "key Down\n" +
             "key Return\nwait 3\nkey Return\nwait 10\n"
             "key Alt+M\nkey Up\nkey Up\nkey Up\nkey Return\nkey Return\n"
             "wait 3\nkey PageDown\nkey F\nwait 10\n"

@@ -18,8 +18,13 @@ HOST = Path(sys.argv.pop(1) if len(sys.argv) > 1 and "host" in sys.argv[1]
 RUNNER = Path(os.environ.get("A10_PE32_NATIVE_BIN", ROOT / "build/a10-pe32-native")).resolve()
 GAME = Path(os.environ.get("A10_CUBA_DATA_DIR", ROOT / "data/disc/A-10Cuba"))
 
+SAVE = "key Pause\nkey Down\nkey Return\n"
+LOAD = "key Pause\nkey Down\nkey Down\nkey Return\n"
+
 RUNNER_SCRIPT = """
-import os, select, signal, struct, sys
+import os, select, signal, socket, struct, sys, time
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+wake = socket.socket(fileno=7)
 log = os.open({log!r}, os.O_WRONLY | os.O_APPEND)
 def note(*what): os.write(log, (" ".join(map(str, what)) + "\\n").encode())
 def send(*words, more=b""):
@@ -40,11 +45,15 @@ while True:
             while True:
                 copy = os.fork()
                 if copy:
-                    if b: os.kill(b, signal.SIGKILL); os.waitpid(b, 0)
                     send(0xa10f0006, loaded, copy)
                     break
-                if not os.read(7, 1): os._exit(0)
-                loaded, b = os.getpid(), 0
+                while True:
+                    number = wake.recv(4, socket.MSG_PEEK)
+                    if not number: os._exit(0)
+                    if struct.unpack("<I", number)[0] == os.getpid(): break
+                    time.sleep(0.01)
+                wake.recv(4)
+                loaded = os.getpid()
                 try:
                     while os.read(4, 4096): pass
                 except BlockingIOError: pass
@@ -98,10 +107,31 @@ class SavestateTest(unittest.TestCase):
                                "loaded 1", "value 2", "value 3", "loaded 2"])
 
     def test_menu(self):
-        # Load is not offered before there is a state: the fourth entry is Graphics.
-        got = self.fly("wait 3\nkey Pause\nkey Down\nkey Down\nkey Return\nwait 8\nkey G\n"
-                       "key Pause\nkey Down\nkey Down\nkey Down\nkey Return\nwait 8\nquit\n")
-        self.assertEqual(got, ["value 1", "loaded 0"])
+        # Two states, the older one loaded, replaced and loaded again.
+        got = self.fly("wait 3\n" + SAVE + "key Return\nwait 8\nkey G\n" +
+                       SAVE + "key Return\nwait 8\nkey G\n" +
+                       LOAD + "key Down\nkey Return\nwait 8\nkey G\nkey G\nkey G\n" +
+                       SAVE + "key Down\nkey Down\nkey Return\nkey Return\nwait 8\nkey G\n" +
+                       LOAD + "key Return\nwait 8\n" + LOAD + "key Down\nkey Return\nwait 8\n"
+                       "quit\n")
+        self.assertEqual(got, ["value 1", "value 2", "loaded 0", "value 1", "value 2", "value 3",
+                               "value 4", "loaded 3", "loaded 1"])
+
+    def test_quick_save_has_its_own_place(self):
+        # It does not replace the other state and is not offered for replacement.
+        got = self.fly("wait 3\n" + SAVE + "key Return\nwait 8\nkey G\nkey Alt+S\nwait 8\n"
+                       "key G\nkey Alt+S\nwait 8\nkey G\n" + LOAD +
+                       "key Down\nkey Return\nwait 8\nkey Alt+L\nwait 8\n" + LOAD +
+                       "key Up\nkey Return\nwait 8\nquit\n")
+        self.assertEqual(got, ["value 1", "value 2", "value 3", "loaded 0", "loaded 2", "loaded 0"])
+
+    def test_delete(self):
+        # Once does nothing. The second state is then the only one.
+        got = self.fly("wait 3\n" + SAVE + "key Return\nwait 8\nkey G\n" + SAVE +
+                       "key Return\nwait 8\n" + LOAD + "key Delete\nkey Down\nkey Delete\n"
+                       "key Delete\nkey Return\nwait 8\n" + LOAD + "key Delete\nkey Delete\n"
+                       "key Return\nkey Escape\nkey Escape\nwait 3\nkey G\nwait 3\nquit\n")
+        self.assertEqual(got, ["value 1", "loaded 1", "value 2"])
 
     def test_nothing_to_load(self):
         self.assertEqual(self.fly("wait 3\nkey Alt+L\nwait 3\nkey G\nwait 3\nquit\n"), ["value 1"])

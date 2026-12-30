@@ -11,10 +11,12 @@
 
 enum {
     LINE = 22, LEFT = 40, WIDTH = MENU_WIDTH - 2 * LEFT, TITLE = 24, FIRST = 34, FOOT = 30,
-    MAX_ITEMS = 14, TEXT_LINE = 14, TEXT_ROWS = 20, MAX_LINES = 40, LINE_CHARS = 96
+    ROWS = 13, MAX_ITEMS = MENU_STATES + 1, TEXT_LINE = 14, TEXT_ROWS = 20, MAX_LINES = 40, LINE_CHARS = 96,
+    /* Pages with saved states are wider, for the picture. */
+    STATE_LEFT = 6, STATE_ROWS = 10, PICTURE = 160, PICTURE_HIGH = 120
 };
 
-static const float ITEM_SIZE = 13, TEXT_SIZE = 10.5f, SIDE_SIZE = 10;
+static const float ITEM_SIZE = 13, STATE_SIZE = 11.5f, TEXT_SIZE = 10.5f, SIDE_SIZE = 10;
 /* Where the columns of a page of text begin. */
 static const int key_columns[] = {0, 90, 0, 0, 0}, pad_columns[] = {0, 62, 144, 226, 306},
                  side_columns[] = {0, 72, 0, 0, 0}, side_pad_columns[] = {0, 48, 136, 0, 0};
@@ -25,16 +27,18 @@ static const uint32_t panel_color = 0xf0202818, title_color = 0xff2c5c34,
                       value_color = 0xffa8c0ac, hint_color = 0xff88a08c, bright_color = 0xff70e0ff;
 
 struct item {
-    char text[40], value[40];
+    char text[88], value[40];
     int page;               /* to open, or -1 */
     bool close, adjust;
     enum menu_action action;
     enum setting setting;
     int step, low, high;
+    const struct saved_state *state;
 };
 
 struct page {
     const char *title;
+    bool states;            /* a list of them */
     struct item items[MAX_ITEMS];
     int count;
     /* Pages of text have lines instead of items. */
@@ -69,7 +73,7 @@ static const char *const keyboard[] = {
     "",
     "Pause\tthis menu, also Alt+M",
     "Alt+T\ttactical map",
-    "Alt+S  Alt+L\tsave, load state",
+    "Alt+S  Alt+L\tquick save, load",
     "Alt+Enter\tfull screen",
     "Ctrl+R\trecenter the headset",
 };
@@ -143,6 +147,15 @@ static void add_line(struct page *page, const char *text)
         snprintf(page->lines[page->line_count++], LINE_CHARS, "%.95s", text);
 }
 
+static void add_state(struct page *page, const struct saved_state *state, enum menu_action action)
+{
+    struct item *item = add(page, "");
+    snprintf(item->text, sizeof item->text, "%s%s  %s", state->quick ? "Quick  " : "", state->when,
+             state->where);
+    item->state = state;
+    item->action = action;
+}
+
 static void make_page(const struct menu *m, enum menu_page which, struct page *page)
 {
     static const char *const off_on[] = {"off", "on"};
@@ -155,10 +168,10 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
     case PAGE_MAIN:
         page->title = "A-10 Cuba!";
         add(page, "Continue")->close = true;
+        if (m->can_save) add_page(page, "Save...", PAGE_SAVE);
+        if (m->can_load) add_page(page, "Load...", PAGE_LOAD);
         if (m->can_map) add_action(page, "Tactical map", MENU_MAP);
         if (m->viewing) add_action(page, "Return to the cockpit", MENU_COCKPIT);
-        if (m->can_save) add_action(page, "Save state", MENU_SAVE);
-        if (m->can_load) add_action(page, "Load state", MENU_LOAD);
         add_page(page, "Graphics...", PAGE_GRAPHICS);
         add_page(page, "Sound...", PAGE_SOUND);
         add_page(page, "Controls...", PAGE_CONTROLS);
@@ -224,6 +237,19 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
         add_action(page, "Recenter (Ctrl+R)", MENU_RECENTER);
         break;
     }
+    case PAGE_SAVE:
+        page->title = "Save";
+        page->states = true;
+        add_action(page, "New save", MENU_SAVE);
+        for (int i = 0; i < m->state_count; ++i)
+            if (!m->states[i]->quick) add_state(page, m->states[i], MENU_SAVE);
+        break;
+    case PAGE_LOAD:
+        page->title = "Load";
+        page->states = true;
+        for (int i = 0; i < m->state_count; ++i) add_state(page, m->states[i], MENU_LOAD);
+        if (!page->count) add(page, "Nothing saved in this flight yet");
+        break;
     }
 }
 
@@ -231,6 +257,7 @@ static void push(struct menu *m, enum menu_page page)
 {
     if (m->depth == MENU_DEPTH) return;
     m->stack[m->depth].page = page;
+    m->stack[m->depth].top = 0;
     m->stack[m->depth++].at = 0;
 }
 
@@ -241,12 +268,12 @@ void menu_open(struct menu *m)
     push(m, PAGE_MAIN);
 }
 
-/* What ends a flight has to be selected twice. */
-static bool confirmed(struct menu *m, enum menu_action action)
+/* What loses something has to be done twice in a row. */
+static bool confirmed(struct menu *m, int before, enum menu_action action, const char *question)
 {
-    if (!m->flying || m->confirm == (int)action) return true;
+    if (before == (int)action) return true;
     m->confirm = action;
-    snprintf(m->message, sizeof m->message, "This ends the flight. Select again to do it.");
+    snprintf(m->message, sizeof m->message, "%s", question);
     return false;
 }
 
@@ -256,8 +283,10 @@ enum menu_action menu_key(struct menu *m, enum menu_key key)
     if (!m->depth) return MENU_NOTHING;
     int *at = &m->stack[m->depth - 1].at;
     make_page(m, m->stack[m->depth - 1].page, &page);
-    if (key != MENU_SELECT) m->confirm = 0;
+    int before = m->confirm;
+    m->confirm = 0;
     m->message[0] = 0;
+    if (page.count && *at >= page.count) *at = page.count - 1;
     if (key == MENU_BACK) {
         --m->depth;
         return MENU_NOTHING;
@@ -287,18 +316,50 @@ enum menu_action menu_key(struct menu *m, enum menu_key key)
         settings_set(m->settings, item->setting, value);
         return MENU_CHANGED;
     }
+    m->process = item->state ? item->state->process : 0;
+    if (key == MENU_DELETE && item->state)
+        return confirmed(m, before, MENU_REMOVE, "Delete this state? Press again to do it.")
+               ? MENU_REMOVE : MENU_NOTHING;
     if (key != MENU_SELECT) return MENU_NOTHING;
+    if (item->action == MENU_SAVE) {
+        if (item->state && !confirmed(m, before, MENU_SAVE, "Select again to replace this state."))
+            return MENU_NOTHING;
+        if (!item->state && m->state_count == MENU_STATES) {
+            snprintf(m->message, sizeof m->message, "The list is full. Replace or delete a state.");
+            return MENU_NOTHING;
+        }
+    }
     if (item->close || (item->action >= MENU_MAP && item->action <= MENU_COCKPIT)) m->depth = 0;
     if (item->page >= 0) push(m, (enum menu_page)item->page);
-    if (item->action >= MENU_RESTART && !confirmed(m, item->action)) return MENU_NOTHING;
+    if (item->action >= MENU_RESTART && m->flying &&
+        !confirmed(m, before, item->action, m->state_count
+                   ? "This ends the flight and deletes its saved states. Select again."
+                   : "This ends the flight. Select again to do it.")) return MENU_NOTHING;
     return item->action;
 }
 
 static int page_height(const struct page *page)
 {
+    if (page->states) return FIRST + LINE * STATE_ROWS + FOOT;
     if (!page->line_count) return FIRST + LINE * page->count + FOOT;
     int rows = page->line_count < TEXT_ROWS ? page->line_count : TEXT_ROWS;
     return FIRST + TEXT_LINE * rows + FOOT;
+}
+
+/* The entries that fit: from *TOP, with the selected one among them. */
+static int visible_rows(const struct page *page, int at, int *top)
+{
+    int rows = page->states ? STATE_ROWS : ROWS;
+    if (*top > at) *top = at;
+    if (*top < at - rows + 1) *top = at - rows + 1;
+    if (*top > page->count - rows) *top = page->count - rows;
+    if (*top < 0) *top = 0;
+    return page->count - *top < rows ? page->count - *top : rows;
+}
+
+static int row_width(const struct page *page)
+{
+    return page->states ? MENU_WIDTH - 2 * STATE_LEFT - PICTURE - 12 : WIDTH;
 }
 
 bool menu_point(struct menu *m, int x, int y)
@@ -307,10 +368,12 @@ bool menu_point(struct menu *m, int x, int y)
     if (!m->depth) return false;
     make_page(m, m->stack[m->depth - 1].page, &page);
     int row = y - (MENU_HEIGHT - page_height(&page)) / 2 - FIRST;
-    if (page.line_count || row < 0 || row >= page.count * LINE || x < LEFT || x >= LEFT + WIDTH)
+    int left = page.states ? STATE_LEFT : LEFT, *at = &m->stack[m->depth - 1].at;
+    int *top = &m->stack[m->depth - 1].top, rows = visible_rows(&page, *at, top);
+    if (page.line_count || row < 0 || row >= rows * LINE || x < left || x >= left + row_width(&page))
         return false;
-    if (m->stack[m->depth - 1].at != row / LINE) m->confirm = 0;
-    m->stack[m->depth - 1].at = row / LINE;
+    if (*at != *top + row / LINE) m->confirm = 0;
+    *at = *top + row / LINE;
     return true;
 }
 
@@ -359,6 +422,16 @@ static unsigned long long hash(unsigned long long h, const void *data, size_t si
     return h;
 }
 
+static void draw_picture(struct canvas c, int x, int y, const struct saved_state *state)
+{
+    fill(c, x, y, PICTURE, PICTURE_HIGH, 0xff000000);
+    int left = x * MENU_SCALE + (STATE_WIDTH - state->width) / 2;
+    int top = y * MENU_SCALE + (STATE_HEIGHT - state->height) / 2;
+    for (int j = 0; j < state->height; ++j)
+        memcpy(c.pixels + (top + j) * c.width * MENU_SCALE + left,
+               state->picture + j * state->width, (size_t)state->width * sizeof *state->picture);
+}
+
 void menu_draw(struct menu *m)
 {
     struct page page;
@@ -369,21 +442,30 @@ void menu_draw(struct menu *m)
     if (page.count && at >= page.count) at = m->stack[m->depth - 1].at = page.count - 1;
     unsigned long long now = hash(0xcbf29ce484222325ull, &page, sizeof page);
     now = hash(hash(now, &at, sizeof at), m->message, strlen(m->message));
+    int *first = &m->stack[m->depth - 1].top, rows = visible_rows(&page, at, first);
+    now = hash(now, first, sizeof *first);
+    const struct saved_state *state = page.count ? page.items[at].state : NULL;
+    if (state) now = hash(hash(now, &state->process, sizeof(int)), &state->width, sizeof(int));
     if (m->revision && now == m->drawn) return;
     m->drawn = now;
     ++m->revision;
     memset(m->pixels, 0, sizeof m->pixels);
     int height = page_height(&page), top = (MENU_HEIGHT - height) / 2;
-    int right = LEFT + WIDTH - 12;
-    fill(out, LEFT, top, WIDTH, height, panel_color);
-    fill(out, LEFT, top, WIDTH, TITLE, title_color);
-    print(out, LEFT + 12, (float)top + TITLE / 2.0f, 14, FONT_BOLD, page.title, white);
-    for (int i = 0; i < page.count; ++i) {
+    int left = page.states ? STATE_LEFT : LEFT, width = MENU_WIDTH - 2 * left;
+    int wide = row_width(&page), right = left + wide - 12;
+    fill(out, left, top, width, height, panel_color);
+    fill(out, left, top, width, TITLE, title_color);
+    print(out, (float)left + 12, (float)top + TITLE / 2.0f, 14, FONT_BOLD, page.title, white);
+    if (state) draw_picture(out, left + width - PICTURE - 8, top + FIRST, state);
+    for (int row = 0; row < rows; ++row) {
+        int i = *first + row;
         const struct item *item = &page.items[i];
         char value[48];
-        float y = (float)(top + FIRST + i * LINE) + LINE / 2.0f;
-        if (i == at) fill(out, LEFT + 5, top + FIRST + i * LINE, WIDTH - 10, LINE, cursor_color);
-        print(out, LEFT + 12, y, ITEM_SIZE, FONT_PLAIN, item->text, i == at ? white : text_color);
+        float y = (float)(top + FIRST + row * LINE) + LINE / 2.0f;
+        float size = page.states ? STATE_SIZE : ITEM_SIZE;
+        while (size > 8 && font_width(FONT_PLAIN, size, item->text) > (float)wide - 20) size -= 0.5f;
+        if (i == at) fill(out, left + 5, top + FIRST + row * LINE, wide - 10, LINE, cursor_color);
+        print(out, (float)left + 12, y, size, FONT_PLAIN, item->text, i == at ? white : text_color);
         snprintf(value, sizeof value, item->adjust ? "< %s >" : "%s", item->value);
         print(out, (float)right - font_width(FONT_PLAIN, ITEM_SIZE, value), y, ITEM_SIZE,
               FONT_PLAIN, value, i == at ? bright_color : value_color);
@@ -391,10 +473,13 @@ void menu_draw(struct menu *m)
     for (int i = 0; i < TEXT_ROWS && at + i < page.line_count; ++i)
         print_columns(out, LEFT + 12, top + FIRST + i * TEXT_LINE, TEXT_SIZE, page.columns,
                       page.lines[at + i]);
-    const char *hint = !page.line_count ? "Arrows, Return, Escape"
+    char more[80];
+    snprintf(more, sizeof more, "%d of %d   Delete (gamepad X) removes, Escape goes back", at + 1,
+             page.count);
+    const char *hint = state ? more : !page.line_count ? "Arrows, Return, Escape"
                      : page.line_count > TEXT_ROWS ? "Up and down scroll, Escape goes back"
                      : "Escape goes back";
-    print(out, LEFT + 12, (float)(top + height) - 13, TEXT_SIZE, FONT_PLAIN,
+    print(out, (float)left + 12, (float)(top + height) - 13, TEXT_SIZE, FONT_PLAIN,
           m->message[0] ? m->message : hint, m->message[0] ? bright_color : hint_color);
 }
 

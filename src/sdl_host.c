@@ -34,7 +34,7 @@ static int usage(const char *program, int status)
             "\n"
             "Pause, Alt+M or Start on a gamepad opens the menu with settings, the\n"
             "headset and the way to other missions. Alt+T opens the map of the\n"
-            "running mission, Alt+S saves its state and Alt+L goes back to it.\n"
+            "running mission, Alt+S is a quick save and Alt+L goes back to it.\n"
             "\n"
             "Display:\n"
             "  --fullscreen       fill the desktop at its aspect ratio (Alt+Enter)\n"
@@ -145,6 +145,20 @@ static int count_missions(void)
     for (const char *p = text; p && *p; ++p) count += *p == '\n';
     SDL_free(text);
     return count;
+}
+
+/* What the lists call it. MISSION counts from 1 with the training missions. */
+static void mission_title(int mission, char *text, size_t size)
+{
+    char path[4096];
+    snprintf(text, size, "%s", start_menu_title(mission));
+    if (!game.theater || mission <= TRAINING) return;
+    snprintf(path, sizeof path, "%s/theaters/%s/titles.txt", game.data, game.theater);
+    char *titles = SDL_LoadFile(path, NULL), *line = titles;
+    for (int i = TRAINING + 1; line && i < mission; ++i)
+        if ((line = strchr(line, '\n'))) ++line;
+    if (line) snprintf(text, size, "%d %.*s", mission - TRAINING, (int)strcspn(line, "\n"), line);
+    SDL_free(titles);
 }
 
 /* The Tactical Map. Returns the directory to fly, or null when left or, with
@@ -271,7 +285,7 @@ static int ui_demo(int screen, const char *ui_dir)
 int main(int argc, char **argv)
 {
     static const char *const mirrors[] = {"2d", "left", "right", "both"};
-    struct flight_options flight = {.runner = getenv("A10_PE32_NATIVE_BIN"), .use_qemu = true,
+    struct flight_options flight = {.runner = getenv("A10_PE32_NATIVE_BIN"), .use_qemu = true, .title = mission_title,
                                     .eyes = 1, .eye_offset = A10_EYE_OFFSET};
     struct app_options options = {0};
     const char *screen = "auto", *mirror = NULL;

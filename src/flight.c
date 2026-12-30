@@ -27,7 +27,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { MAX_FRAME = 4096 };
@@ -353,9 +355,11 @@ static struct {
     const struct flight_options *o;
     pid_t child;
     int frames_fd, input_fd, audio_fd, wake_fd;
-    pid_t saved;                /* a copy of the game that waits, or 0 */
-    int saved_mission;
-    bool saving, gone;          /* the game has ended, not its messages */
+    int saving;                 /* SAVE_NEW, SAVE_QUICK, the process to replace, or 0 */
+    int loading;                /* the state that is about to go on */
+    bool quick;                 /* saving for the shortcut */
+    bool shoot;                 /* the first state needs a picture */
+    bool gone;                  /* the game has ended, not its messages */
     pid_t loaded;               /* the copy that says it goes on */
     struct pad_state pad;
     bool held[256];             /* keys and mouse buttons the game sees as down */
@@ -473,9 +477,11 @@ static bool start_runner(void)
     }
     args[n] = NULL;
 
-    /* Descriptors 3 to 7 are for the runner. */
+    /* Descriptors 3 to 7 are for the runner. The last is a socket: a saved
+     * copy looks for its number without taking another's. */
     for (int i = 0; i < 4; ++i) {
-        if (pipe2(pipes[i], O_CLOEXEC | (i == 1 || i == 2 ? O_NONBLOCK : 0)) < 0)
+        if ((i == 3 ? socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pipes[i])
+                    : pipe2(pipes[i], O_CLOEXEC | (i == 1 || i == 2 ? O_NONBLOCK : 0))) < 0)
             return SDL_SetError("Cannot start the game: %s", strerror(errno));
         for (int k = 0; k < 2; ++k) {
             int moved = fcntl(pipes[i][k], F_DUPFD_CLOEXEC, 10);
@@ -519,6 +525,86 @@ static void move_audio(void)
     }
 }
 
+/* ---- The list of saved states, docs/savestates.md ------------------------------ */
+
+static int find_state(int process)
+{
+    for (int i = 0; i < app.menu.state_count; ++i)
+        if (app.menu.states[i]->process == process) return i;
+    return -1;
+}
+
+static void remove_state(int process)
+{
+    int i = find_state(process);
+    if (i < 0) return;
+    /* It is a child of the game, which ignores it, or of this process. */
+    kill(process, SIGKILL);
+    waitpid(process, NULL, 0);
+    if (!i) run.shoot = false;
+    free(app.menu.states[i]);
+    memmove(app.menu.states + i, app.menu.states + i + 1,
+            (size_t)(--app.menu.state_count - i) * sizeof *app.menu.states);
+}
+
+/* Average the picture down. Its pixels are bytes in the order RGBA. */
+static void picture_of_state(const uint32_t *pixels, int width, int height)
+{
+    if (!run.shoot || !app.menu.state_count) return;
+    struct saved_state *state = app.menu.states[0];
+    float scale = SDL_max(1, SDL_max((float)width / STATE_WIDTH, (float)height / STATE_HEIGHT));
+    int w = SDL_max(1, (int)((float)width / scale)), h = SDL_max(1, (int)((float)height / scale));
+    run.shoot = false;
+    for (int y = 0; y < h; ++y) {
+        int top = y * height / h, bottom = SDL_max(top + 1, (y + 1) * height / h);
+        for (int x = 0; x < w; ++x) {
+            int left = x * width / w, right = SDL_max(left + 1, (x + 1) * width / w);
+            uint32_t sum[3] = {0}, n = (uint32_t)((right - left) * (bottom - top));
+            for (int j = top; j < bottom; ++j)
+                for (int i = left; i < right; ++i)
+                    for (int c = 0; c < 3; ++c) sum[c] += pixels[j * width + i] >> 8 * c & 0xff;
+            state->picture[y * w + x] = 0xff000000u | sum[2] / n << 16 | sum[1] / n << 8 | sum[0] / n;
+        }
+    }
+    state->width = w;
+    state->height = h;
+}
+
+static void saved_state(int process)
+{
+    int replaced = run.saving;
+    run.saving = 0;
+    struct saved_state *state = process ? calloc(1, sizeof *state) : NULL;
+    if (!state) {
+        if (process) kill(process, SIGKILL);
+        app_notice("The state could not be saved");
+        return;
+    }
+    for (int i = 0; replaced == SAVE_QUICK && i < app.menu.state_count; ++i)
+        if (app.menu.states[i]->quick) replaced = app.menu.states[i]->process;
+    state->quick = run.quick;
+    if (replaced > 0) remove_state(replaced);
+    state->process = process;
+    state->mission = run.mission;
+    time_t now = time(NULL);
+    strftime(state->when, sizeof state->when, "%Y-%m-%d %H:%M", localtime(&now));
+    if (run.o->title) run.o->title(run.mission, state->where, sizeof state->where);
+    memmove(app.menu.states + 1, app.menu.states,
+            (size_t)app.menu.state_count++ * sizeof *app.menu.states);
+    app.menu.states[0] = state;
+    run.shoot = true;
+    app_notice(state->quick ? "Quick save done" : "State saved");
+}
+
+/* The state that goes on has left a new copy, or 0. */
+static void loaded_state(int process)
+{
+    int i = find_state(run.loading);
+    if (i < 0) return;
+    if (process) app.menu.states[i]->process = process;
+    else remove_state(run.loading);
+}
+
 static enum received bad(const char *what)
 {
     SDL_SetError("The game stopped: %s", what);
@@ -540,13 +626,8 @@ static enum received receive(void)
     }
     if (header[0] == STATE_MESSAGE) {
         run.loaded = (pid_t)header[1];
-        if (header[2]) run.saved = (pid_t)header[2];
-        if (!header[1]) {
-            if (header[2]) run.saved_mission = run.mission;
-            app_notice(header[2] ? "State saved" : "The state could not be saved");
-        }
-        run.saving = false;
-        app.menu.can_load = run.saved > 0;
+        if (header[1]) loaded_state((int)header[2]);
+        else saved_state((int)header[2]);
         return GOT_NOTHING;
     }
     if (header[0] == LIVE_REPORT) {
@@ -592,7 +673,7 @@ static enum received receive(void)
         run.pixels = malloc(size);
         run.mask = malloc(size);
         run.rgba = malloc(size * 4);
-        run.texture = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_ARGB8888,
+        run.texture = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_RGBA32,
                                         SDL_TEXTUREACCESS_STREAMING, run.width, run.height);
         if (!run.texture || !run.pixels || !run.mask || !run.rgba) return bad("out of memory");
         SDL_SetTextureScaleMode(run.texture, SDL_SCALEMODE_NEAREST);
@@ -622,7 +703,7 @@ static enum received receive_within(int timeout)
         SDL_ClearError();
         return GOT_END;
     }
-    run.gone = run.saved > 0 && waitpid(run.child, NULL, WNOHANG) == run.child;
+    run.gone = app.menu.state_count && waitpid(run.child, NULL, WNOHANG) == run.child;
     return ready < 0 && errno != EINTR ? bad(strerror(errno)) : GOT_NOTHING;
 }
 
@@ -632,6 +713,7 @@ static bool show_frame(void)
     SDL_FRect dest;
     if (!run.width) return true;
     fit_frame(app.renderer, run.width, run.height, run.o->eyes);
+    if (run.shoot && app.gl) gl_flight_capture(app.gl, picture_of_state);
     if (app_window_mirrors()) return true;      /* vr_frame shows the window */
     if (run.live) {
         GlOverlay overlays[3];
@@ -645,8 +727,9 @@ static bool show_frame(void)
     }
     for (size_t i = 0; i < (size_t)run.width * (size_t)run.height; i++) {
         const unsigned char *c = run.palette + run.pixels[i] * 4;
-        run.rgba[i] = 0xff000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
+        run.rgba[i] = 0xff000000u | (uint32_t)c[2] << 16 | (uint32_t)c[1] << 8 | c[0];
     }
+    if (run.shoot) picture_of_state(run.rgba, run.width, run.height);
     SDL_UpdateTexture(run.texture, NULL, run.rgba, run.width * 4);
     SDL_SetRenderDrawColor(app.renderer, 0, 0, 0, 255);
     SDL_RenderClear(app.renderer);
@@ -694,7 +777,7 @@ static bool native_screen(void)
     const char *ui_dir = run.o->ui_dir;
     int value = -2, got = -1;
     run.screen[0] = 0;
-    run.saving = false;
+    run.saving = 0;
     release_all();
     app.menu_opened = NULL;     /* the runner is waiting for the answer */
     app.redraw = NULL;
@@ -751,26 +834,41 @@ static bool native_screen(void)
     return true;
 }
 
-/* ---- Saved states ------------------------------------------------------------- */
+/* ---- Saving and loading ------------------------------------------------------- */
 
 static void save_state(void)
 {
-    app.save_state = false;
+    int wanted = app.save_state;
+    bool quick = wanted == SAVE_QUICK, full = app.menu.state_count == MENU_STATES;
+    app.save_state = 0;
     if (run.saving || !app.menu.can_save) return;
+    for (int i = 0; quick && i < app.menu.state_count; ++i) full &= !app.menu.states[i]->quick;
+    if (full && wanted <= 0) {
+        app_notice("No room: delete a saved state in the menu");
+        return;
+    }
     /* No key should be down when it is loaded. */
     release_all();
-    run.saving = true;
-    send_input(run.input_fd, INPUT_OPTION, OPTION_SAVE, (uint32_t)SDL_max(run.saved, 0));
+    run.saving = wanted;
+    run.quick = quick;
+    send_input(run.input_fd, INPUT_OPTION, OPTION_SAVE, 0);
     pad_refresh(&run.pad);
 }
 
-/* End the game and let the saved copy go on. */
+/* End the game and let the copy app.load_state go on. */
 static bool load_state(void)
 {
     unsigned char rest[4096];
     struct pollfd in = {run.frames_fd, POLLIN, 0};
+    int found = find_state(app.load_state);
     app.request = APP_GO_ON;
-    if (!run.saved || run.saving) return true;
+    if (found < 0 || run.saving) return true;
+    const struct saved_state *state = app.menu.states[found];
+    if (waitpid(state->process, NULL, WNOHANG) == state->process || kill(state->process, 0) != 0) {
+        remove_state(state->process);
+        app_notice("This state is gone");
+        return true;
+    }
     release_all();
     if (!run.gone) {
         kill(run.child, SIGKILL);
@@ -782,18 +880,20 @@ static bool load_state(void)
     if (app.audio) SDL_ClearAudioStream(app.audio);
     if (app.mailbox) __atomic_store_n(&app.mailbox->state, VR_IDLE, __ATOMIC_RELEASE);
     vr_forget_scene();
-    run.child = run.saved;
-    run.saved = run.loaded = 0;
+    run.child = run.loading = state->process;
+    run.mission = state->mission;
+    run.loaded = 0;
     run.gone = run.paused = false;
     run.screen[0] = 0;
-    app.menu.viewing = app.menu.can_load = false;
-    if (write(run.wake_fd, "", 1) != 1) return SDL_SetError("The saved state is gone.");
+    app.menu.viewing = false;
+    uint32_t number = (uint32_t)state->process;
+    if (write(run.wake_fd, &number, sizeof number) != sizeof number)
+        return SDL_SetError("The saved state is gone.");
     Uint64 end = SDL_GetTicks() + 5000;
     while (!run.loaded) {
         if (receive_within(100) == GOT_END || SDL_GetTicks() > end)
             return SDL_SetError("The saved state cannot be loaded.");
     }
-    run.mission = run.saved_mission;
     run.polygons = run.window_w = -1;
     sync_options();
     send_input(run.input_fd, INPUT_JOY_PRESENT, run.pad.pad != NULL, 0);
@@ -844,7 +944,7 @@ static const uint32_t *map_report(size_t *words, int *units, bool *ended)
         enum received got = receive();
         *ended = got == GOT_END || got == GOT_SCREEN;
     }
-    *ended |= run.gone || (run.saved > 0 && waitpid(run.child, NULL, WNOHANG) == run.child &&
+    *ended |= run.gone || (app.menu.state_count && waitpid(run.child, NULL, WNOHANG) == run.child &&
                            (run.gone = true));
     *words = run.report_size;
     *units = run.report_units;
@@ -947,7 +1047,7 @@ static bool save_last(const char *path)
         return shot && SDL_SaveBMP(shot, path);
     }
     if (run.live) return true;  /* show_frame has saved it */
-    shot = SDL_CreateSurfaceFrom(run.width, run.height, SDL_PIXELFORMAT_ARGB8888, run.rgba,
+    shot = SDL_CreateSurfaceFrom(run.width, run.height, SDL_PIXELFORMAT_RGBA32, run.rgba,
                                  run.width * 4);
     ok = shot && SDL_SaveBMP(shot, path);
     SDL_DestroySurface(shot);
@@ -999,7 +1099,8 @@ bool flight_run(const struct flight_options *options, int *mission)
     if (options->keep_loadout && options->ui_dir && loaded == options->mission - 1) run.replay = 2;
     run.words = malloc(LIVE_WORDS * sizeof *run.words);
     run.report = malloc(LIVE_WORD_LIMIT * sizeof *run.report);
-    app.open_map = app.to_cockpit = app.save_state = false;
+    app.open_map = app.to_cockpit = false;
+    app.save_state = 0;
     if (!run.words || !run.report) return SDL_SetError("out of memory");
     SDL_SyncWindow(app.window);
     SDL_ClearError();
@@ -1007,6 +1108,8 @@ bool flight_run(const struct flight_options *options, int *mission)
     if (ok) {
         app.menu_opened = menu_opened;
         app.redraw = redraw;
+        app.remove_state = remove_state;
+        app.menu.can_load = true;
         app_hooks.free_stick = true;
         pad_refresh(&run.pad);
         ok = loop();
@@ -1020,10 +1123,7 @@ bool flight_run(const struct flight_options *options, int *mission)
         kill(run.child, SIGTERM);
         waitpid(run.child, NULL, 0);
     }
-    if (run.saved > 0) {
-        kill(run.saved, SIGKILL);
-        waitpid(run.saved, NULL, 0);
-    }
+    while (app.menu.state_count) remove_state(app.menu.states[0]->process);
     if (run.wake_fd) close(run.wake_fd);
     if (run.frames_fd) close(run.frames_fd);
     if (run.input_fd) close(run.input_fd);

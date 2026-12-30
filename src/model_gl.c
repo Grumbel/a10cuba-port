@@ -320,6 +320,7 @@ struct GlView {
     GlOverlay overlays[4];
     int noverlays;
     unsigned overlay_tex[3], overlay_revision[3];
+    void (*capture)(const uint32_t *pixels, int width, int height);
 };
 
 static int load_procs(GlView *v, int need_vao)
@@ -1482,9 +1483,30 @@ void gl_flight_overlay(GlView *v, const GlOverlay *overlays, int count)
     for (int i = 0; i < v->noverlays; ++i) v->overlays[i] = overlays[i];
 }
 
+void gl_flight_capture(GlView *v, void (*done)(const uint32_t *pixels, int width, int height))
+{
+    v->capture = done;
+}
+
+static void capture(GlView *v)
+{
+    int w, h;
+    void (*done)(const uint32_t *, int, int) = v->capture;
+    v->capture = NULL;
+    if (!SDL_GetWindowSizeInPixels(v->window, &w, &h)) return;
+    SDL_Surface *surface = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) return;
+    v->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    v->gl.ReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, surface->pixels);
+    if (gl_ok(v, "flight readback") == 0 && SDL_FlipSurface(surface, SDL_FLIP_VERTICAL))
+        done(surface->pixels, w, h);
+    SDL_DestroySurface(surface);
+}
+
 void gl_flight_draw_overlay(GlView *v)
 {
     int w, h;
+    if (v->capture) capture(v);
     if (!v->noverlays || !SDL_GetWindowSizeInPixels(v->window, &w, &h)) return;
     bind_vao(v);
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
