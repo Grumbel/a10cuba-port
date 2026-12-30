@@ -38,7 +38,8 @@ enum live_unit {
 };
 
 enum live_flag {
-    LIVE_FRIEND = 1, LIVE_EDITABLE = 2, LIVE_VISIBLE = 4, LIVE_AUTOPILOT = 8, LIVE_PLAYER = 16
+    LIVE_FRIEND = 1, LIVE_EDITABLE = 2, LIVE_VISIBLE = 4, LIVE_AUTOPILOT = 8, LIVE_PLAYER = 16,
+    LIVE_FREE = 32              /* the player can take it over */
 };
 
 enum live_order {
@@ -47,7 +48,8 @@ enum live_order {
     LIVE_SET_AUTOPILOT, /* value: on */
     LIVE_VIEW,          /* look at the unit */
     LIVE_COCKPIT,       /* back into the player's aircraft */
-    LIVE_SET_SPEED      /* value: LIVE_SPEED */
+    LIVE_SET_SPEED,     /* value: LIVE_SPEED */
+    LIVE_TAKE_OVER      /* become the pilot of the unit */
 };
 
 #endif

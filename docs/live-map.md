@@ -30,7 +30,7 @@ first. Mac and Cuba have the same offsets.
 | `+0x2c` | `setWaypoints(Point3DL *, current, count)` copies the points | `0x100331c0` | yes |
 | `+0x30` | `nextWaypoint()` | `0x10033290` | yes |
 | `+0x34` | `initialPoint(Point3DL *)` position or runway end | `0x100332d0` | |
-| `+0x38` | `setTacan(on)` autopilot along the path | `0x10033330` | off |
+| `+0x38` | `setTacan(on)` follow the path; creates a missing pilot | `0x10033330` | yes |
 | `+0x3c` | `getTacan()` | `0x100333f0` | yes |
 | `+0x40` | set by the application: `TacanChanged(unit, waypoint)` | called at `0x10007f7f` | |
 
@@ -80,11 +80,18 @@ last one the current waypoint is 0 and the autopilot is off.
 - `visit` shows the unit in chase view. After `unvisit` the view is black.
   `haunt` alone does nothing, since the person still has this user: call
   `exorcise` first.
-- **Take command:** `newPerson`, `embark`, `haunt` puts the player in the
-  cockpit of another flying A-10; `haunt` with the first person returns.
-  `setTacan(0)` releases its autopilot. The autopilot light stayed lit.
-  **Not shown:** flying it. Neither keypad keys nor a simulated joystick had
-  an effect, and the same input was not tried in the player's own aircraft.
+- **Take command:** `exorcise(person)`, `embark(person, unit)`, `haunt(user,
+  person)`. `embark` alone moves the person, but view keys and controls stay
+  dead. Tried with flying and parked A-10s, and back again.
+- **Two autopilot bits** in the word at `+0x188` of an aircraft: bit 0 is the
+  autopilot with the lamp in the cockpit (key A, `0x1005b830`), bit 1 follows
+  the path. The stick works when bit 0 is clear. `setTacan` changes both for a
+  computer pilot, but only bit 1 for a person with a view. In "Training:
+  Takeoff" an A-10 was taken over at 3000 ft and the autopilot switched off:
+  the mouse to the right banked it, the mouse back made it climb.
+- After `embark` the old aircraft has no pilot. `setTacan(0)`, `setTacan(1)`
+  gives it a computer pilot who follows the path; the first call is needed since
+  nothing happens if bit 1 is set already.
 
 ## Saving a mission
 

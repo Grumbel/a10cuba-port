@@ -818,6 +818,7 @@ static void map_order(enum live_order order, uint32_t unit, uint32_t value,
         send_record(run.input_fd, INPUT_LIVE_DATA, words[i], i + 1 < size ? words[i + 1] : 0,
                     i + 2 < size ? words[i + 2] : 0);
     }
+    if (order == LIVE_TAKE_OVER) app_notice("A: autopilot on or off");
     send_record(run.input_fd, INPUT_LIVE_ORDER, (uint32_t)order | (uint32_t)size << 8, unit, value);
 }
 

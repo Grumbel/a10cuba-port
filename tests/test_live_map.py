@@ -24,7 +24,7 @@ LATE = {late}
 SIZE, V1, V2, ALT = {symbols}
 out, log = os.fdopen(3, "wb"), open({log!r}, "a")
 units = {{5: ["a10", 1 | 2 | 4 | 16, 0, []],
-         6: ["f15", 1 | 2 | 4 | 8, 1, [(-90000, 8000, 0), (90000, 8000, 0), (0, 8000, 90000)]],
+         6: ["f15", 1 | 2 | 4 | 8 | 32, 1, [(-90000, 8000, 0), (90000, 8000, 0), (0, 8000, 90000)]],
          7: ["mig29", 4, 0, []]}}
 places = {{5: (0, 0, 0), 6: (-120000, 8000, 30000), 7: (150000, 90, 150000)}}
 script = {{5: [], 6: [V1, ALT | 1 << 16, 800], 7: []}}
@@ -137,6 +137,13 @@ class LiveMapTest(unittest.TestCase):
                        "wait 20\nquit\nwait 3\nquit\n")
         self.assertEqual([line[:3] for line in got if line[0] == "order"],
                          [["order", "4", "7"], ["order", "5", "0"]])
+
+    def test_take_over(self):
+        # Not the own aircraft (5) and no enemy (7).
+        got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey T\nkey Tab\nkey Tab\nkey T\nwait 3\n"
+                       "key Tab\nkey Tab\nwait 3\npad rightstick\nwait 20\nquit\nwait 3\nquit\n")
+        self.assertEqual([line[:3] for line in got if line[0] == "order"], [["order", "7", "6"]])
+        self.assertIn(["map", "0"], got)
 
     def test_enemies_cannot_be_edited(self):
         got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey Tab\nkey Tab\nkey Delete\nkey A\nkey N\n"

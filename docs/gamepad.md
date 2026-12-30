@@ -49,7 +49,8 @@ On the Tactical Map the left stick moves a pointer, A clicks and drags, Y adds
 a waypoint, X deletes it, LB and RB change the mission, the right stick pans,
 the triggers zoom at the pointer, the D-pad selects units (left, right) and
 waypoints (up, down) and B leaves. During a mission LB pauses, RB changes the
-speed and a click of the left stick looks at the unit.
+speed, a click of the left stick looks at the unit and one of the right stick
+takes it over.
 
 Keyboard and mouse events are also posted as `WM_KEYDOWN`, `WM_KEYUP`,
 `WM_CHAR` and mouse messages to the focus window, besides updating

@@ -14,7 +14,8 @@ typedef int32_t s32;
 enum {
     WAYINFO = 0xbe62c, SIMINFO = 0xb11cc, MAPINFO = 0xc3348, SCENARIO = 0xbe5f8,
     DATABASE = 0xb1ab8, LOCAL_PERSON = 0xc32a8, LABELS = 0xbe3f0,
-    SCAN_CHITS = 0x32690, GET_NAME = 0x13630, FIND_PERSON = 0x74cd0, FIND_UNIT = 0x1dc30
+    SCAN_CHITS = 0x32690, GET_NAME = 0x13630, FIND_PERSON = 0x74cd0, FIND_UNIT = 0x1dc30,
+    SET_AUTOPILOT = 0x5b830
 };
 enum {
     WAY_UNIT = 0x14, WAY_MAY_EDIT = 0x18, WAY_GET_SCRIPT = 0x20, WAY_SET_SCRIPT = 0x24,
@@ -22,7 +23,8 @@ enum {
     WAY_GET_AUTOPILOT = 0x3c
 };
 enum {
-    SIM_SPEED = 0x4a, SIM_HAUNT = 0x126, SIM_EXORCISE = 0x12a, SIM_MAY_VISIT = 0x12e, SIM_VISIT = 0x136,
+    SIM_SPEED = 0x4a, SIM_HAUNT = 0x126, SIM_EXORCISE = 0x12a, SIM_MAY_VISIT = 0x12e, SIM_MAY_EMBARK = 0x132,
+    SIM_EMBARK = 0x152, SIM_VISIT = 0x136,
     SIM_UNVISIT = 0x13a, SIM_IS_FRIENDLY = 0x13e
 };
 enum { MAP_CHIT = 0x14, MAP_CHIT_DELETED = 0x18 };
@@ -41,7 +43,8 @@ static unsigned first_record, record_count;
 static u32 order_words[LIVE_ORDER_LIMIT];
 static u32 done, viewed, own_person, own_user;
 static u32 report[3 + LIVE_WORD_LIMIT];
-static u32 report_size, report_units, player;
+enum { PARKED = 40 };      /* knots */
+static u32 report_size, report_units, player, player_knots;
 
 static u32 load(u32 address)
 {
@@ -73,10 +76,15 @@ static u32 local_person(void)
     return ((call1)((u32)sim + FIND_PERSON))(global(LOCAL_PERSON));
 }
 
-static int unit_exists(u32 unit)
+static u32 find_unit(u32 unit)
 {
     return ((u32 (__attribute__((fastcall)) *)(u32, u32, u32))((u32)sim + FIND_UNIT))(
-        global(DATABASE), 0, unit) != 0;
+        global(DATABASE), 0, unit);
+}
+
+static int unit_exists(u32 unit)
+{
+    return find_unit(unit) != 0;
 }
 
 void pe32_map_open(int open)
@@ -163,6 +171,51 @@ static void view(u32 unit)
     tell = 1;
 }
 
+/* Bit 0: the autopilot in the cockpit, bit 1: it follows the path. Without
+ * bit 0 the aircraft obeys the stick. Returns 0 if UNIT is no aircraft. */
+static u32 autopilot_flags(u32 unit)
+{
+    u32 found = find_unit(unit);
+    return found && (*(const u16 *)(found + 0x88) & 0xf800) == 0x800 ? found + 0x188 : 0;
+}
+
+/* For UNIT, which has to be the unit of the way functions. They change only
+ * bit 1 if a person with a view flies it. */
+static void set_autopilot(u32 unit, u32 on)
+{
+    ((call1)way(WAY_SET_AUTOPILOT))(on);
+    if (unit == player && autopilot_flags(unit)) {
+        ((u32 (__attribute__((fastcall)) *)(u32, u32, u32))((u32)sim + SET_AUTOPILOT))(
+            find_unit(unit), 0, on);
+    }
+}
+
+static void take_over(u32 unit)
+{
+    u32 left = player, knots = player_knots;
+    if (unit == left || !(u16)((call1)siminfo(SIM_MAY_EMBARK))(unit)) return;
+    to_cockpit();
+    u32 person = global(LOCAL_PERSON), found = local_person();
+    u32 user = found ? load(found + 0xe) : 0;
+    if (!user) return;
+    /* The view and the controls stay with the old aircraft until the person
+     * gets the user again. */
+    ((call1)siminfo(SIM_EXORCISE))(person);
+    ((call2)siminfo(SIM_EMBARK))(person, unit);
+    ((call2)siminfo(SIM_HAUNT))(user, person);
+    player = unit;
+    tell = 1;
+    /* An aircraft in flight needs a new pilot. This creates one, but the
+     * autopilot is only switched on if it was off. */
+    if (knots > PARKED && left && autopilot_flags(left)) {
+        u32 before = way(WAY_UNIT);
+        store(global(WAYINFO) + WAY_UNIT, left);
+        ((call1)way(WAY_SET_AUTOPILOT))(0);
+        ((call1)way(WAY_SET_AUTOPILOT))(1);
+        store(global(WAYINFO) + WAY_UNIT, before);
+    }
+}
+
 static void carry_out(const u32 record[4], const u32 *words)
 {
     u32 order = record[1] & 0xff, count = record[1] >> 8, unit = record[2], value = record[3];
@@ -175,13 +228,15 @@ static void carry_out(const u32 record[4], const u32 *words)
         return;
     } else if (order == LIVE_VIEW) {
         view(unit);
+    } else if (order == LIVE_TAKE_OVER) {
+        take_over(unit);
     } else {
         u32 before = way(WAY_UNIT);
         store(global(WAYINFO) + WAY_UNIT, unit);
         if ((u16)((call0)way(WAY_MAY_EDIT))()) {
             if (order == LIVE_SET_PATH) set_path(unit, words, count);
             if (order == LIVE_NEXT) ((call0)way(WAY_NEXT))();
-            if (order == LIVE_SET_AUTOPILOT) ((call1)way(WAY_SET_AUTOPILOT))(value != 0);
+            if (order == LIVE_SET_AUTOPILOT) set_autopilot(unit, value != 0);
         }
         store(global(WAYINFO) + WAY_UNIT, before);
     }
@@ -233,9 +288,9 @@ static void __attribute__((cdecl)) add_unit(const u8 *chit, const char *unused)
     u[LIVE_AHEAD_X] = (u32)(s32)(int16_t)load(at + 0x1a);
     u[LIVE_AHEAD_Z] = (u32)(s32)(int16_t)load(at + 0x1e);
     u[LIVE_KNOTS] = load(at + 0x2c);
-    if (u[LIVE_NUMBER] == player) u[LIVE_FLAGS] = LIVE_PLAYER;
     if (load(at + 0x30) && load(at + 0x30) == local_person()) {
         player = u[LIVE_NUMBER];
+        player_knots = u[LIVE_KNOTS];
         u[LIVE_FLAGS] = LIVE_PLAYER;
     }
     const char *name = (const char *)((u32 (__attribute__((stdcall)) *)(u32))
@@ -259,7 +314,13 @@ static u32 add_path(u32 *u, u32 at)
     if ((u16)((call1)siminfo(SIM_MAY_VISIT))(u[LIVE_NUMBER])) u[LIVE_FLAGS] |= LIVE_VISIBLE;
     if (!(u16)((call0)way(WAY_MAY_EDIT))()) return at;
     u[LIVE_FLAGS] |= LIVE_EDITABLE;
-    if ((u16)((call0)way(WAY_GET_AUTOPILOT))()) u[LIVE_FLAGS] |= LIVE_AUTOPILOT;
+    if (!(u[LIVE_FLAGS] & LIVE_PLAYER) &&
+        (u16)((call1)siminfo(SIM_MAY_EMBARK))(u[LIVE_NUMBER])) u[LIVE_FLAGS] |= LIVE_FREE;
+    u32 flags = autopilot_flags(u[LIVE_NUMBER]);
+    if ((u16)((call0)way(WAY_GET_AUTOPILOT))() &&
+        (!(u[LIVE_FLAGS] & LIVE_PLAYER) || (flags && load(flags) & 1))) {
+        u[LIVE_FLAGS] |= LIVE_AUTOPILOT;
+    }
     u32 count = (u8)((call2)way(WAY_GET_POINTS))((u32)&points, (u32)&current);
     u32 tokens = (u8)((call1)way(WAY_GET_SCRIPT))((u32)&script);
     if (!count || !points || count > LIVE_POINT_LIMIT || at + 3 * count > LIVE_WORD_LIMIT)

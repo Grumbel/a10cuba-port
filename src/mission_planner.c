@@ -38,7 +38,7 @@ typedef struct {
 typedef enum {
     DO_NONE, DO_MISSION, DO_UNIT, DO_POINT, DO_STEP, DO_TOGGLE, DO_NEW, DO_DELETE,
     DO_SAVE, DO_FLY, DO_ENEMIES, DO_GRID, DO_FOLLOW,
-    DO_PAUSE, DO_SPEED, DO_VIEW, DO_COCKPIT, DO_NEXT, DO_AUTOPILOT,
+    DO_PAUSE, DO_SPEED, DO_VIEW, DO_COCKPIT, DO_NEXT, DO_AUTOPILOT, DO_TAKE_OVER,
 } Action;
 
 typedef struct {
@@ -991,6 +991,10 @@ static float draw_live_unit(Planner *p, float x, float y)
         button(p, x + 220, y, 132, info->flags & LIVE_AUTOPILOT ? "Autopilot on" : "Autopilot off",
                DO_AUTOPILOT, NULL, 0, (info->flags & LIVE_AUTOPILOT) != 0);
     }
+    if (info->flags & LIVE_FREE) {
+        y += BUTTON + 4;
+        button(p, x, y, 128, "Take it over", DO_TAKE_OVER, NULL, 0, false);
+    }
     return y + BUTTON + 10;
 }
 
@@ -1052,12 +1056,12 @@ static const char *help(const Planner *p)
 {
     if (p->pad) {
         return p->live ? "A: select, drag   Y: add waypoint   X: delete   LB: pause   RB: speed   "
-                         "LT RT: zoom   L click: look at it   B: back"
+                         "LT RT: zoom   L click: look at it   R click: take over   B: back"
                        : "A: select, drag   Y: add waypoint   X: delete   LB RB: mission   "
                          "LT RT: zoom   D-pad: next unit, waypoint   B: back";
     }
     return p->live ? "Drag waypoints   Shift+click: add   Delete: remove   Wheel: zoom   "
-                     "Space: pause   V: look at it   Esc: back to the flight"
+                     "Space: pause   V: look at it   T: take over   Esc: back"
                    : "Drag waypoints   Shift+click: add   Delete: remove   Wheel: zoom   "
                      "Drag the map: pan   Tab: next unit   Esc: leave";
 }
@@ -1345,6 +1349,13 @@ static void press(Planner *p, const Button *b)
             p->running = false;
         }
         break;
+    case DO_TAKE_OVER:
+        if (info && (info->flags & LIVE_FREE)) {
+            commit(p);
+            order(p, LIVE_TAKE_OVER, 0);
+            p->running = false;
+        }
+        break;
     case DO_COCKPIT:
         commit(p);
         p->live->order(LIVE_COCKPIT, 0, 0, NULL, 0);
@@ -1542,6 +1553,7 @@ static void key_down(Planner *p, SDL_Keycode key, bool ctrl)
     case SDLK_3: b.action = live ? DO_SPEED : DO_NONE; b.arg = 2; break;
     case SDLK_V: b.action = live ? DO_VIEW : DO_NONE; break;
     case SDLK_C: b.action = live ? DO_COCKPIT : DO_NONE; break;
+    case SDLK_T: b.action = live ? DO_TAKE_OVER : DO_NONE; break;
     case SDLK_N: b.action = live ? DO_NEXT : DO_NONE; break;
     case SDLK_A: b.action = live ? DO_AUTOPILOT : DO_NONE; break;
     case SDLK_HOME: frame_mission(p); p->follow = false; return;
@@ -1578,6 +1590,7 @@ static void pad_down(Planner *p, int pressed)
         key_down(p, !live ? SDLK_PAGEDOWN : p->now.speed == 2 ? SDLK_1 : SDLK_3, false);
         break;
     case SDL_GAMEPAD_BUTTON_LEFT_STICK: key_down(p, SDLK_V, false); break;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: key_down(p, SDLK_T, false); break;
     case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: step_unit(p, 1); break;
     case SDL_GAMEPAD_BUTTON_DPAD_LEFT: step_unit(p, -1); break;
     case SDL_GAMEPAD_BUTTON_DPAD_UP: step_point(p, -1); break;

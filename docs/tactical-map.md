@@ -64,6 +64,7 @@ are now. The mission stands still at first; `Esc` returns to the flight.
 |---|---|
 | `Space` / `1` / `3` | pause or go on / normal / triple speed |
 | `V`, "Look at it" | leave the map and watch the unit from outside |
+| `T`, "Take it over" | become the pilot of this friendly A-10; the simulator allows no other type |
 | `C`, "Cockpit" | back into your own aircraft, also in the menu |
 | `N` | let the aircraft skip to its next waypoint |
 | `A` | its autopilot |
@@ -77,7 +78,12 @@ back with a new waypoint.
 
 Speed returns to normal when the map closes. If the unit you are watching is
 destroyed, you are back in the cockpit. A parked unit can be hidden by its
-shelter. You cannot take over another aircraft.
+shelter.
+
+After taking over an aircraft in flight its autopilot is still on, as the green
+lamp in the cockpit shows. Press `A` to fly it yourself. The aircraft you leave
+in the air gets a computer pilot, one on the ground stays there. You can go back
+the same way.
 
 The interface behind it is described in [live-map.md](live-map.md).
 
