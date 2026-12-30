@@ -14,7 +14,7 @@
 
 struct app app = {.mailbox_fd = -1};
 
-static uint32_t side_pixels[2][MENU_SIDE_WIDTH * MENU_HEIGHT];
+static uint32_t side_pixels[2][MENU_SIDE_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
 static bool menu_wanted, told;
 static char notice[96];         /* first message of the next menu */
 static SDL_Keycode swallowed;   /* the key that closed the menu, until it is up */
@@ -374,6 +374,8 @@ void app_headset_frame(SDL_Renderer *dialog)
     }
     if (app.menu.depth) {
         picture.menu[VR_MENU] = app.menu.pixels;
+        picture.revision[VR_MENU] = app.menu.revision;
+        picture.revision[VR_MENU_LEFT] = picture.revision[VR_MENU_RIGHT] = 1;
         picture.menu[VR_MENU_LEFT] = side_pixels[0];
         picture.menu[VR_MENU_RIGHT] = side_pixels[1];
     }
@@ -416,11 +418,13 @@ int app_overlays(GlOverlay out[3])
     if (!app.menu.depth) return 0;
     SDL_FRect at = menu_place();
     float side = at.w * MENU_SIDE_WIDTH / MENU_WIDTH;
-    out[0] = (GlOverlay){app.menu.pixels, MENU_WIDTH, MENU_HEIGHT, at};
+    out[0] = (GlOverlay){app.menu.pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,
+                         app.menu.revision, at};
     if (at.x < side) return 1;
     for (int i = 0; i < 2; ++i) {
         SDL_FRect beside = {i ? at.x + at.w : at.x - side, at.y, side, at.h};
-        out[1 + i] = (GlOverlay){side_pixels[i], MENU_SIDE_WIDTH, MENU_HEIGHT, beside};
+        out[1 + i] = (GlOverlay){side_pixels[i], MENU_SIDE_WIDTH * MENU_SCALE,
+                                 MENU_HEIGHT * MENU_SCALE, 1, beside};
     }
     return 3;
 }
@@ -604,24 +608,31 @@ static void menu_event(const SDL_Event *e)
     }
 }
 
+/* The picture of a screen, over the whole window. */
+static void draw_still(SDL_Texture *still)
+{
+    SDL_RendererLogicalPresentation mode;
+    int w, h;
+    SDL_GetRenderLogicalPresentation(app.renderer, &w, &h, &mode);
+    SDL_SetRenderLogicalPresentation(app.renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+    SDL_RenderTexture(app.renderer, still, NULL, NULL);
+    SDL_SetRenderLogicalPresentation(app.renderer, w, h, mode);
+}
+
 void app_run_menu(void)
 {
     SDL_Texture *still = NULL;
-    SDL_FRect whole = {0};
     bool pointer = SDL_CursorVisible();
     if (!menu_wanted || app.request != APP_GO_ON) return;
     menu_wanted = false;
     if (!app.redraw) {
         /* The screen has just drawn its picture. */
         SDL_RendererLogicalPresentation mode;
-        SDL_FRect bounds;
         int w, h;
-        SDL_GetRenderLogicalPresentationRect(app.renderer, &bounds);
         SDL_GetRenderLogicalPresentation(app.renderer, &w, &h, &mode);
-        whole = (SDL_FRect){0, 0, mode == SDL_LOGICAL_PRESENTATION_DISABLED ? bounds.w : (float)w,
-                            mode == SDL_LOGICAL_PRESENTATION_DISABLED ? bounds.h : (float)h};
-        SDL_Rect rect = {(int)bounds.x, (int)bounds.y, (int)bounds.w, (int)bounds.h};
-        SDL_Surface *surface = SDL_RenderReadPixels(app.renderer, &rect);
+        SDL_SetRenderLogicalPresentation(app.renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+        SDL_Surface *surface = SDL_RenderReadPixels(app.renderer, NULL);
+        SDL_SetRenderLogicalPresentation(app.renderer, w, h, mode);
         still = surface ? SDL_CreateTextureFromSurface(app.renderer, surface) : NULL;
         SDL_DestroySurface(surface);
     }
@@ -642,9 +653,7 @@ void app_run_menu(void)
         if (app.redraw) {
             app.redraw();
         } else {
-            SDL_SetRenderDrawColor(app.renderer, 0, 0, 0, 255);
-            SDL_RenderClear(app.renderer);
-            SDL_RenderTexture(app.renderer, still, NULL, &whole);
+            draw_still(still);
             app_headset_frame(app.renderer);
             app_draw_overlays();
             app_save_snapshot();

@@ -40,9 +40,4 @@ int ui_weapons_screen(SDL_Renderer *renderer, const char *ui_dir,
 int ui_pause_map_screen(SDL_Renderer *renderer, const char *ui_dir, int mission,
                         int *value);
 
-/* Draw P wrapped at COLUMNS characters, ROWS lines from line FIRST on.
- * Returns the number of lines the whole text takes. */
-int ui_wrap_text(SDL_Renderer *renderer, const char *p, float x, float y,
-                 int columns, int first, int rows);
-
 #endif

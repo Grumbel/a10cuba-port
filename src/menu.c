@@ -10,12 +10,17 @@
 #include <string.h>
 
 enum {
-    LINE = 16, LEFT = 40, WIDTH = MENU_WIDTH - 2 * LEFT, TITLE = 22, FIRST = 32,
-    MAX_ITEMS = 12, TEXT_LINE = 13, TEXT_ROWS = 20, MAX_LINES = 40, LINE_CHARS = 64
+    LINE = 22, LEFT = 40, WIDTH = MENU_WIDTH - 2 * LEFT, TITLE = 24, FIRST = 34, FOOT = 30,
+    MAX_ITEMS = 12, TEXT_LINE = 14, TEXT_ROWS = 20, MAX_LINES = 40, LINE_CHARS = 96
 };
 
+static const float ITEM_SIZE = 13, TEXT_SIZE = 10.5f, SIDE_SIZE = 10;
+/* Where the columns of a page of text begin. */
+static const int key_columns[] = {0, 90, 0, 0, 0}, pad_columns[] = {0, 62, 144, 226, 306},
+                 side_columns[] = {0, 72, 0, 0, 0}, side_pad_columns[] = {0, 48, 136, 0, 0};
+
 /* 0xAABBGGRR */
-static const uint32_t panel_color = 0xe0202818, title_color = 0xff2c5c34,
+static const uint32_t panel_color = 0xf0202818, title_color = 0xff2c5c34,
                       cursor_color = 0xff386c40, white = 0xffffffff, text_color = 0xffc8d8cc,
                       value_color = 0xffa8c0ac, hint_color = 0xff88a08c, bright_color = 0xff70e0ff;
 
@@ -33,37 +38,38 @@ struct page {
     struct item items[MAX_ITEMS];
     int count;
     /* Pages of text have lines instead of items. */
-    char lines[MAX_LINES][LINE_CHARS];
+    char lines[MAX_LINES][LINE_CHARS];  /* columns end with a tab */
     int line_count;
+    const int *columns;
 };
 
 static const char *const keyboard[] = {
-    "Mouse       pitch and roll",
-    "+  -        throttle",
-    "Shift < >   rudder",
-    "G           landing gear",
-    "F  D        flaps down, up",
-    "Space       brakes",
-    "S           stability (SAS)",
-    "A           autopilot",
-    "M           master arm",
-    "Tab         next target",
-    "Return      lock or release",
-    "Backspace   drop the lock",
-    "Num 0       cannon",
-    "F1-F11      weapon station",
-    "F12         no station",
-    "9  0        HUD mode",
-    "E           ECM",
-    ";  '        chaff, flare",
-    "1 - 7       views",
-    "Arrows      look around",
-    "Ctrl        cockpit hand",
-    "Esc         map",
+    "Mouse\tpitch and roll",
+    "+  -\tthrottle",
+    "Shift < >\trudder",
+    "G\tlanding gear",
+    "F  D\tflaps down, up",
+    "Space\tbrakes",
+    "S\tstability (SAS)",
+    "A\tautopilot",
+    "M\tmaster arm",
+    "Tab\tnext target",
+    "Return\tlock or release",
+    "Backspace\tdrop the lock",
+    "Num 0\tcannon",
+    "F1-F11\tweapon station",
+    "F12\tno station",
+    "9  0\tHUD mode",
+    "E\tECM",
+    ";  '\tchaff, flare",
+    "1 - 7\tviews",
+    "Arrows\tlook around",
+    "Ctrl\tcockpit hand",
+    "Esc\tmap",
     "",
-    "Pause       this menu, also Alt+M",
-    "Alt+Enter   full screen",
-    "Ctrl+R      recenter the headset",
+    "Pause\tthis menu, also Alt+M",
+    "Alt+Enter\tfull screen",
+    "Ctrl+R\trecenter the headset",
 };
 
 static const struct { unsigned char vk; const char *text; } actions[] = {
@@ -97,7 +103,7 @@ static const char *action_of(int button, int lb, int rb)
 static struct item *add(struct page *page, const char *text)
 {
     struct item *item = &page->items[page->count++];
-    *item = (struct item){.page = -1};
+    item->page = -1;
     snprintf(item->text, sizeof item->text, "%s", text);
     return item;
 }
@@ -132,7 +138,7 @@ static struct item *add_setting(const struct menu *m, struct page *page, const c
 static void add_line(struct page *page, const char *text)
 {
     if (page->line_count < MAX_LINES)
-        snprintf(page->lines[page->line_count++], LINE_CHARS, "%.63s", text);
+        snprintf(page->lines[page->line_count++], LINE_CHARS, "%.95s", text);
 }
 
 static void make_page(const struct menu *m, enum menu_page which, struct page *page)
@@ -145,7 +151,7 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
     memset(page, 0, sizeof *page);
     switch (which) {
     case PAGE_MAIN:
-        page->title = "A-10 CUBA!";
+        page->title = "A-10 Cuba!";
         add(page, "Continue")->close = true;
         add_page(page, "Graphics...", PAGE_GRAPHICS);
         add_page(page, "Sound...", PAGE_SOUND);
@@ -157,7 +163,7 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
         add_action(page, "Quit", MENU_QUIT);
         break;
     case PAGE_GRAPHICS:
-        page->title = "GRAPHICS";
+        page->title = "Graphics";
         add_setting(m, page, "Full screen", SET_FULLSCREEN, 1, 0, 1, off_on);
         if (m->has_opengl)
             add_setting(m, page, "3D view", SET_POLYGONS, 1, 0, 1, views);
@@ -166,39 +172,41 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
         add_setting(m, page, "Wait for the monitor (vsync)", SET_VSYNC, 1, 0, 1, off_on);
         break;
     case PAGE_SOUND:
-        page->title = "SOUND";
+        page->title = "Sound";
         add_setting(m, page, "Volume", SET_VOLUME, 10, 0, 100, NULL);
         add_setting(m, page, "Mute", SET_MUTE, 1, 0, 1, off_on);
         break;
     case PAGE_CONTROLS:
-        page->title = "CONTROLS";
+        page->title = "Controls";
         add_page(page, "Keyboard and mouse...", PAGE_KEYBOARD);
         add_page(page, "Gamepad...", PAGE_GAMEPAD);
         snprintf(add(page, "Connected gamepad")->value, 40, "%.39s",
                  m->gamepad[0] ? m->gamepad : "none");
         break;
     case PAGE_KEYBOARD:
-        page->title = "KEYBOARD AND MOUSE";
+        page->title = "Keyboard and mouse";
+        page->columns = key_columns;
         for (size_t i = 0; i < sizeof keyboard / sizeof *keyboard; ++i) add_line(page, keyboard[i]);
         break;
     case PAGE_GAMEPAD:
-        page->title = "GAMEPAD";
-        add_line(page, "        alone         with LB       with RB       with both");
+        page->title = "Gamepad";
+        page->columns = pad_columns;
+        add_line(page, "\talone\twith LB\twith RB\twith both");
         for (size_t i = 0; i < sizeof buttons / sizeof *buttons; ++i) {
             int b = buttons[i].button;
-            snprintf(line, sizeof line, "%-8s%-14s%-14s%-14s%s", buttons[i].name,
+            snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%s", buttons[i].name,
                      action_of(b, 0, 0), action_of(b, 1, 0), action_of(b, 0, 1),
                      action_of(b, 1, 1));
             add_line(page, line);
         }
         add_line(page, "");
-        add_line(page, "Left stick   pitch and roll");
-        add_line(page, "Right stick  throttle and rudder");
-        add_line(page, "R click      recenter while the headset is on");
-        add_line(page, "Start        this menu");
+        add_line(page, "Left stick\tpitch and roll");
+        add_line(page, "Right stick\tthrottle and rudder");
+        add_line(page, "R click\trecenter while the headset is on");
+        add_line(page, "Start\tthis menu");
         break;
     case PAGE_HEADSET: {
-        page->title = "HEADSET";
+        page->title = "Headset";
         struct item *item = add(page, "VR Headset");
         item->adjust = true;
         item->action = MENU_HEADSET;
@@ -281,9 +289,9 @@ enum menu_action menu_key(struct menu *m, enum menu_key key)
 
 static int page_height(const struct page *page)
 {
-    if (!page->line_count) return LINE * (page->count + 5);
+    if (!page->line_count) return FIRST + LINE * page->count + FOOT;
     int rows = page->line_count < TEXT_ROWS ? page->line_count : TEXT_ROWS;
-    return FIRST + TEXT_LINE * rows + 28;
+    return FIRST + TEXT_LINE * rows + FOOT;
 }
 
 bool menu_point(struct menu *m, int x, int y)
@@ -291,7 +299,7 @@ bool menu_point(struct menu *m, int x, int y)
     struct page page;
     if (!m->depth) return false;
     make_page(m, m->stack[m->depth - 1].page, &page);
-    int row = y - (MENU_HEIGHT - page_height(&page)) / 2 - FIRST + 2;
+    int row = y - (MENU_HEIGHT - page_height(&page)) / 2 - FIRST;
     if (page.line_count || row < 0 || row >= page.count * LINE || x < LEFT || x >= LEFT + WIDTH)
         return false;
     if (m->stack[m->depth - 1].at != row / LINE) m->confirm = 0;
@@ -299,84 +307,116 @@ bool menu_point(struct menu *m, int x, int y)
     return true;
 }
 
-static void fill(uint32_t *pixels, int stride, int x, int y, int width, int height, uint32_t color)
+/* A picture that is WIDTH units wide. */
+struct canvas {
+    uint32_t *pixels;
+    int width;
+};
+
+static void fill(struct canvas c, int x, int y, int width, int height, uint32_t color)
 {
     uint32_t alpha = color >> 24, value = alpha << 24;
     for (int shift = 0; shift < 24; shift += 8)
         value |= ((color >> shift & 0xff) * alpha / 255) << shift;
-    for (int j = y; j < y + height; ++j)
-        for (int i = x; i < x + width; ++i) pixels[j * stride + i] = value;
+    for (int j = y * MENU_SCALE; j < (y + height) * MENU_SCALE; ++j)
+        for (int i = x * MENU_SCALE; i < (x + width) * MENU_SCALE; ++i)
+            c.pixels[j * c.width * MENU_SCALE + i] = value;
 }
 
-static void print(uint32_t *pixels, int stride, int x, int y, const char *text, uint32_t color)
+/* Y is the middle of the line. */
+static void print(struct canvas c, float x, float y, float size, enum font_face face,
+                  const char *text, uint32_t color)
 {
-    for (; *text && x <= stride - FONT_WIDTH; ++text, x += FONT_WIDTH) {
-        int glyph = *text >= 32 && *text < 127 ? *text - 32 : '?' - 32;
-        for (int j = 0; j < FONT_HEIGHT; ++j)
-            for (int i = 0; i < FONT_WIDTH; ++i)
-                if (font_glyphs[glyph * FONT_HEIGHT + j] >> (FONT_WIDTH - 1 - i) & 1)
-                    pixels[(y + j) * stride + x + i] = color;
+    font_print(c.pixels, c.width * MENU_SCALE, MENU_HEIGHT * MENU_SCALE, x * MENU_SCALE,
+               y * MENU_SCALE, size * MENU_SCALE, face, text, color);
+}
+
+static void print_columns(struct canvas c, int x, int y, float size, const int *columns,
+                          const char *line)
+{
+    char part[LINE_CHARS];
+    for (int i = 0; i < 5; ++i) {
+        size_t n = strcspn(line, "\t");
+        snprintf(part, sizeof part, "%.*s", (int)n, line);
+        print(c, (float)(x + columns[i]), (float)y + TEXT_LINE / 2.0f, size, FONT_PLAIN, part,
+              i ? text_color : value_color);
+        if (!line[n]) return;
+        line += n + 1;
     }
+}
+
+static unsigned long long hash(unsigned long long h, const void *data, size_t size)
+{
+    const unsigned char *p = data;
+    while (size--) h = (h ^ *p++) * 0x100000001b3ull;
+    return h;
 }
 
 void menu_draw(struct menu *m)
 {
     struct page page;
-    uint32_t *out = m->pixels;
-    memset(m->pixels, 0, sizeof m->pixels);
+    struct canvas out = {m->pixels, MENU_WIDTH};
     if (!m->depth) return;
     int at = m->stack[m->depth - 1].at;
     make_page(m, m->stack[m->depth - 1].page, &page);
     if (page.count && at >= page.count) at = m->stack[m->depth - 1].at = page.count - 1;
+    unsigned long long now = hash(0xcbf29ce484222325ull, &page, sizeof page);
+    now = hash(hash(now, &at, sizeof at), m->message, strlen(m->message));
+    if (m->revision && now == m->drawn) return;
+    m->drawn = now;
+    ++m->revision;
+    memset(m->pixels, 0, sizeof m->pixels);
     int height = page_height(&page), top = (MENU_HEIGHT - height) / 2;
-    int right = LEFT + WIDTH - 10;
-    fill(out, MENU_WIDTH, LEFT, top, WIDTH, height, panel_color);
-    fill(out, MENU_WIDTH, LEFT, top, WIDTH, TITLE, title_color);
-    print(out, MENU_WIDTH, LEFT + 10, top + 5, page.title, white);
+    int right = LEFT + WIDTH - 12;
+    fill(out, LEFT, top, WIDTH, height, panel_color);
+    fill(out, LEFT, top, WIDTH, TITLE, title_color);
+    print(out, LEFT + 12, (float)top + TITLE / 2.0f, 14, FONT_BOLD, page.title, white);
     for (int i = 0; i < page.count; ++i) {
         const struct item *item = &page.items[i];
         char value[48];
-        int y = top + FIRST + i * LINE;
-        if (i == at) fill(out, MENU_WIDTH, LEFT + 4, y - 2, WIDTH - 8, LINE, cursor_color);
-        print(out, MENU_WIDTH, LEFT + 10, y, item->text, i == at ? white : text_color);
+        float y = (float)(top + FIRST + i * LINE) + LINE / 2.0f;
+        if (i == at) fill(out, LEFT + 5, top + FIRST + i * LINE, WIDTH - 10, LINE, cursor_color);
+        print(out, LEFT + 12, y, ITEM_SIZE, FONT_PLAIN, item->text, i == at ? white : text_color);
         snprintf(value, sizeof value, item->adjust ? "< %s >" : "%s", item->value);
-        print(out, MENU_WIDTH, right - (int)strlen(value) * FONT_WIDTH, y, value,
-              i == at ? bright_color : value_color);
+        print(out, (float)right - font_width(FONT_PLAIN, ITEM_SIZE, value), y, ITEM_SIZE,
+              FONT_PLAIN, value, i == at ? bright_color : value_color);
     }
     for (int i = 0; i < TEXT_ROWS && at + i < page.line_count; ++i)
-        print(out, MENU_WIDTH, LEFT + 10, top + FIRST + i * TEXT_LINE, page.lines[at + i], text_color);
+        print_columns(out, LEFT + 12, top + FIRST + i * TEXT_LINE, TEXT_SIZE, page.columns,
+                      page.lines[at + i]);
     const char *hint = !page.line_count ? "Arrows, Return, Escape"
                      : page.line_count > TEXT_ROWS ? "Up and down scroll, Escape goes back"
                      : "Escape goes back";
-    char last[(WIDTH - 20) / FONT_WIDTH + 1];
-    snprintf(last, sizeof last, "%.63s", m->message[0] ? m->message : hint);
-    print(out, MENU_WIDTH, LEFT + 10, top + height - 20, last,
-          m->message[0] ? bright_color : hint_color);
+    print(out, LEFT + 12, (float)(top + height) - 13, TEXT_SIZE, FONT_PLAIN,
+          m->message[0] ? m->message : hint, m->message[0] ? bright_color : hint_color);
 }
 
-void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT])
+void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT * MENU_SCALE *
+                                              MENU_SCALE])
 {
-    const int stride = MENU_SIDE_WIDTH;
-    char line[64];
-    int y = 28;
-    fill(pixels, stride, 0, 0, stride, MENU_HEIGHT, panel_color);
-    fill(pixels, stride, 0, 0, stride, TITLE, title_color);
-    print(pixels, stride, 8, 5, side ? "GAMEPAD" : "KEYBOARD AND MOUSE", white);
+    struct canvas out = {pixels, MENU_SIDE_WIDTH};
+    char line[LINE_CHARS];
+    int y = 27, step = TEXT_LINE - 1;
+    fill(out, 0, 0, MENU_SIDE_WIDTH, MENU_HEIGHT, panel_color);
+    fill(out, 0, 0, MENU_SIDE_WIDTH, TITLE, title_color);
+    print(out, 8, TITLE / 2.0f, 13, FONT_BOLD, side ? "Gamepad" : "Keyboard and mouse", white);
     if (!side) {
-        for (size_t i = 0; i < sizeof keyboard / sizeof *keyboard; ++i, y += TEXT_LINE)
-            print(pixels, stride, 8, y, keyboard[i], text_color);
+        step = (MENU_HEIGHT - y) / (int)(sizeof keyboard / sizeof *keyboard);
+        for (size_t i = 0; i < sizeof keyboard / sizeof *keyboard; ++i, y += step)
+            print_columns(out, 8, y, SIDE_SIZE, side_columns, keyboard[i]);
         return;
     }
-    for (size_t i = 0; i < sizeof buttons / sizeof *buttons; ++i, y += TEXT_LINE) {
-        snprintf(line, sizeof line, "%-8s%-14s%s", buttons[i].name,
+    print_columns(out, 8, y, SIDE_SIZE, side_pad_columns, "\talone\twith RB");
+    y += step;
+    for (size_t i = 0; i < sizeof buttons / sizeof *buttons; ++i, y += step) {
+        snprintf(line, sizeof line, "%s\t%s\t%s", buttons[i].name,
                  action_of(buttons[i].button, 0, 0), action_of(buttons[i].button, 0, 1));
-        print(pixels, stride, 8, y, line, text_color);
+        print_columns(out, 8, y, SIDE_SIZE, side_pad_columns, line);
     }
     y += 6;
     static const char *const rest[] = {
-        "First column alone, second", "with RB. LB has more: see", "Controls in the menu.", "",
-        "Left stick   pitch and roll", "Right stick  throttle, rudder", "R click      recenter",
-        "Start        this menu"};
-    for (size_t i = 0; i < sizeof rest / sizeof *rest; ++i, y += TEXT_LINE)
-        print(pixels, stride, 8, y, rest[i], text_color);
+        "Left stick\tpitch and roll", "Right stick\tthrottle, rudder", "R click\trecenter",
+        "Start\tthis menu", "", "LB has more: see Controls in the menu."};
+    for (size_t i = 0; i < sizeof rest / sizeof *rest; ++i, y += step)
+        print_columns(out, 8, y, SIDE_SIZE, side_columns, rest[i]);
 }

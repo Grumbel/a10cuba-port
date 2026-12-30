@@ -13,7 +13,8 @@
 /* The port's own menu, over the picture of the game: pages, keys and drawing.
  * app.c shows it and carries out the actions. No SDL here. */
 
-enum { MENU_WIDTH = 480, MENU_HEIGHT = 360, MENU_SIDE_WIDTH = 240, MENU_DEPTH = 4 };
+enum { MENU_WIDTH = 480, MENU_HEIGHT = 360, MENU_SIDE_WIDTH = 240, MENU_DEPTH = 4,
+       MENU_SCALE = 3 /* pixels of the picture for each of these units */ };
 
 enum headset { HEADSET_OFF, HEADSET_ON, HEADSET_AUTO };
 
@@ -51,15 +52,19 @@ struct menu {
     int depth;              /* 0 while the menu is closed */
     int confirm;            /* action to select again, or 0 */
     char message[96];
-    uint32_t pixels[MENU_WIDTH * MENU_HEIGHT];  /* RGBA bytes, premultiplied */
+    unsigned revision;      /* counts the changes of the picture, from 1 */
+    unsigned long long drawn;
+    /* RGBA bytes, premultiplied */
+    uint32_t pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
 };
 
 void menu_open(struct menu *m);
 enum menu_action menu_key(struct menu *m, enum menu_key key);
-/* Mouse in the menu's 480x360 picture. Returns true on an entry. */
+/* Mouse in the menu's 480x360 units. Returns true on an entry. */
 bool menu_point(struct menu *m, int x, int y);
 void menu_draw(struct menu *m);
 /* The controls beside the menu: 0 keyboard, 1 gamepad. */
-void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT]);
+void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT *
+                                                MENU_SCALE * MENU_SCALE]);
 
 #endif

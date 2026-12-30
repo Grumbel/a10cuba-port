@@ -24,10 +24,22 @@ target_compile_features(a10-mission-plan PRIVATE c_std_11)
 target_compile_options(a10-mission-plan PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-mission-plan PUBLIC a10-db-mesh)
 
-add_executable(a10-mission-planner src/planner_main.c src/mission_planner.c src/app_hooks.c)
+# The font of the port's own screens, inside the program.
+find_path(STB_INCLUDE_DIR stb_truetype.h PATH_SUFFIXES stb REQUIRED)
+file(GLOB FONT_FILES "${CMAKE_SOURCE_DIR}/share/fonts/*.ttf")
+set_source_files_properties(src/font.c PROPERTIES OBJECT_DEPENDS "${FONT_FILES}")
+add_library(a10-font STATIC src/font.c)
+target_compile_options(a10-font PRIVATE -Wall -Wextra)
+target_compile_definitions(a10-font PRIVATE A10_FONT_DIR="${CMAKE_SOURCE_DIR}/share/fonts")
+target_include_directories(a10-font PUBLIC src)
+target_include_directories(a10-font SYSTEM PUBLIC "${STB_INCLUDE_DIR}")
+target_link_libraries(a10-font PUBLIC m)
+
+add_executable(a10-mission-planner src/planner_main.c src/mission_planner.c src/app_hooks.c
+    src/text.c)
 target_compile_features(a10-mission-planner PRIVATE c_std_11)
 target_compile_options(a10-mission-planner PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(a10-mission-planner PRIVATE a10-mission-plan SDL3::SDL3)
+target_link_libraries(a10-mission-planner PRIVATE a10-mission-plan a10-font SDL3::SDL3)
 
 add_library(a10-model-gl STATIC src/model_gl.c)
 target_compile_features(a10-model-gl PRIVATE c_std_11)
@@ -40,11 +52,11 @@ target_compile_options(a10-model-viewer PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-model-viewer PRIVATE a10-model-gl)
 
 add_executable(a10-sdl-host src/sdl_host.c src/app.c src/app_hooks.c src/flight.c
-    src/game_files.c src/menu.c src/mission_planner.c src/settings.c src/start_menu.c
-    src/ui_layout.c src/ui_screens.c src/user_dirs.c src/vr_wear.c)
+    src/briefing.c src/game_files.c src/menu.c src/mission_planner.c src/settings.c src/start_menu.c
+    src/text.c src/ui_layout.c src/ui_screens.c src/user_dirs.c src/vr_wear.c)
 target_compile_features(a10-sdl-host PRIVATE c_std_11)
 target_compile_options(a10-sdl-host PRIVATE -Wall -Wextra)
-target_link_libraries(a10-sdl-host PRIVATE a10-model-gl a10-mission-plan)
+target_link_libraries(a10-sdl-host PRIVATE a10-model-gl a10-mission-plan a10-font)
 
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
@@ -138,8 +150,11 @@ if(BUILD_TESTING)
     add_executable(test-gamepad-map tests/test_gamepad_map.c)
     target_include_directories(test-gamepad-map PRIVATE src)
     add_test(NAME gamepad-map COMMAND test-gamepad-map)
+    add_executable(test-briefing tests/test_briefing.c src/briefing.c)
+    target_include_directories(test-briefing PRIVATE src)
+    add_test(NAME briefing COMMAND test-briefing)
     add_executable(test-menu tests/test_menu.c src/menu.c src/settings.c)
-    target_include_directories(test-menu PRIVATE src)
+    target_link_libraries(test-menu PRIVATE a10-font)
     add_test(NAME menu COMMAND test-menu)
     add_executable(test-indexed-surface tests/test_indexed_surface.c)
     target_compile_features(test-indexed-surface PRIVATE c_std_11)

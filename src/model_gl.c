@@ -319,7 +319,7 @@ struct GlView {
     char hud_help[256];
     GlOverlay overlays[4];
     int noverlays;
-    unsigned overlay_tex;
+    unsigned overlay_tex[3], overlay_revision[3];
 };
 
 static int load_procs(GlView *v, int need_vao)
@@ -984,7 +984,7 @@ void gl_view_destroy(GlView *view)
         view->gl.DeleteBuffers(1, &view->blit_vbo);
     }
     if (view->gl.DeleteTextures) {
-        unsigned textures[3];
+        unsigned textures[5];
         int n = 0;
         if (view->color) {
             textures[n++] = view->color;
@@ -992,7 +992,8 @@ void gl_view_destroy(GlView *view)
         if (view->hud_tex) {
             textures[n++] = view->hud_tex;
         }
-        if (view->overlay_tex) textures[n++] = view->overlay_tex;
+        for (int i = 0; i < 3; ++i)
+            if (view->overlay_tex[i]) textures[n++] = view->overlay_tex[i];
         if (n) {
             view->gl.DeleteTextures(n, textures);
         }
@@ -1492,14 +1493,17 @@ void gl_flight_draw_overlay(GlView *v)
     v->gl.Enable(GL_BLEND);
     v->gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     v->gl.ActiveTexture(GL_TEXTURE0);
-    if (!v->overlay_tex) v->gl.GenTextures(1, &v->overlay_tex);
-    v->gl.BindTexture(GL_TEXTURE_2D, v->overlay_tex);
-    tex_params(v);
     for (int i = 0; i < v->noverlays; ++i) {
         const GlOverlay *o = &v->overlays[i];
         float x = o->dest.x / w * 2 - 1, y = 1 - o->dest.y / h * 2;
-        v->gl.TexImage2D(GL_TEXTURE_2D, 0, v->internal_rgba, o->width, o->height, 0, GL_RGBA,
-                         GL_UNSIGNED_BYTE, o->pixels);
+        if (!v->overlay_tex[i]) v->gl.GenTextures(1, &v->overlay_tex[i]);
+        v->gl.BindTexture(GL_TEXTURE_2D, v->overlay_tex[i]);
+        if (v->overlay_revision[i] != o->revision) {
+            tex_params(v);
+            v->gl.TexImage2D(GL_TEXTURE_2D, 0, v->internal_rgba, o->width, o->height, 0, GL_RGBA,
+                             GL_UNSIGNED_BYTE, o->pixels);
+            v->overlay_revision[i] = o->revision;
+        }
         draw_quad(v, x, y, x + o->dest.w / w * 2, y - o->dest.h / h * 2, 0, 0, 1, 1);
     }
     v->gl.Disable(GL_BLEND);

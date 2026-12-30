@@ -15,7 +15,7 @@
         version = "0.1.0";
         src = self;
         nativeBuildInputs = with pkgs; [ cmake pkg-config ];
-        buildInputs = with pkgs; [ sdl3 openxr-loader openvr libglvnd libx11 ];
+        buildInputs = with pkgs; [ sdl3 stb openxr-loader openvr libglvnd libx11 ];
         cmakeFlags = [ "-DA10_OPENXR=ON" "-DA10_OPENVR=ON" "-DBUILD_TESTING=OFF" ];
         buildFlags = [ "a10-sdl-host" ];
         installPhase = ''
@@ -151,7 +151,7 @@
         version = "0.1.0";
         src = self;
         nativeBuildInputs = with pkgs; [ cmake pkg-config python3 ];
-        buildInputs = [ pkgs.sdl3 ];
+        buildInputs = with pkgs; [ sdl3 stb ];
         cmakeFlags = [ "-DBUILD_TESTING=OFF" ];
         buildFlags = [ "a10-model-viewer" ];
         doCheck = true;
@@ -182,7 +182,7 @@
         version = "0.1.0";
         src = self;
         nativeBuildInputs = with pkgs; [ cmake pkg-config ];
-        buildInputs = [ pkgs.sdl3 ];
+        buildInputs = with pkgs; [ sdl3 stb ];
         cmakeFlags = [ "-DBUILD_TESTING=OFF" ];
         buildFlags = [ "a10-mission-planner" ];
         installPhase = ''
@@ -204,6 +204,7 @@
         default = pkgs.mkShell {
           packages = with pkgs; [
             sdl3
+            stb
             openxr-loader
             openvr
             libglvnd

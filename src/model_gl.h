@@ -34,6 +34,7 @@ int gl_flight_present(GlView *view, const SDL_FRect *dest, int width, int height
 typedef struct {
     const uint32_t *pixels;
     int width, height;
+    unsigned revision;          /* another number for another picture, from 1 */
     SDL_FRect dest;
 } GlOverlay;
 void gl_flight_overlay(GlView *view, const GlOverlay *overlays, int count);

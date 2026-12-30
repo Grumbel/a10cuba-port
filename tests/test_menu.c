@@ -10,7 +10,7 @@
 static struct settings settings;
 static struct menu menu = {.settings = &settings, .flying = true, .can_plan = true,
                            .can_start = true, .has_opengl = true, .has_headset = true};
-static uint32_t side[MENU_SIDE_WIDTH * MENU_HEIGHT];
+static uint32_t side[MENU_SIDE_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
 
 static void keys(enum menu_key key, int count)
 {
@@ -22,7 +22,11 @@ int main(void)
     settings_load(&settings, NULL);
     menu_open(&menu);
     menu_draw(&menu);
-    assert(menu.pixels[MENU_WIDTH * MENU_HEIGHT / 2 + MENU_WIDTH / 2] >> 24);
+    assert(menu.pixels[sizeof menu.pixels / sizeof *menu.pixels / 2 +
+                       MENU_WIDTH * MENU_SCALE / 2] >> 24);
+    unsigned revision = menu.revision;
+    menu_draw(&menu);
+    assert(menu.revision == revision);  /* nothing to upload again */
     assert(!menu.pixels[0]);        /* the game shows around it */
 
     /* Continue closes it. The list wraps to Quit, which ends the flight only
@@ -67,7 +71,7 @@ int main(void)
     menu_open(&menu);
     int found = 0;
     for (int y = 0; y < MENU_HEIGHT; ++y) found += menu_point(&menu, MENU_WIDTH / 2, y);
-    assert(found == 9 * 16);
+    assert(found == 9 * 22);
     assert(menu.stack[0].at == 8);
     assert(!menu_point(&menu, 2, MENU_HEIGHT / 2));
 

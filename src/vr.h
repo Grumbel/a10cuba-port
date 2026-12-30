@@ -13,7 +13,7 @@ enum vr_mirror { VR_MIRROR_2D = 0, VR_MIRROR_LEFT = 1, VR_MIRROR_RIGHT = 2,
 
 /* The port's menu and the panels beside it (menu.h). */
 enum { VR_MENU, VR_MENU_LEFT, VR_MENU_RIGHT, VR_MENU_COUNT };
-enum { VR_MENU_WIDTH = 480, VR_MENU_HEIGHT = 360, VR_SIDE_WIDTH = 240 };
+enum { VR_MENU_WIDTH = 1440, VR_MENU_HEIGHT = 1080, VR_SIDE_WIDTH = 720 };
 
 /* What the headset shows. All zero is the flight alone. */
 struct vr_picture {
@@ -22,6 +22,7 @@ struct vr_picture {
     int pointer;                /* draw the mouse pointer, in window pixels */
     float pointer_x, pointer_y;
     const uint32_t *menu[VR_MENU_COUNT];    /* RGBA, premultiplied, or null */
+    unsigned revision[VR_MENU_COUNT];       /* another number for another picture */
     int only_worn;              /* "auto": nothing while the headset is off the head */
     void (*before_swap)(void);  /* the window is about to show a mirrored eye */
 };

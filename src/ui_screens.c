@@ -3,6 +3,8 @@
 
 #include "ui_screens.h"
 
+#include "text.h"
+
 #include "app_hooks.h"
 #include "ui_layout.h"
 #include <dirent.h>
@@ -112,31 +114,13 @@ static const char *theater_title(int index)
     return index >= 0 && index < count ? titles[index] : NULL;
 }
 
-int ui_wrap_text(SDL_Renderer *r, const char *p, float x, float y, int columns,
-                 int first, int rows)
+/* TEXT in a box, as large as it fits. */
+static void text_box(SDL_Renderer *r, const char *text, float x, float y, float w, float h)
 {
-    char line[128];
-    int n = 0;
-    if (columns > (int)sizeof line / 2) columns = (int)sizeof line / 2;
-    while (*p) {
-        const char *end = p, *stop = NULL;
-        int width = 0;
-        while (*end && *end != '\n' && width < columns) {
-            if (*end == ' ') stop = end;
-            do ++end; while ((*end & 0xc0) == 0x80);    /* UTF-8 */
-            ++width;
-        }
-        if (*end && *end != '\n' && *end != ' ' && stop && stop > p) end = stop;
-        if (n >= first && n < first + rows) {
-            snprintf(line, sizeof line, "%.*s", (int)(end - p), p);
-            SDL_RenderDebugText(r, x, y + 9 * (float)(n - first), line);
-        }
-        ++n;
-        p = end;
-        if (*p == ' ') ++p;
-        if (*p == '\n') ++p;
-    }
-    return n;
+    float size = 12;
+    while (size > 7 && 1.3f * size * (float)text_wrap(r, text, 0, 0, w, size, 0, 0, 0) > h)
+        size -= 0.5f;
+    text_wrap(r, text, x, y + 0.65f * size, w, size, 1.3f * size, 0, 100);
 }
 
 /* Button name stems per mission-list button (bitmap NAME + U/F/D). */
@@ -317,7 +301,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                     SDL_RenderFillRect(renderer, &line);
                     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
                 }
-                SDL_RenderDebugText(renderer, line.x + 4, line.y + 5, title);
+                text_draw(renderer, line.x + 5, line.y + UI_LIST_ROW_H / 2.0f, 11, FONT_PLAIN, title);
                 SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
                 continue;
             }
@@ -328,8 +312,9 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
             char file[24];
             snprintf(file, sizeof file, "briefing%d.txt", st.selected - UI_TRAINING_COUNT + 1);
             SDL_SetRenderDrawColor(renderer, 0, 200, 0, 255);
-            ui_wrap_text(renderer, theater_text(file), (float)ui_mission_briefing.x + 4,
-                         (float)ui_mission_briefing.y + 4, 34, 0, 32);
+            text_box(renderer, theater_text(file), (float)ui_mission_briefing.x + 5,
+                     (float)ui_mission_briefing.y + 5, (float)ui_mission_briefing.w - 10,
+                     (float)ui_mission_briefing.h - 10);
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         } else {
             snprintf(name, sizeof name, "MISDESC%d", st.selected);
@@ -564,11 +549,11 @@ static void pause_draw(struct ui_assets *a, int mission, int focus, int hover,
     snprintf(name, sizeof name, "MISMAP%d", mission);
     if (theater_title(mission)) {       /* there is no picture of the Mac maps */
         SDL_SetRenderDrawColor(r, 0, 200, 0, 255);
-        SDL_RenderDebugText(r, (float)ui_map_view.x + 16, (float)ui_map_view.y + 16,
-                            theater_title(mission));
+        text_draw(r, (float)ui_map_view.x + 16, (float)ui_map_view.y + 20, 14, FONT_BOLD,
+                  theater_title(mission));
         snprintf(text, sizeof text, "briefing%d.txt", mission - UI_TRAINING_COUNT + 1);
-        ui_wrap_text(r, theater_text(text), (float)ui_map_view.x + 16,
-                     (float)ui_map_view.y + 40, 60, 0, 38);
+        text_box(r, theater_text(text), (float)ui_map_view.x + 16, (float)ui_map_view.y + 36,
+                 (float)ui_map_view.w - 32, (float)ui_map_view.h - 44);
     } else {
         draw(a, name, ui_map_view.x, ui_map_view.y);
     }
@@ -586,8 +571,8 @@ static void pause_draw(struct ui_assets *a, int mission, int focus, int hover,
         if (heading >= 0) {
             snprintf(text, sizeof text, "Heading %03d", heading);
             SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
-            SDL_RenderDebugText(r, (float)ui_pause_status.x + 8, (float)ui_pause_status.y + 14,
-                                text);
+            text_draw(r, (float)ui_pause_status.x + 8, (float)ui_pause_status.y + 18, 12,
+                      FONT_PLAIN, text);
         }
     }
     if (confirm) {
@@ -611,8 +596,8 @@ static void pause_draw(struct ui_assets *a, int mission, int focus, int hover,
             SDL_RenderTexture(r, t, &src, &dst);
         }
         SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
-        SDL_RenderDebugText(r, 250, 195, "Are you sure you wish to end");
-        SDL_RenderDebugText(r, 250, 207, "this mission?");
+        text_draw(r, 250, 197, 13, FONT_PLAIN, "Are you sure you wish to end");
+        text_draw(r, 250, 215, 13, FONT_PLAIN, "this mission?");
         draw(a, confirm_focus == 0 ? "MESYESF" : "MESYESU", confirm_buttons[0].x, confirm_buttons[0].y);
         draw(a, confirm_focus == 1 ? "MESNOF" : "MESNOU", confirm_buttons[1].x, confirm_buttons[1].y);
     }

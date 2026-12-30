@@ -54,6 +54,7 @@ static struct {
     int worn, shown;
     float dialog_aspect;
     GLuint fbo, world[2], panel, overlay, dialog, menu[VR_MENU_COUNT], preview;
+    unsigned revision[VR_MENU_COUNT];   /* of the menu textures, 0: empty */
     SDL_Surface *pair;
 } vr;
 
@@ -757,10 +758,12 @@ static int read_dialog(const struct vr_picture *picture)
 
 static void upload_picture(const struct vr_picture *picture)
 {
-    for (int k = 0; k < VR_MENU_COUNT; ++k)
-        if (picture->menu[k])
-            upload(vr.menu[k], k == VR_MENU ? VR_MENU_WIDTH : VR_SIDE_WIDTH, VR_MENU_HEIGHT,
-                   picture->menu[k]);
+    for (int k = 0; k < VR_MENU_COUNT; ++k) {
+        if (!picture->menu[k] || picture->revision[k] == vr.revision[k]) continue;
+        upload(vr.menu[k], k == VR_MENU ? VR_MENU_WIDTH : VR_SIDE_WIDTH, VR_MENU_HEIGHT,
+               picture->menu[k]);
+        vr.revision[k] = picture->revision[k];
+    }
 }
 
 SDL_Surface *vr_preview(const struct vr_picture *picture)

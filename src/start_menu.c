@@ -7,6 +7,8 @@
 
 #include "app.h"
 #include "app_hooks.h"
+#include "briefing.h"
+#include "text.h"
 #include "ui_screens.h"
 
 #include <SDL3/SDL.h>
@@ -15,7 +17,10 @@
 #include <string.h>
 
 enum { WIDTH = 640, HEIGHT = 400, GAMES = 4, MAX_MISSIONS = 16, TRAINING = 4,
-       ROW = 14, TEXT_ROWS = 31 };
+       ROW = 16, TEXT_ROWS = 20 };
+
+/* Sizes in the 640x400 units of this screen. */
+static const float TEXT = 11, SMALL = 9.5f, LINE = 14.5f, BRIEFING = 280;
 
 typedef struct {
     const char *name, *label;
@@ -43,6 +48,8 @@ typedef struct {
     Button buttons[64];
     int nbuttons;
     float mouse_x, mouse_y;
+    bool mouse, pad;        /* the pointer is in use; the gamepad was used last */
+    float tilt, scrolled;   /* right stick, and the part of a line it has scrolled */
     SDL_Process *process;   /* a running import */
     char log[2048];
     bool failed;
@@ -86,6 +93,24 @@ static char *load_text(const Menu *m, const char *game, const char *file)
     return SDL_LoadFile(path, NULL);
 }
 
+/* The text of one of Cuba's briefings, which are green on black. */
+static char *read_picture(SDL_Surface *surface)
+{
+    size_t area = (size_t)surface->w * (size_t)surface->h;
+    unsigned char *ink = malloc(area);
+    char *text = NULL, *copy = NULL;
+    for (size_t i = 0; ink && i < area; ++i) {
+        Uint8 r, g, b, a;
+        SDL_ReadSurfacePixel(surface, (int)i % surface->w, (int)i / surface->w, &r, &g, &b, &a);
+        ink[i] = r + g + b > 100;
+    }
+    if (ink) text = briefing_read(ink, surface->w, surface->h);
+    if (text) copy = SDL_strdup(text);
+    free(text);
+    free(ink);
+    return copy;
+}
+
 static void show_mission(Menu *m)
 {
     Game *g = current(m);
@@ -105,12 +130,13 @@ static void show_mission(Menu *m)
     } else if (m->game == 0) {
         snprintf(name, sizeof name, "%s/ui/bmp/MISDESC%d.bmp", m->data, g->selected);
         SDL_Surface *surface = SDL_LoadBMP(name);
-        if (surface) {
+        if (surface) m->briefing = read_picture(surface);
+        if (surface && !m->briefing) {
             m->picture = SDL_CreateTextureFromSurface(m->renderer, surface);
-            SDL_DestroySurface(surface);
         }
-        if (m->picture) SDL_SetTextureScaleMode(m->picture, SDL_SCALEMODE_NEAREST);
-        else m->briefing = SDL_strdup(g->titles[g->selected]);
+        SDL_DestroySurface(surface);
+        if (m->picture) SDL_SetTextureScaleMode(m->picture, SDL_SCALEMODE_LINEAR);
+        else if (!m->briefing) m->briefing = SDL_strdup(g->titles[g->selected]);
     } else {
         char file[24];
         snprintf(file, sizeof file, "briefing%d.txt", g->selected + 1);
@@ -241,31 +267,42 @@ static void add_button(Menu *m, SDL_FRect box, Action action, int arg)
     }
 }
 
+static bool under_mouse(const Menu *m, const SDL_FRect *box)
+{
+    SDL_FPoint at = {m->mouse_x, m->mouse_y};
+    return m->mouse && SDL_PointInRectFloat(&at, box);
+}
+
 static void row(Menu *m, float x, float y, float w, const char *label, bool selected, bool dim,
                 Action action, int arg)
 {
     SDL_FRect box = {x, y, w, ROW};
+    bool hot = under_mouse(m, &box);
     if (selected) {
         color(m, 30, 90, 30);
         SDL_RenderFillRect(m->renderer, &box);
     }
-    color(m, dim ? 120 : 0, dim ? 120 : 210, dim ? 120 : 0);
-    if (selected) color(m, 230, 255, 230);
-    SDL_RenderDebugText(m->renderer, x + 4, y + 3, label);
+    if (hot) {
+        color(m, 90, 200, 90);
+        SDL_RenderRect(m->renderer, &box);
+    }
+    color(m, dim ? 140 : 60, dim ? 140 : 215, dim ? 140 : 60);
+    if (selected || hot) color(m, 235, 255, 235);
+    text_draw(m->renderer, x + 5, y + ROW / 2, TEXT, FONT_PLAIN, label);
     add_button(m, box, action, arg);
 }
 
 static void push_button(Menu *m, float x, float w, const char *label, bool enabled, Action action)
 {
     SDL_FRect box = {x, 336, w, 22};
-    SDL_FPoint at = {m->mouse_x, m->mouse_y};
-    bool hot = enabled && SDL_PointInRectFloat(&at, &box);
+    bool hot = enabled && under_mouse(m, &box);
     color(m, hot ? 90 : 62, hot ? 94 : 66, hot ? 90 : 62);
     SDL_RenderFillRect(m->renderer, &box);
-    color(m, 130, 134, 130);
+    color(m, hot ? 90 : 130, hot ? 200 : 134, hot ? 90 : 130);
     SDL_RenderRect(m->renderer, &box);
     color(m, enabled ? 240 : 110, enabled ? 240 : 110, enabled ? 240 : 110);
-    SDL_RenderDebugText(m->renderer, x + (w - 8 * (float)strlen(label)) / 2, 343, label);
+    text_draw(m->renderer, x + (w - text_width(TEXT, FONT_PLAIN, label)) / 2, 347, TEXT,
+              FONT_PLAIN, label);
     if (enabled) add_button(m, box, action, 0);
 }
 
@@ -273,7 +310,7 @@ static void panel(Menu *m, float x, float y, float w, float h, const char *title
 {
     SDL_FRect box = {x, y, w, h};
     color(m, 210, 214, 210);
-    SDL_RenderDebugText(m->renderer, x, y - 12, title);
+    text_draw(m->renderer, x, y - 8, TEXT, FONT_BOLD, title);
     color(m, 0, 0, 0);
     SDL_RenderFillRect(m->renderer, &box);
     color(m, 110, 114, 110);
@@ -297,22 +334,22 @@ static void draw(Menu *m)
     m->nbuttons = 0;
     color(m, 48, 52, 48);
     SDL_RenderClear(r);
-    panel(m, 10, 24, 124, 300, "GAME");
+    panel(m, 10, 24, 124, 300, "Game");
     for (int i = 0; i < GAMES; ++i) {
         const Game *other = &m->games[i];
         float y = 28 + 32 * (float)i;
         row(m, 12, y, 120, other->label, i == m->game, !other->ready, DO_GAME, i);
         color(m, 120, 124, 120);
-        SDL_RenderDebugText(r, 16, y + 17, other->ready ? "ready" : "needs files");
+        text_draw(r, 17, y + 22, SMALL, FONT_PLAIN, other->ready ? "ready" : "needs files");
     }
-    panel(m, 144, 24, 180, 300, "MISSION");
+    panel(m, 144, 24, 180, 300, "Mission");
     for (int i = 0; i < g->count; ++i) {
-        row(m, 146, 28 + (ROW + 4) * (float)i, 176, g->titles[i], i == g->selected, false,
+        row(m, 146, 28 + (ROW + 2) * (float)i, 176, g->titles[i], i == g->selected, false,
             DO_MISSION, i);
     }
     bool ready = g->ready && m->games[0].ready;
-    panel(m, 334, 24, 296, 300, m->failed ? "THAT DID NOT WORK" : ready ? "BRIEFING"
-          : "WHAT YOU NEED");
+    panel(m, 334, 24, 296, 300, m->failed ? "That did not work" : ready ? "Briefing"
+          : "What you need");
     if (m->picture && !m->failed) {
         SDL_FRect at = {338, 27, 0, 0};
         SDL_GetTextureSize(m->picture, &at.w, &at.h);
@@ -320,11 +357,14 @@ static void draw(Menu *m)
         m->lines = 0;
     } else if (m->briefing) {
         if (m->failed) color(m, 255, 160, 130);
-        else color(m, ready ? 0 : 240, ready ? 210 : 220, ready ? 0 : 140);
-        m->lines = ui_wrap_text(r, m->briefing, 340, 30, 35, m->scroll, TEXT_ROWS);
-        if (m->lines > m->scroll + TEXT_ROWS) {
-            color(m, 240, 240, 240);
-            SDL_RenderDebugText(r, 574, 314, "more v");
+        else color(m, ready ? 140 : 240, ready ? 225 : 220, 140);
+        m->lines = text_wrap(r, m->briefing, 342, 36, BRIEFING, TEXT, LINE, m->scroll, TEXT_ROWS);
+        if (m->lines > TEXT_ROWS) {
+            /* Where in the text this is. */
+            float all = (float)m->lines, h = 292;
+            SDL_FRect bar = {625, 28 + h * (float)m->scroll / all, 3, h * TEXT_ROWS / all};
+            color(m, 110, 160, 110);
+            SDL_RenderFillRect(r, &bar);
         }
     }
     push_button(m, 10, 124, "Add game file", !m->process, DO_ADD);
@@ -332,15 +372,18 @@ static void draw(Menu *m)
     push_button(m, 494, 136, "Fly", can_fly(m), DO_FLY);
     if ((m->log[0] || m->process) && !m->failed) {
         color(m, 190, 220, 190);
-        int lines = ui_wrap_text(r, m->log, 0, 0, 77, 0, 0);
-        ui_wrap_text(r, m->log, 10, 363, 77, lines > 4 ? lines - 4 : 0, 4);
+        int lines = text_wrap(r, m->log, 0, 0, 620, SMALL, 10, 0, 0);
+        text_wrap(r, m->log, 10, 365, 620, SMALL, 10, lines > 4 ? lines - 4 : 0, 4);
         if (m->process && !m->log[0]) {
-            SDL_RenderDebugText(r, 10, 363, "Looking for game files...");
+            text_draw(r, 10, 366, SMALL, FONT_PLAIN, "Looking for game files...");
         }
     } else {
         color(m, 150, 154, 150);
-        SDL_RenderDebugText(r, 10, 363, "Arrow keys choose, Enter flies, E edits the flight "
-                            "paths, Alt+M is the menu.");
+        text_draw(r, 10, 370, SMALL, FONT_PLAIN, m->pad ?
+                  "D-pad or stick: choose   A: fly   Y: edit flight paths   X: add game file   "
+                  "Right stick: scroll   Start: menu" :
+                  "Arrows: choose   Enter: fly   E: edit flight paths   A: add game file   "
+                  "Alt+M: menu   Esc: quit");
     }
 }
 
@@ -426,8 +469,20 @@ static void handle(Menu *m, SDL_Event *e)
     }
     switch (e->type) {
     case SDL_EVENT_QUIT: m->running = false; break;
-    case SDL_EVENT_KEY_DOWN: key_down(m, e->key.key); break;
-    case SDL_EVENT_MOUSE_MOTION: m->mouse_x = e->motion.x; m->mouse_y = e->motion.y; break;
+    case SDL_EVENT_KEY_DOWN:
+        m->pad = false;
+        key_down(m, e->key.key);
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        m->mouse = true;
+        m->mouse_x = e->motion.x;
+        m->mouse_y = e->motion.y;
+        break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE: m->mouse = false; break;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY)
+            m->tilt = abs(e->gaxis.value) < 8000 ? 0 : (float)e->gaxis.value / 32767;
+        break;
     case SDL_EVENT_MOUSE_WHEEL: scroll(m, e->wheel.y > 0 ? -3 : 3); break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (e->button.button == SDL_BUTTON_LEFT) {
@@ -436,12 +491,16 @@ static void handle(Menu *m, SDL_Event *e)
         break;
     case SDL_EVENT_DROP_FILE: start_import(m, e->drop.data); app.busy = true; break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        m->pad = true;
+        m->mouse = false;
         switch (e->gbutton.button) {
         case SDL_GAMEPAD_BUTTON_DPAD_UP: key_down(m, SDLK_UP); break;
         case SDL_GAMEPAD_BUTTON_DPAD_DOWN: key_down(m, SDLK_DOWN); break;
         case SDL_GAMEPAD_BUTTON_DPAD_LEFT: key_down(m, SDLK_LEFT); break;
         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: key_down(m, SDLK_RIGHT); break;
         case SDL_GAMEPAD_BUTTON_SOUTH: key_down(m, SDLK_RETURN); break;
+        case SDL_GAMEPAD_BUTTON_NORTH: key_down(m, SDLK_E); break;
+        case SDL_GAMEPAD_BUTTON_WEST: key_down(m, SDLK_A); break;
         case SDL_GAMEPAD_BUTTON_EAST: key_down(m, SDLK_ESCAPE); break;
         default: break;
         }
@@ -476,6 +535,9 @@ int start_menu_run(const struct start_options *o, struct start_choice *choice)
         poll_import(&m);
         app.busy = m.process != NULL;
         while (m.running && app_hooks.poll(&event)) handle(&m, &event);
+        m.scrolled += m.tilt * 0.3f;
+        scroll(&m, (int)m.scrolled);
+        m.scrolled -= (float)(int)m.scrolled;
         draw(&m);
         app_hooks.present(m.renderer);
     }
