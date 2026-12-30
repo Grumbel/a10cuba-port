@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "model_gl.h"
+#include "gl_private.h"
 #include "live_frame.h"
 
 #include <math.h>
@@ -11,59 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* GLES 2 enums. Desktop GL 3.3 uses the same values for this subset. */
-enum {
-    GL_DEPTH_BUFFER_BIT = 0x00000100,
-    GL_COLOR_BUFFER_BIT = 0x00004000,
-    GL_LEQUAL = 0x0203,
-    GL_POLYGON_OFFSET_FILL = 0x8037,
-    GL_SRC_ALPHA = 0x0302,
-    GL_ONE_MINUS_SRC_ALPHA = 0x0303,
-    GL_CCW = 0x0901,
-    GL_CULL_FACE = 0x0B44,
-    GL_DEPTH_TEST = 0x0B71,
-    GL_BLEND = 0x0BE2,
-    GL_DITHER = 0x0BD0,
-    GL_UNPACK_ALIGNMENT = 0x0CF5,
-    GL_PACK_ALIGNMENT = 0x0D05,
-    GL_TEXTURE_2D = 0x0DE1,
-    GL_UNSIGNED_BYTE = 0x1401,
-    GL_FLOAT = 0x1406,
-    GL_RED = 0x1903,
-    GL_R8 = 0x8229,
-    GL_RGBA = 0x1908,
-    GL_NEAREST = 0x2600,
-    GL_TEXTURE_MAG_FILTER = 0x2800,
-    GL_TEXTURE_MIN_FILTER = 0x2801,
-    GL_TEXTURE_WRAP_S = 0x2802,
-    GL_TEXTURE_WRAP_T = 0x2803,
-    GL_CLAMP_TO_EDGE = 0x812F,
-    GL_TEXTURE0 = 0x84C0,
-    GL_RGBA8 = 0x8058,
-    GL_DEPTH_COMPONENT16 = 0x81A5,
-    GL_DEPTH_COMPONENT24 = 0x81A6,
-    GL_ARRAY_BUFFER = 0x8892,
-    GL_STATIC_DRAW = 0x88E4,
-    GL_STREAM_DRAW = 0x88E0,
-    GL_FRAGMENT_SHADER = 0x8B30,
-    GL_VERTEX_SHADER = 0x8B31,
-    GL_COMPILE_STATUS = 0x8B81,
-    GL_LINK_STATUS = 0x8B82,
-    GL_INFO_LOG_LENGTH = 0x8B84,
-    GL_FRAMEBUFFER = 0x8D40,
-    GL_RENDERBUFFER = 0x8D41,
-    GL_COLOR_ATTACHMENT0 = 0x8CE0,
-    GL_DEPTH_ATTACHMENT = 0x8D00,
-    GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
-    GL_VERSION = 0x1F02,
-    GL_RENDERER = 0x1F01,
-    GL_PROGRAM_POINT_SIZE = 0x8642,
-    GL_POINTS = 0,
-    GL_ONE = 1,
-    GL_LINES = 0x0001,
-    GL_TRIANGLES = 0x0004,
-    GL_TRIANGLE_STRIP = 0x0005
-};
 
 #define LIGHT_MAIN \
     "void main() {\n" \
@@ -198,130 +146,7 @@ _Static_assert(sizeof(GpuVert) == 12 * sizeof(float), "gpu vertex packing");
 _Static_assert(sizeof(SDL_FunctionPointer) == sizeof(void (*)(void)),
                "SDL function pointer");
 
-typedef struct {
-    void (*Clear)(unsigned mask);
-    void (*ClearColor)(float r, float g, float b, float a);
-    void (*Viewport)(int x, int y, int w, int h);
-    void (*Enable)(unsigned cap);
-    void (*Disable)(unsigned cap);
-    void (*DepthFunc)(unsigned func);
-    void (*ColorMask)(unsigned char r, unsigned char g, unsigned char b, unsigned char a);
-    void (*DepthMask)(unsigned char enabled);
-    void (*PolygonOffset)(float factor, float units);
-    void (*FrontFace)(unsigned mode);
-    void (*BlendFunc)(unsigned sfactor, unsigned dfactor);
-    void (*DrawArrays)(unsigned mode, int first, int count);
-    void (*GenBuffers)(int n, unsigned *buffers);
-    void (*BindBuffer)(unsigned target, unsigned buffer);
-    void (*BufferData)(unsigned target, ptrdiff_t size, const void *data,
-                       unsigned usage);
-    void (*DeleteBuffers)(int n, const unsigned *buffers);
-    void (*EnableVertexAttribArray)(unsigned index);
-    void (*DisableVertexAttribArray)(unsigned index);
-    void (*VertexAttribPointer)(unsigned index, int size, unsigned type,
-                                unsigned char normalized, int stride,
-                                const void *pointer);
-    unsigned (*CreateShader)(unsigned type);
-    void (*ShaderSource)(unsigned shader, int count, const char *const *string,
-                         const int *length);
-    void (*CompileShader)(unsigned shader);
-    void (*GetShaderiv)(unsigned shader, unsigned pname, int *params);
-    void (*GetShaderInfoLog)(unsigned shader, int bufSize, int *length,
-                             char *infoLog);
-    void (*DeleteShader)(unsigned shader);
-    unsigned (*CreateProgram)(void);
-    void (*AttachShader)(unsigned program, unsigned shader);
-    void (*BindAttribLocation)(unsigned program, unsigned index, const char *name);
-    void (*LinkProgram)(unsigned program);
-    void (*GetProgramiv)(unsigned program, unsigned pname, int *params);
-    void (*GetProgramInfoLog)(unsigned program, int bufSize, int *length,
-                              char *infoLog);
-    void (*UseProgram)(unsigned program);
-    void (*DeleteProgram)(unsigned program);
-    int (*GetUniformLocation)(unsigned program, const char *name);
-    void (*UniformMatrix4fv)(int location, int count, unsigned char transpose,
-                             const float *value);
-    void (*Uniform1f)(int location, float v0);
-    void (*Uniform1i)(int location, int v0);
-    void (*Uniform3f)(int location, float x, float y, float z);
-    void (*GenTextures)(int n, unsigned *textures);
-    void (*BindTexture)(unsigned target, unsigned texture);
-    void (*TexImage2D)(unsigned target, int level, int internalformat, int width,
-                       int height, int border, unsigned format, unsigned type,
-                       const void *pixels);
-    void (*TexParameteri)(unsigned target, unsigned pname, int param);
-    void (*DeleteTextures)(int n, const unsigned *textures);
-    void (*ActiveTexture)(unsigned texture);
-    void (*PixelStorei)(unsigned pname, int param);
-    void (*ReadPixels)(int x, int y, int width, int height, unsigned format,
-                       unsigned type, void *pixels);
-    const unsigned char *(*GetString)(unsigned name);
-    unsigned (*GetError)(void);
-    void (*GenFramebuffers)(int n, unsigned *framebuffers);
-    void (*BindFramebuffer)(unsigned target, unsigned framebuffer);
-    void (*FramebufferTexture2D)(unsigned target, unsigned attachment,
-                                 unsigned textarget, unsigned texture, int level);
-    unsigned (*CheckFramebufferStatus)(unsigned target);
-    void (*DeleteFramebuffers)(int n, const unsigned *framebuffers);
-    void (*GenRenderbuffers)(int n, unsigned *renderbuffers);
-    void (*BindRenderbuffer)(unsigned target, unsigned renderbuffer);
-    void (*RenderbufferStorage)(unsigned target, unsigned internalformat,
-                                int width, int height);
-    void (*FramebufferRenderbuffer)(unsigned target, unsigned attachment,
-                                    unsigned renderbuffertarget,
-                                    unsigned renderbuffer);
-    void (*DeleteRenderbuffers)(int n, const unsigned *renderbuffers);
-    void (*GenVertexArrays)(int n, unsigned *arrays);
-    void (*BindVertexArray)(unsigned array);
-    void (*DeleteVertexArrays)(int n, const unsigned *arrays);
-} GlFns;
 
-typedef struct {
-    unsigned vbo;
-    int triangle_verts;
-    int point_count;
-} GlMesh;
-
-struct GlView {
-    SDL_Window *window;
-    SDL_GLContext ctx;
-    bool owns_window;
-    unsigned flight_prog, scene_prog, flight_tex[3];
-    int u_tint, u_origin, u_focal, u_scale, u_eye;
-    int u_eye_light, u_flight_light, u_ground;
-    int u_eye_sky, u_flight_sky, sky_index;
-    Vec3 ground;
-    GlMesh stream;
-    Mesh frame;
-    int vcap, tcap;
-    GlFns gl;
-    int es;
-    int internal_rgba;
-    unsigned depth_format;
-    const char *name;
-    char detail[256];
-    unsigned mesh_prog;
-    unsigned tex_prog;
-    int u_anchor, u_mvp, u_right, u_up, u_fwd, u_lamp, u_wire, u_hide_back, u_tex;
-    unsigned vao;
-    GlMesh *meshes;
-    int nmeshes;
-    unsigned blit_vbo;
-    unsigned fbo;
-    unsigned color;
-    unsigned depth;
-    int fbo_w;
-    int fbo_h;
-    int uploaded;
-    unsigned hud_tex;
-    int hud_w;
-    char hud_status[256];
-    char hud_help[256];
-    GlOverlay overlays[4];
-    int noverlays;
-    unsigned overlay_tex[3], overlay_revision[3];
-    void (*capture)(const uint32_t *pixels, int width, int height);
-};
 
 static int load_procs(GlView *v, int need_vao)
 {
@@ -421,7 +246,7 @@ static void forget_error(GlView *v)
     }
 }
 
-static int gl_ok(GlView *v, const char *what)
+int gl_ok(GlView *v, const char *what)
 {
     unsigned err;
     if (!v->gl.GetError) {
@@ -464,7 +289,7 @@ static int compile_one(GlView *v, unsigned type, const char *src, unsigned *out)
     return 0;
 }
 
-static int link_program(GlView *v, const char *vs_src, const char *fs_src,
+int gl_link(GlView *v, const char *vs_src, const char *fs_src,
                         const char *const *attribs, int nattribs, unsigned *out)
 {
     unsigned vs = 0;
@@ -502,7 +327,7 @@ static int link_program(GlView *v, const char *vs_src, const char *fs_src,
     return 0;
 }
 
-static int uniform_of(GlView *v, unsigned prog, const char *name)
+int gl_uniform(GlView *v, unsigned prog, const char *name)
 {
     int loc = v->gl.GetUniformLocation(prog, name);
     if (loc < 0) {
@@ -512,7 +337,7 @@ static int uniform_of(GlView *v, unsigned prog, const char *name)
     return loc;
 }
 
-static void bind_vao(GlView *v)
+void gl_bind_vao(GlView *v)
 {
     if (v->gl.BindVertexArray && v->vao) {
         v->gl.BindVertexArray(v->vao);
@@ -654,7 +479,7 @@ static int upload_mesh(GlView *v, GlMesh *gpu, const Mesh *mesh, bool stream)
     if (!gpu->vbo) {
         v->gl.GenBuffers(1, &gpu->vbo);
     }
-    bind_vao(v);
+    gl_bind_vao(v);
     v->gl.BindBuffer(GL_ARRAY_BUFFER, gpu->vbo);
     v->gl.BufferData(GL_ARRAY_BUFFER,
                      (ptrdiff_t)(count * sizeof *data), data,
@@ -842,20 +667,20 @@ static GlView *finish_view(SDL_Window *window, SDL_GLContext ctx, int es, bool o
     fs = es ? MESH_FS_ES : MESH_FS_GL;
     tvs = es ? TEX_VS_ES : TEX_VS_GL;
     tfs = es ? TEX_FS_ES : TEX_FS_GL;
-    if (link_program(v, vs, fs, mesh_attrib, 6, &v->mesh_prog) != 0 ||
-        link_program(v, tvs, tfs, tex_attrib, 2, &v->tex_prog) != 0) {
+    if (gl_link(v, vs, fs, mesh_attrib, 6, &v->mesh_prog) != 0 ||
+        gl_link(v, tvs, tfs, tex_attrib, 2, &v->tex_prog) != 0) {
         fail_view(v);
         return NULL;
     }
-    v->u_anchor = uniform_of(v, v->mesh_prog, "u_anchor");
-    v->u_mvp = uniform_of(v, v->mesh_prog, "u_mvp");
-    v->u_right = uniform_of(v, v->mesh_prog, "u_right");
-    v->u_up = uniform_of(v, v->mesh_prog, "u_up");
-    v->u_fwd = uniform_of(v, v->mesh_prog, "u_fwd");
-    v->u_lamp = uniform_of(v, v->mesh_prog, "u_lamp");
-    v->u_wire = uniform_of(v, v->mesh_prog, "u_wire");
-    v->u_hide_back = uniform_of(v, v->mesh_prog, "u_hide_back");
-    v->u_tex = uniform_of(v, v->tex_prog, "u_tex");
+    v->u_anchor = gl_uniform(v, v->mesh_prog, "u_anchor");
+    v->u_mvp = gl_uniform(v, v->mesh_prog, "u_mvp");
+    v->u_right = gl_uniform(v, v->mesh_prog, "u_right");
+    v->u_up = gl_uniform(v, v->mesh_prog, "u_up");
+    v->u_fwd = gl_uniform(v, v->mesh_prog, "u_fwd");
+    v->u_lamp = gl_uniform(v, v->mesh_prog, "u_lamp");
+    v->u_wire = gl_uniform(v, v->mesh_prog, "u_wire");
+    v->u_hide_back = gl_uniform(v, v->mesh_prog, "u_hide_back");
+    v->u_tex = gl_uniform(v, v->tex_prog, "u_tex");
     if (v->u_anchor < 0 || v->u_mvp < 0 || v->u_right < 0 || v->u_up < 0 || v->u_fwd < 0 ||
         v->u_lamp < 0 || v->u_wire < 0 || v->u_hide_back < 0 || v->u_tex < 0) {
         fail_view(v);
@@ -978,6 +803,9 @@ void gl_view_destroy(GlView *view)
     free_meshes(view);
     if (view->scene_prog) view->gl.DeleteProgram(view->scene_prog);
     if (view->flight_prog) view->gl.DeleteProgram(view->flight_prog);
+    if (view->rgb_prog) view->gl.DeleteProgram(view->rgb_prog);
+    if (view->front.vbo) view->gl.DeleteBuffers(1, &view->front.vbo);
+    scene_gl_close(view);
     if (view->flight_tex[0]) view->gl.DeleteTextures(3, view->flight_tex);
     if (view->stream.vbo) view->gl.DeleteBuffers(1, &view->stream.vbo);
     mesh_free(&view->frame);
@@ -1047,7 +875,7 @@ int gl_view_begin(GlView *view, const Scene *scene, int epoch, int width, int he
     if (!SDL_GL_MakeCurrent(view->window, view->ctx)) {
         return -1;
     }
-    bind_vao(view);
+    gl_bind_vao(view);
     if (view->uploaded != epoch) {
         free_meshes(view);
         view->meshes = calloc((size_t)scene->nmeshes, sizeof(GlMesh));
@@ -1171,7 +999,7 @@ int gl_view_present(GlView *view, const char *status, const char *help)
     if (!SDL_GL_MakeCurrent(view->window, view->ctx)) {
         return -1;
     }
-    bind_vao(view);
+    gl_bind_vao(view);
     view->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
     view->gl.Viewport(0, 0, win_w, win_h);
     view->gl.Disable(GL_DEPTH_TEST);
@@ -1211,7 +1039,7 @@ static const char *SCENE_VS =
     "layout(location=0) in vec3 a_pos;\n"
     "layout(location=2) in vec3 a_face;\n"
     "uniform vec3 origin, focal, scale, ground;\n"
-    "uniform bool eye;\n"
+    "uniform bool eye, flip;\n"
     "uniform sampler2D palette;\n"
     "flat out vec4 face;\n"
     "out vec4 eye_position;\n"
@@ -1226,8 +1054,8 @@ static const char *SCENE_VS =
     "    xy = xy * focal.xy + origin.xy * w;\n"
     "  }\n"
     "  gl_Position = vec4(xy * scale.xy + vec2(-w, w), z, w);\n"
+    "  if (flip) gl_Position.y = -gl_Position.y;\n"
     "  if (eye) {\n"
-    "    gl_Position.y = -gl_Position.y;\n"
     "    int index = int(round(a_face.x * 255.0));\n"
     "    face = vec4(texelFetch(palette, ivec2(index, 0), 0).rgb, a_face.y);\n"
     "  } else {\n"
@@ -1286,6 +1114,27 @@ static const char *FLIGHT_FS =
     "  frag_color = vec4(aerial_perspective(colour, haze, glass), 1.0);\n"
     "}\n";
 
+/* The same for a world in RGB, with coverage in alpha. */
+static const char *RGB_FS =
+    "#version 330 core\n"
+    "in vec2 v_uv;\n"
+    "out vec4 frag_color;\n"
+    "uniform sampler2D world, picture, mask, palette;\n"
+    "uniform vec3 gain, shift;\n"
+    "void main() {\n"
+    "  vec2 p = vec2(v_uv.x, 1.0 - v_uv.y);\n"
+    "  vec4 scene = texture(world, v_uv);\n"
+    "  int layer = int(round(texture(mask, p).r * 255.0));\n"
+    "  int index = int(round(texture(picture, p).r * 255.0));\n"
+    "  vec3 colour = texelFetch(palette, ivec2(index, 0), 0).rgb;\n"
+    "  if (scene.a > 0.5 && layer == 0) colour = scene.rgb;\n"
+    "  if (scene.a > 0.5 && layer == 2) colour = scene.rgb * gain + shift;\n"
+    "  frag_color = vec4(colour, 1.0);\n"
+    "}\n";
+
+/* The game paints in layers: sky and ground, the world, the cockpit's frame. */
+enum { LAYER_FIRST = -32768, LAYER_WORLD = 100, LAYER_SHELL = 31000, LAYER_END = 32768 };
+
 /* VR uses the compatibility pipeline for spans and late composition. */
 static void flight_end(GlView *v)
 {
@@ -1307,26 +1156,34 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     if (!ctx) return NULL;
     GlView *v = finish_view(window, ctx, 0, false);
     if (!v) return NULL;
-    if (link_program(v, SCENE_VS, SCENE_FS, NULL, 0, &v->scene_prog) != 0 ||
-        link_program(v, TEX_VS_GL, FLIGHT_FS, attrib, 2, &v->flight_prog) != 0) {
+    if (gl_link(v, SCENE_VS, SCENE_FS, NULL, 0, &v->scene_prog) != 0 ||
+        gl_link(v, TEX_VS_GL, FLIGHT_FS, attrib, 2, &v->flight_prog) != 0 ||
+        gl_link(v, TEX_VS_GL, RGB_FS, attrib, 2, &v->rgb_prog) != 0 ||
+        scene_gl_open(v) != 0) {
         fail_view(v);
         return NULL;
     }
     v->gl.UseProgram(v->scene_prog);
-    v->gl.Uniform1i(uniform_of(v, v->scene_prog, "palette"), 3);
-    v->u_eye = uniform_of(v, v->scene_prog, "eye");
-    v->u_eye_light = uniform_of(v, v->scene_prog, "daylight");
-    v->u_eye_sky = uniform_of(v, v->scene_prog, "sky");
-    v->u_ground = uniform_of(v, v->scene_prog, "ground");
-    v->u_origin = uniform_of(v, v->scene_prog, "origin");
-    v->u_focal = uniform_of(v, v->scene_prog, "focal");
-    v->u_scale = uniform_of(v, v->scene_prog, "scale");
+    v->gl.Uniform1i(gl_uniform(v, v->scene_prog, "palette"), 3);
+    v->u_eye = gl_uniform(v, v->scene_prog, "eye");
+    v->u_flip = gl_uniform(v, v->scene_prog, "flip");
+    v->u_eye_light = gl_uniform(v, v->scene_prog, "daylight");
+    v->u_eye_sky = gl_uniform(v, v->scene_prog, "sky");
+    v->u_ground = gl_uniform(v, v->scene_prog, "ground");
+    v->u_origin = gl_uniform(v, v->scene_prog, "origin");
+    v->u_focal = gl_uniform(v, v->scene_prog, "focal");
+    v->u_scale = gl_uniform(v, v->scene_prog, "scale");
     v->gl.UseProgram(v->flight_prog);
     for (int i = 0; i < 4; ++i)
-        v->gl.Uniform1i(uniform_of(v, v->flight_prog, samplers[i]), i);
-    v->u_tint = uniform_of(v, v->flight_prog, "tint");
-    v->u_flight_light = uniform_of(v, v->flight_prog, "daylight");
-    v->u_flight_sky = uniform_of(v, v->flight_prog, "sky");
+        v->gl.Uniform1i(gl_uniform(v, v->flight_prog, samplers[i]), i);
+    v->gl.UseProgram(v->rgb_prog);
+    for (int i = 0; i < 4; ++i)
+        v->gl.Uniform1i(gl_uniform(v, v->rgb_prog, samplers[i]), i);
+    v->u_rgb_gain = gl_uniform(v, v->rgb_prog, "gain");
+    v->u_rgb_shift = gl_uniform(v, v->rgb_prog, "shift");
+    v->u_tint = gl_uniform(v, v->flight_prog, "tint");
+    v->u_flight_light = gl_uniform(v, v->flight_prog, "daylight");
+    v->u_flight_sky = gl_uniform(v, v->flight_prog, "sky");
     v->gl.GenTextures(3, v->flight_tex);
     flight_end(v);
     if (gl_ok(v, "flight setup") != 0) {
@@ -1336,7 +1193,9 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     return v;
 }
 
-static int flight_mesh(GlView *v, int width, int height, const uint32_t *words, unsigned count)
+/* Only polygons with a priority of at least LOW and below HIGH. */
+static int flight_mesh(GlView *v, GlMesh *gpu, int width, int height, const uint32_t *words,
+                       unsigned count, int low, int high)
 {
     Mesh *mesh = &v->frame;
     mesh->nverts = mesh->ntris = 0;
@@ -1403,12 +1262,16 @@ static int flight_mesh(GlView *v, int width, int height, const uint32_t *words, 
                                     (int16_t)(point >> 16) * 0.25f + 0.5f, 0};
             }
         }
+        /* The ground is over the hills, but still part of the backdrop. */
+        int priority = marker == LIVE_GROUND ? LAYER_FIRST : (int16_t)(header >> 16);
+        if (priority < low || priority >= high) continue;
         if (mesh_append_face(mesh, &v->vcap, &v->tcap, corners, (int)n, index) != 0) {
             SDL_SetError("could not triangulate flight scene");
             return -1;
         }
     }
-    return upload_mesh(v, &v->stream, mesh, true);
+    gpu->triangle_verts = 0;
+    return upload_mesh(v, gpu, mesh, true);
 }
 
 static int flight_snapshot(GlView *v, const char *path, int w, int h)
@@ -1437,8 +1300,8 @@ static float flight_daylight(const uint32_t *words)
 
 /* The desktop needs indices until the HUD glass pass. VR composites
  * the panel later and needs RGB with row zero at the texture bottom. */
-static void flight_scene(GlView *v, int width, int height, const unsigned char *palette,
-                         const uint32_t *words, bool eye)
+static void flight_scene(GlView *v, const GlMesh *gpu, int width, int height,
+                         const unsigned char *palette, const uint32_t *words, bool eye, bool flip)
 {
     v->gl.ActiveTexture(GL_TEXTURE0 + 3);
     v->gl.BindTexture(GL_TEXTURE_2D, v->flight_tex[2]);
@@ -1447,9 +1310,8 @@ static void flight_scene(GlView *v, int width, int height, const unsigned char *
                      GL_UNSIGNED_BYTE, palette);
     v->gl.ActiveTexture(GL_TEXTURE0);
     v->gl.Enable(GL_DEPTH_TEST);
-    v->gl.ClearColor(0, 0, 0, 1);
-    v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     v->gl.UseProgram(v->scene_prog);
+    v->gl.Uniform1i(v->u_flip, flip);
     v->gl.Uniform1i(v->u_eye, eye);
     v->gl.Uniform3f(v->u_ground, v->ground.x, v->ground.y, v->ground.z);
     if (eye) {
@@ -1462,17 +1324,22 @@ static void flight_scene(GlView *v, int width, int height, const unsigned char *
     v->gl.Uniform3f(v->u_focal, (int16_t)words[1] * near_z * 0.25f,
                    (int16_t)(words[1] >> 16) * near_z * 0.25f, near_z);
     v->gl.Uniform3f(v->u_scale, 2.0f / width, -2.0f / height, 0);
-    bind_mesh_attribs(v, v->stream.vbo);
-    v->gl.DrawArrays(GL_TRIANGLES, 0, v->stream.triangle_verts);
+    if (gpu->triangle_verts) {
+        bind_mesh_attribs(v, gpu->vbo);
+        v->gl.DrawArrays(GL_TRIANGLES, 0, gpu->triangle_verts);
+    }
     v->gl.Disable(GL_DEPTH_TEST);
 }
 
 int gl_flight_eye(GlView *v, int width, int height, const unsigned char *palette,
                   const uint32_t *words, unsigned count)
 {
-    if (flight_mesh(v, width, height, words, count) != 0) return -1;
+    if (flight_mesh(v, &v->stream, width, height, words, count, LAYER_FIRST, LAYER_END) != 0)
+        return -1;
     v->gl.Viewport(0, 0, width, height);
-    flight_scene(v, width, height, palette, words, true);
+    v->gl.ClearColor(0, 0, 0, 1);
+    v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    flight_scene(v, &v->stream, width, height, palette, words, true, true);
     flight_end(v);
     return gl_ok(v, "flight eye");
 }
@@ -1508,7 +1375,7 @@ void gl_flight_draw_overlay(GlView *v)
     int w, h;
     if (v->capture) capture(v);
     if (!v->noverlays || !SDL_GetWindowSizeInPixels(v->window, &w, &h)) return;
-    bind_vao(v);
+    gl_bind_vao(v);
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
     v->gl.Viewport(0, 0, w, h);
     v->gl.UseProgram(v->tex_prog);
@@ -1532,6 +1399,41 @@ void gl_flight_draw_overlay(GlView *v)
     flight_end(v);
 }
 
+int gl_flight_scene(GlView *v, const uint32_t *words, unsigned count)
+{
+    if (!SDL_GL_MakeCurrent(v->window, v->ctx)) return -1;
+    int result = scene_gl_read(v, words, count);
+    flight_end(v);
+    return result;
+}
+
+void gl_flight_use_scene(GlView *v, bool on)
+{
+    v->scene_on = on;
+}
+
+/* Sky and ground of the game, the world by scene_gl.c, and the cockpit's
+ * frame of the game over it. */
+static int world_scene(GlView *v, int width, int height, const unsigned char *palette,
+                       const uint32_t *words, unsigned count)
+{
+    if (flight_mesh(v, &v->front, width, height, words, count, LAYER_SHELL, LAYER_END) != 0 ||
+        flight_mesh(v, &v->stream, width, height, words, count, LAYER_FIRST, LAYER_WORLD) != 0)
+        return -1;
+    float day = flight_daylight(words);
+    Vec3 air = {0.50f * day, 0.70f * day, 0.92f * day};     /* as in the shader */
+    if (v->sky_index >= 0) {
+        const unsigned char *c = palette + 4 * v->sky_index;
+        air = (Vec3){c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f};
+    }
+    flight_scene(v, &v->stream, width, height, palette, words, true, false);
+    v->gl.Clear(GL_DEPTH_BUFFER_BIT);
+    if (scene_gl_draw(v, width, height, words, air) != 0) return -1;
+    v->gl.Clear(GL_DEPTH_BUFFER_BIT);
+    flight_scene(v, &v->front, width, height, palette, words, true, false);
+    return 0;
+}
+
 int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
                       const unsigned char *palette, const unsigned char *pixels,
                       const unsigned char *mask, unsigned tint,
@@ -1542,20 +1444,37 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
         !SDL_GL_MakeCurrent(v->window, v->ctx)) return -1;
     int dw = (int)dest->w, dh = (int)dest->h;
     if (dw <= 0 || dh <= 0) return 0;
-    bind_vao(v);
+    gl_bind_vao(v);
     v->gl.ActiveTexture(GL_TEXTURE0);
-    if (ensure_fbo(v, dw, dh) != 0 || flight_mesh(v, width, height, words, count) != 0) return -1;
+    if (ensure_fbo(v, dw, dh) != 0) return -1;
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
     v->gl.Viewport(0, 0, dw, dh);
-    flight_scene(v, width, height, palette, words, false);
+    v->gl.ClearColor(0, 0, 0, 0);
+    v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (v->scene_on) {
+        if (world_scene(v, width, height, palette, words, count) != 0) return -1;
+    } else {
+        if (flight_mesh(v, &v->stream, width, height, words, count, LAYER_FIRST, LAYER_END) != 0)
+            return -1;
+        flight_scene(v, &v->stream, width, height, palette, words, false, false);
+    }
 
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
     v->gl.Clear(GL_COLOR_BUFFER_BIT);
     v->gl.Viewport((int)dest->x, h - dh - (int)dest->y, dw, dh);
-    v->gl.UseProgram(v->flight_prog);
-    v->gl.Uniform1i(v->u_tint, (int)tint);
-    v->gl.Uniform1f(v->u_flight_light, flight_daylight(words));
-    v->gl.Uniform1i(v->u_flight_sky, v->sky_index);
+    if (v->scene_on) {
+        float gain[3], shift[3];
+        scene_gl_glass(v, gain, shift);
+        v->gl.UseProgram(v->rgb_prog);
+        v->gl.Uniform3f(v->u_rgb_gain, gain[0], gain[1], gain[2]);
+        v->gl.Uniform3f(v->u_rgb_shift, shift[0], shift[1], shift[2]);
+    } else {
+        v->gl.UseProgram(v->flight_prog);
+        v->gl.Uniform1i(v->u_tint, (int)tint);
+        v->gl.Uniform1f(v->u_flight_light, flight_daylight(words));
+        v->gl.Uniform1i(v->u_flight_sky, v->sky_index);
+    }
+    v->gl.ActiveTexture(GL_TEXTURE0);
     v->gl.BindTexture(GL_TEXTURE_2D, v->color);
     for (int i = 0; i < 2; ++i) {
         v->gl.ActiveTexture(GL_TEXTURE0 + 1 + i);

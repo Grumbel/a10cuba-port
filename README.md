@@ -188,7 +188,15 @@ nix run .#a10cuba -- --original --mission 1 --screen 1920x1080  # as in 1996
 ```
 
 OpenGL is the default where version 3.3 is available. The menu switches
-between both in flight.
+between them in flight.
+
+`--new-renderer` ("new renderer" in the menu) is an experimental step
+further: the port draws terrain, buildings, vehicles, shadows and effects
+from their meshes, always in full detail and with its own depth, culling
+and lighting. The simulation only says what is where. Sky, ground plane,
+canopy and instruments still come from the game, and the headset keeps
+using the other renderer. See the
+[notes](docs/renderer-vr.md#scene-renderer).
 
 Press **3** for chase view and **1** to return to the cockpit. OpenGL 3.3
 projects and clips the live scenery and aircraft at the window's pixel

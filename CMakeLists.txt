@@ -41,7 +41,7 @@ target_compile_features(a10-mission-planner PRIVATE c_std_11)
 target_compile_options(a10-mission-planner PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-mission-planner PRIVATE a10-mission-plan a10-font SDL3::SDL3)
 
-add_library(a10-model-gl STATIC src/model_gl.c)
+add_library(a10-model-gl STATIC src/model_gl.c src/scene_gl.c)
 target_compile_features(a10-model-gl PRIVATE c_std_11)
 target_compile_options(a10-model-gl PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-model-gl PUBLIC SDL3::SDL3 a10-db-mesh)
@@ -170,7 +170,10 @@ if(BUILD_TESTING)
     add_test(NAME flight-gl
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_flight_gl.py"
                 "$<TARGET_FILE:a10-sdl-host>")
-    set_tests_properties(flight-gl PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME scene-gl
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_scene_gl.py"
+                "$<TARGET_FILE:a10-sdl-host>")
+    set_tests_properties(flight-gl scene-gl PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME mission-planner
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mission_planner.py"
         "$<TARGET_FILE:a10-mission-planner>")

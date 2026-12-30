@@ -9,7 +9,8 @@
 /* Options of the menu, kept as "key = value" lines in the config file. */
 enum setting {
     SET_FULLSCREEN, SET_WINDOW_WIDTH, SET_WINDOW_HEIGHT, SET_VSYNC,
-    SET_POLYGONS,           /* 3D view in OpenGL, or the game's own picture */
+    SET_POLYGONS,           /* 0: the game's own picture, 1: its polygons in OpenGL,
+                             * 2: its world in a renderer of ours */
     SET_VOLUME, SET_MUTE,
     SET_VR_MIRROR,          /* enum vr_mirror */
     SET_VR_SCREEN,          /* percent */

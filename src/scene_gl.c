@@ -1,0 +1,402 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#include "gl_private.h"
+#include "live_frame.h"
+#include "scene_frame.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    float x, y, z, nx, ny, nz, colour, flags;
+} SceneVert;
+enum { VERT_LIT = 1, VERT_BOTH_SIDES = 2, VERT_POINT = 4 /* times the size in pixels */ };
+
+typedef struct {
+    unsigned vbo;
+    int triangle_verts, points;
+    float radius;               /* around the origin of the model */
+} SceneMesh;
+
+typedef struct {
+    int mesh, kind;
+    float axes[9], x, y, z;     /* the position relative to the camera */
+} SceneObject;
+
+struct SceneGl {
+    unsigned prog, colour_tex;
+    int u_model, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_air, u_bias, u_points;
+    SceneMesh meshes[SCENE_SLOTS];
+    SceneObject *objects;
+    int count;
+    float camera[9], sun[3];
+    Vec3 gain[2], shift[2];     /* in the open, behind glass */
+    /* For building a mesh. */
+    Mesh faces;
+    int vcap, tcap;
+};
+
+/* Depth is logarithmic: 24 bits then separate surfaces a few inches apart on
+ * the horizon as well as in front of the nose. */
+static const char *SCENE_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 a_pos;\n"
+    "layout(location=1) in vec3 a_normal;\n"
+    "layout(location=2) in vec2 a_face;\n"
+    "uniform mat4 model;\n"
+    "uniform vec3 focal, origin, scale, sun, gain, shift;\n"
+    "uniform float points;\n"
+    "uniform sampler2D colours;\n"
+    "flat out vec3 colour;\n"
+    "flat out int both_sides;\n"
+    "out vec3 eye;\n"
+    "out float side;\n"
+    "void main() {\n"
+    "  int flags = int(a_face.y);\n"
+    "  vec3 normal = mat3(model) * a_normal;\n"
+    "  eye = (model * vec4(a_pos, 1.0)).xyz;\n"
+    "  side = dot(normal, eye);\n"
+    "  both_sides = (flags & 2) | (flags >> 2);\n"
+    "  vec4 base = texelFetch(colours, ivec2(int(a_face.x), 0), 0);\n"
+    "  if ((flags & 1) != 0 && base.a > 0.5)\n"
+    "    base.rgb *= 0.5 + 0.5 * max(dot(a_normal, sun), 0.0);\n"
+    "  colour = base.rgb * gain + shift;\n"
+    "  vec2 xy = eye.xy * focal.xy + origin.xy * eye.z;\n"
+    "  gl_Position = vec4(xy * scale.xy + vec2(-eye.z, eye.z), eye.z - 2.0 * focal.z, eye.z);\n"
+    "  float size = float(flags >> 2);\n"
+    "  if (size > 2.5) size = eye.z < 4001.0 ? 3.0 : eye.z < 9001.0 ? 2.0 : 1.0;\n"
+    "  gl_PointSize = max(size * points, 1.0);\n"
+    "}\n";
+
+static const char *SCENE_FS =
+    "#version 330 core\n"
+    "flat in vec3 colour;\n"
+    "flat in int both_sides;\n"
+    "in vec3 eye;\n"
+    "in float side;\n"
+    "uniform vec3 air;\n"
+    "uniform float bias;\n"
+    "out vec4 frag_color;\n"
+    "void main() {\n"
+    "  if (both_sides == 0 && side >= 0.0) discard;\n"
+    "  float range = max(length(eye) - 12000.0, 0.0);\n"
+    "  float haze = 0.78 * (1.0 - exp2(-range / 190000.0));\n"
+    "  frag_color = vec4(mix(colour, air, haze), 1.0);\n"
+    "  gl_FragDepth = log2(1.0 + eye.z * bias) / 24.0;\n"
+    "}\n";
+
+int scene_gl_open(GlView *v)
+{
+    struct SceneGl *s = calloc(1, sizeof *s);
+    if (!s) return -1;
+    v->scene = s;
+    if (gl_link(v, SCENE_VS, SCENE_FS, NULL, 0, &s->prog) != 0) return -1;
+    v->gl.UseProgram(s->prog);
+    v->gl.Uniform1i(gl_uniform(v, s->prog, "colours"), 0);
+    s->u_model = gl_uniform(v, s->prog, "model");
+    s->u_focal = gl_uniform(v, s->prog, "focal");
+    s->u_origin = gl_uniform(v, s->prog, "origin");
+    s->u_scale = gl_uniform(v, s->prog, "scale");
+    s->u_sun = gl_uniform(v, s->prog, "sun");
+    s->u_gain = gl_uniform(v, s->prog, "gain");
+    s->u_shift = gl_uniform(v, s->prog, "shift");
+    s->u_air = gl_uniform(v, s->prog, "air");
+    s->u_bias = gl_uniform(v, s->prog, "bias");
+    s->u_points = gl_uniform(v, s->prog, "points");
+    v->gl.GenTextures(1, &s->colour_tex);
+    return gl_ok(v, "scene setup");
+}
+
+void scene_gl_close(GlView *v)
+{
+    struct SceneGl *s = v->scene;
+    if (!s) return;
+    for (int i = 0; i < SCENE_SLOTS; ++i)
+        if (s->meshes[i].vbo) v->gl.DeleteBuffers(1, &s->meshes[i].vbo);
+    if (s->prog) v->gl.DeleteProgram(s->prog);
+    if (s->colour_tex) v->gl.DeleteTextures(1, &s->colour_tex);
+    mesh_free(&s->faces);
+    free(s->objects);
+    free(s);
+    v->scene = NULL;
+}
+
+static int short_at(const uint32_t *words, unsigned i)
+{
+    return (int16_t)(words[i / 2] >> (i & 1 ? 16 : 0));
+}
+
+static bool bad(const char *what)
+{
+    SDL_SetError("bad scene: %s", what);
+    return false;
+}
+
+static SceneVert make_vert(Vec3 p, const uint32_t *normals, unsigned face, unsigned colour,
+                           int flags)
+{
+    return (SceneVert){p.x, p.y, p.z, short_at(normals, 3 * face) / 16384.0f,
+                       short_at(normals, 3 * face + 1) / 16384.0f,
+                       short_at(normals, 3 * face + 2) / 16384.0f, (float)colour, (float)flags};
+}
+
+/* Returns the words of the mesh, or 0 if it is bad. */
+static unsigned read_mesh(GlView *v, const uint32_t *words, unsigned left)
+{
+    struct SceneGl *s = v->scene;
+    if (left < SCENE_MESH_WORDS) return bad("short mesh");
+    unsigned slot = words[0], vertices = words[1] & 0xffff, faces = words[1] >> 16;
+    unsigned indices = words[2];
+    int exponent = (int32_t)words[3];
+    if (slot >= SCENE_SLOTS || vertices > SCENE_VERTEX_LIMIT || faces > SCENE_FACE_LIMIT ||
+        indices > SCENE_INDEX_LIMIT || exponent < -31 || exponent > 31) return bad("mesh head");
+    unsigned at = SCENE_MESH_WORDS;
+    const uint32_t *points = words + at, *normals = points + (3 * vertices + 1) / 2;
+    const uint32_t *records = normals + (3 * faces + 1) / 2, *numbers = records + 2 * faces;
+    unsigned total = (unsigned)(numbers - words) + (indices + 1) / 2;
+    if (total > left) return bad("cut off mesh");
+
+    SceneMesh *mesh = &s->meshes[slot];
+    float unit = ldexpf(1.0f, -exponent), reach = 0;
+    Mesh *made = &s->faces;
+    made->nverts = made->ntris = 0;
+    SceneVert *dots = malloc((indices + 1) * sizeof *dots);
+    Vec3 *corners = malloc((indices + 1) * sizeof *corners);
+    int ndots = 0;
+    unsigned first = 0;
+    bool ok = dots && corners;
+    for (unsigned f = 0; ok && f < faces; ++f) {
+        unsigned flags = records[2 * f] & 0xffff, count = records[2 * f] >> 16;
+        unsigned colour = records[2 * f + 1] & 0xffff;
+        if (count > indices - first) {
+            ok = bad("face");
+            break;
+        }
+        int n = 0, last = -1, start = -1;
+        for (unsigned k = 0; ok && k < count; ++k) {
+            int i = (uint16_t)short_at(numbers, first + k);
+            if ((unsigned)i >= vertices) ok = bad("vertex number");
+            /* An outline is closed by its first vertex. */
+            if (!ok || i == last || (n && k + 1 == count && i == start)) continue;
+            if (!n) start = i;
+            last = i;
+            Vec3 p = {short_at(points, 3 * i) * unit, short_at(points, 3 * i + 1) * unit,
+                      short_at(points, 3 * i + 2) * unit};
+            reach = fmaxf(reach, p.x * p.x + p.y * p.y + p.z * p.z);
+            corners[n++] = p;
+        }
+        first += count;
+        if (!ok) break;
+        if ((flags & 0x60) && !(flags & 8)) {
+            /* One dot for each corner. Size 3 depends on the distance. */
+            int size = flags & 0x40 ? (flags & 0x20 ? 2 : 1) : 3;
+            for (int k = 0; k < n; ++k)
+                dots[ndots++] = make_vert(corners[k], normals, f, colour, VERT_POINT * size);
+        } else if (n >= 3 && n <= LIVE_CORNERS) {
+            /* The colour of a triangle only tells its face. */
+            if (mesh_append_face(made, &s->vcap, &s->tcap, corners, n, (Rgb){(float)f, 0, 0}))
+                ok = bad("outline");
+        }
+    }
+    SceneVert *data = ok ? malloc((size_t)(3 * made->ntris + ndots + 1) * sizeof *data) : NULL;
+    if (data) {
+        for (int t = 0; t < made->ntris; ++t) {
+            const Tri *tri = &made->tris[t];
+            unsigned f = (unsigned)tri->color.r, flags = records[2 * f] & 0xffff;
+            int ours = (flags & 4 ? 0 : VERT_LIT) | (flags & 1 ? VERT_BOTH_SIDES : 0);
+            const int corner[3] = {tri->i0, tri->i1, tri->i2};
+            for (int k = 0; k < 3; ++k)
+                data[3 * t + k] = make_vert(made->verts[corner[k]], normals, f,
+                                            records[2 * f + 1] & 0xffff, ours);
+        }
+        memcpy(data + 3 * made->ntris, dots, (size_t)ndots * sizeof *dots);
+        if (!mesh->vbo) v->gl.GenBuffers(1, &mesh->vbo);
+        v->gl.BindBuffer(GL_ARRAY_BUFFER, mesh->vbo);
+        v->gl.BufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(3 * made->ntris + ndots) *
+                         (ptrdiff_t)sizeof *data, data, GL_STATIC_DRAW);
+        mesh->triangle_verts = 3 * made->ntris;
+        mesh->points = ndots;
+        mesh->radius = sqrtf(reach);
+    } else if (ok) {
+        ok = bad("out of memory");
+    }
+    free(data);
+    free(dots);
+    free(corners);
+    return ok ? total : 0;
+}
+
+static void read_axes(const uint32_t *words, float axes[9])
+{
+    for (unsigned i = 0; i < 9; ++i) axes[i] = short_at(words, i) / 16384.0f;
+}
+
+int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
+{
+    struct SceneGl *s = v->scene;
+    s->count = 0;
+    if (count < SCENE_HEAD || words[SCENE_COLOURS] > SCENE_COLOUR_LIMIT ||
+        words[SCENE_MESHES] > SCENE_SLOTS || words[SCENE_OBJECTS] > SCENE_WORD_LIMIT ||
+        words[SCENE_COLOURS] > count - SCENE_HEAD) {
+        bad("head");
+        return -1;
+    }
+    read_axes(words + SCENE_CAMERA, s->camera);
+    for (unsigned i = 0; i < 3; ++i) s->sun[i] = short_at(words + SCENE_SUN, i) / 16384.0f;
+    /* A10Cuba.exe makes every colour of the screen a little brighter. */
+    const float lift = 25 / 255.0f;
+    for (int i = 0; i < 2; ++i) {
+        uint32_t rgb = words[SCENE_TINT + 2 * i];
+        float a = words[SCENE_TINT + 2 * i + 1] / 256.0f;
+        s->gain[i] = (Vec3){a, a, a};
+        s->shift[i] = (Vec3){(rgb & 255) / 255.0f + lift, (rgb >> 8 & 255) / 255.0f + lift,
+                             (rgb >> 16 & 255) / 255.0f + lift};
+    }
+    /* Alpha tells whether the sun lights it. */
+    unsigned char texels[SCENE_COLOUR_LIMIT * 4] = {0};
+    unsigned colours = words[SCENE_COLOURS], at = SCENE_HEAD;
+    for (unsigned i = 0; i < colours; ++i, ++at) {
+        for (int k = 0; k < 3; ++k) texels[4 * i + k] = (unsigned char)(words[at] >> 8 * k);
+        texels[4 * i + 3] = words[at] & SCENE_LIT ? 255 : 0;
+    }
+    gl_bind_vao(v);
+    v->gl.ActiveTexture(GL_TEXTURE0);
+    v->gl.BindTexture(GL_TEXTURE_2D, s->colour_tex);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SCENE_COLOUR_LIMIT, 1, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, texels);
+    for (unsigned i = 0; i < words[SCENE_MESHES]; ++i) {
+        unsigned used = read_mesh(v, words + at, count - at);
+        if (!used) return -1;
+        at += used;
+    }
+    unsigned objects = words[SCENE_OBJECTS];
+    if (objects > (count - at) / SCENE_OBJECT_WORDS) {
+        bad("cut off objects");
+        return -1;
+    }
+    SceneObject *fresh = realloc(s->objects, (objects + 1) * sizeof *fresh);
+    if (!fresh) {
+        bad("out of memory");
+        return -1;
+    }
+    s->objects = fresh;
+    for (unsigned i = 0; i < objects; ++i, at += SCENE_OBJECT_WORDS) {
+        SceneObject *o = &s->objects[i];
+        o->mesh = words[at] & 0xffff;
+        o->kind = words[at] >> 16;
+        if (o->mesh >= SCENE_SLOTS || o->kind >= SCENE_KINDS) {
+            bad("object");
+            return -1;
+        }
+        read_axes(words + at + 1, o->axes);
+        o->x = (int32_t)words[at + 6];
+        o->y = (int32_t)words[at + 7];
+        o->z = (int32_t)words[at + 8];
+    }
+    s->count = (int)objects;
+    return gl_ok(v, "scene upload");
+}
+
+/* From the model to the eye, in columns. */
+static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[16])
+{
+    const float *c = s->camera;
+    memset(m, 0, 16 * sizeof *m);
+    for (int row = 0; row < 3; ++row, c += 3) {
+        for (int axis = 0; axis < 3; ++axis) {
+            const float *a = o->axes + 3 * axis;
+            m[4 * axis + row] = c[0] * a[0] + c[1] * a[1] + c[2] * a[2];
+        }
+        m[12 + row] = c[0] * o->x + c[1] * o->y + c[2] * o->z;
+    }
+    m[15] = 1;
+}
+
+/* BIAS moves the depth, not the picture: below 1 is nearer. */
+static void draw_kinds(GlView *v, unsigned kinds, float bias)
+{
+    const struct SceneGl *s = v->scene;
+    const int stride = (int)sizeof(SceneVert);
+    const float *sun = s->sun;
+    v->gl.Uniform1f(s->u_bias, bias);
+    for (int i = 0; i < s->count; ++i) {
+        const SceneObject *o = &s->objects[i];
+        const SceneMesh *mesh = &s->meshes[o->mesh];
+        if (!(kinds >> o->kind & 1) || !mesh->vbo) continue;
+        float m[16];
+        model_matrix(s, o, m);
+        if (m[14] + mesh->radius <= 0) continue;    /* behind the eye */
+        v->gl.UniformMatrix4fv(s->u_model, 1, 0, m);
+        /* The sun as the model sees it. The game lights billboards as if
+         * they had not turned. */
+        float light[3];
+        for (int k = 0; k < 3; ++k) {
+            const float *a = o->axes + 3 * k;
+            light[k] = o->kind == SCENE_BILLBOARD ? sun[k] :
+                       a[0] * sun[0] + a[1] * sun[1] + a[2] * sun[2];
+        }
+        v->gl.Uniform3f(s->u_sun, light[0], light[1], light[2]);
+        v->gl.BindBuffer(GL_ARRAY_BUFFER, mesh->vbo);
+        v->gl.VertexAttribPointer(0, 3, GL_FLOAT, 0, stride, (const void *)0);
+        v->gl.VertexAttribPointer(1, 3, GL_FLOAT, 0, stride,
+                                  (const void *)offsetof(SceneVert, nx));
+        v->gl.VertexAttribPointer(2, 2, GL_FLOAT, 0, stride,
+                                  (const void *)offsetof(SceneVert, colour));
+        if (mesh->triangle_verts) v->gl.DrawArrays(GL_TRIANGLES, 0, mesh->triangle_verts);
+        if (mesh->points) v->gl.DrawArrays(GL_POINTS, mesh->triangle_verts, mesh->points);
+    }
+}
+
+int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view, Vec3 air)
+{
+    struct SceneGl *s = v->scene;
+    float near_z = (float)(view[2] & 0xffff);
+    v->gl.UseProgram(s->prog);
+    /* As in flight_scene. */
+    v->gl.Uniform3f(s->u_origin, -(int16_t)view[0] * 0.25f - 0.5f,
+                    -(int16_t)(view[0] >> 16) * 0.25f + 0.5f, 0);
+    /* Things come closer than the game's near plane, such as the runway. */
+    v->gl.Uniform3f(s->u_focal, (int16_t)view[1] * near_z * 0.25f,
+                    (int16_t)(view[1] >> 16) * near_z * 0.25f, near_z * 0.25f);
+    v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
+    v->gl.Uniform3f(s->u_gain, s->gain[0].x, s->gain[0].y, s->gain[0].z);
+    v->gl.Uniform3f(s->u_shift, s->shift[0].x, s->shift[0].y, s->shift[0].z);
+    v->gl.Uniform3f(s->u_air, air.x, air.y, air.z);
+    v->gl.Uniform1f(s->u_points, fmaxf(1.0f, v->fbo_h / 480.0f));
+    v->gl.ActiveTexture(GL_TEXTURE0);
+    v->gl.BindTexture(GL_TEXTURE_2D, s->colour_tex);
+    for (unsigned i = 0; i < 6; ++i)
+        (i < 3 ? v->gl.EnableVertexAttribArray : v->gl.DisableVertexAttribArray)(i);
+    v->gl.Enable(GL_DEPTH_TEST);
+    v->gl.Enable(GL_PROGRAM_POINT_SIZE);
+
+    /* First only the depth, a little too far. Then the colours in the order of
+     * the lists: of faces in one plane, such as a door in its wall or a line
+     * on the runway, the last one stays. */
+    const unsigned solids = 1u << SCENE_SOLID | 1u << SCENE_BILLBOARD;
+    v->gl.ColorMask(0, 0, 0, 0);
+    draw_kinds(v, solids | 1u << SCENE_TERRAIN, 1.0002f);
+    v->gl.ColorMask(1, 1, 1, 1);
+    v->gl.DepthMask(0);
+    draw_kinds(v, 1u << SCENE_TERRAIN, 1.0f);
+    draw_kinds(v, 1u << SCENE_FLAT, 0.9998f);
+    draw_kinds(v, 1u << SCENE_SHADOW, 0.9996f);
+    draw_kinds(v, solids, 1.0f);
+    v->gl.DepthMask(1);
+    v->gl.Disable(GL_DEPTH_TEST);
+    return gl_ok(v, "scene");
+}
+
+void scene_gl_glass(const GlView *v, float gain[3], float shift[3])
+{
+    const struct SceneGl *s = v->scene;
+    float g = s->gain[0].x > 0 ? s->gain[1].x / s->gain[0].x : 1;
+    gain[0] = gain[1] = gain[2] = g;
+    shift[0] = s->shift[1].x - g * s->shift[0].x;
+    shift[1] = s->shift[1].y - g * s->shift[0].y;
+    shift[2] = s->shift[1].z - g * s->shift[0].z;
+}

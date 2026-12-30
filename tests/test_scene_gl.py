@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Ingo Ruhnke
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Check the scene renderer with made-up messages and optional live flights."""
+
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+# Somebody may touch a real gamepad while the tests run.
+os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
+
+LIVE, SCENE = 0xa10f0005, 0xa10f0007
+TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD = range(5)
+LIT, UNLIT, BOTH_SIDES = 0x80, 0x84, 0x81
+AHEAD, BEHIND = (1, 0, 0, 0, 1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1)
+
+
+def shorts(*values):
+    data = struct.pack(f"<{len(values)}h", *values)
+    return data + bytes(-len(data) % 4)
+
+
+def mesh(slot, flags, colour, normal=(0, 0, -1), size=100):
+    """A square around the origin, closed by its first corner."""
+    corners = [-size, -size, 0, size, -size, 0, size, size, 0, -size, size, 0]
+    return (struct.pack("<4I", slot, 4 | 1 << 16, 5, 0) + shorts(*corners) +
+            shorts(*(n * 16384 for n in normal)) + struct.pack("<2I", flags | 5 << 16, colour) +
+            shorts(0, 1, 2, 3, 0))
+
+
+def thing(slot, kind, x, y, z, axes=AHEAD):
+    return (struct.pack("<I", slot | kind << 16) + shorts(*(a * 16384 for a in axes)) +
+            struct.pack("<3i", x, y, z))
+
+
+def scene(meshes, objects):
+    colours = [200 | 100 << 8 | 40 << 16 | 1 << 24, 0 | 80 << 8 | 160 << 16]
+    body = (shorts(*(a * 16384 for a in AHEAD)) + shorts(0, 0, -16384) +
+            struct.pack("<3I", len(colours), len(meshes), len(objects)) +
+            struct.pack("<4I", 0, 256, 20 << 16, 128) +
+            struct.pack("<2I", *colours) + b"".join(meshes) + b"".join(objects))
+    return struct.pack("<3I", SCENE, len(body) // 4, len(objects)) + body
+
+
+def send_frames():
+    fd = int(sys.argv[sys.argv.index("--frame-fd") + 1])
+    width, height = 320, 240
+    palette = bytearray(1024)
+    for index, rgb in [(1, (0, 0, 255)), (2, (0, 255, 0)), (3, (255, 0, 0))]:
+        palette[4 * index:4 * index + 3] = bytes(rgb)
+    # Principal point (160,120), focal length 160 pixels, near plane z=16.
+    stream = bytearray(struct.pack("<hhhhHH", -640, -480, 40, -40, 16, 0))
+
+    def face(priority, colour, x0, y0, x1, y1):
+        stream.extend(struct.pack("<BBh", 4, colour, priority))
+        for x, y in (x0, y0), (x1, y0), (x1, y1), (x0, y1):
+            stream.extend(struct.pack("<hh", 4 * x, 4 * y))
+
+    face(5, 2, 0, 0, 320, 220)          # sky
+    face(12000, 3, 0, 0, 320, 240)      # the game's own world, not to be seen
+    face(31000, 3, 0, 0, 320, 10)       # cockpit
+    mask = bytearray(width * height)
+    for y in range(height):
+        mask[y * width + 100:y * width + 112] = bytes([2]) * 12     # glass
+
+    # Squares of 32 pixels around x = 160 + 0.16 * x, y = 120 - 0.16 * y.
+    first = scene(
+        [mesh(7, LIT, 0), mesh(8, UNLIT, 1), mesh(9, BOTH_SIDES, 0, normal=(0, 0, 1)),
+         mesh(10, UNLIT, 1, size=50)],
+        [thing(8, TERRAIN, 0, 300, 1000)])
+    second = scene(
+        [mesh(8, UNLIT, 1)],            # again, into the same place
+        [thing(7, TERRAIN, -300, 0, 1000),
+         thing(10, FLAT, -300, 0, 1000),        # in one plane, on top
+         thing(7, SOLID, 0, 0, 1000, BEHIND),   # shows its back
+         thing(9, SOLID, 300, 0, 1000),         # in the shade
+         thing(8, SOLID, 600, 0, 1000), thing(7, SOLID, 601, 0, 1002),  # hidden
+         thing(7, BILLBOARD, 600, 300, 1000),
+         thing(8, SOLID, 0, 0, -1000),          # behind the eye
+         thing(8, SHADOW, 0, 700, 1000)])       # under the cockpit
+    bad = os.environ["A10_TEST_SCENE"]
+    if bad == "short":
+        second = struct.pack("<3I", SCENE, 20, 0) + second[12:92]
+    elif bad == "corner":
+        # The last vertex number of the only mesh.
+        at = 12 + 4 * 16 + len(mesh(8, UNLIT, 1)) - 12
+        second = second[:at] + shorts(0, 1, 2, 300, 0, 0) + second[at + 12:]
+    elif bad == "slot":
+        second = second[:-36] + struct.pack("<I", 5000) + second[-32:]
+    with os.fdopen(fd, "wb") as pipe:
+        for tag, message in (0xa10f0001, b""), (LIVE, first), (LIVE, second):
+            pipe.write(message + struct.pack("<III", tag, width, height))
+            pipe.write(palette)
+            pipe.write(bytes([1]) * width * height)
+            if tag == LIVE:
+                pipe.write(struct.pack("<II", len(stream) // 4, 128) + stream + mask)
+
+
+def picture(path):
+    """Size and a function for the colour of a pixel of a 32-bit BMP."""
+    data = path.read_bytes()
+    start, = struct.unpack_from("<I", data, 10)
+    w, h, _, bits = struct.unpack_from("<iiHH", data, 18)
+    assert bits == 32
+
+    def pixel(x, y):
+        offset = start + 4 * ((h - 1 - y if h > 0 else y) * w + x)
+        return tuple(data[offset:offset + 3][::-1])
+    return (w, abs(h)), pixel
+
+
+def check(host):
+    with tempfile.TemporaryDirectory() as tmp:
+        # The host has Python execute the synthetic producer above.
+        Path(tmp, "A10Cuba.exe").write_bytes(Path(__file__).read_bytes())
+        path = Path(tmp, "flight.bmp")
+        args = [host, "--game-dir", tmp, "--runner", sys.executable, "--no-qemu",
+                "--new-renderer", "--screen", "640x480", "--max-frames", "3", "--snapshot", path]
+        env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                   A10_TEST_SCENE="")
+        result = subprocess.run(args, env=env, capture_output=True, timeout=15)
+        if b"OpenGL flight startup:" in result.stderr and any(
+                msg in result.stderr for msg in (b"not available", b"not supported",
+                                                 b"Could not create GL context")):
+            print(result.stderr.decode())
+            return 77
+        assert result.returncode == 0, result.stderr
+        size, pixel = picture(path)
+        for bad in "short", "corner", "slot":
+            broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE=bad),
+                                    capture_output=True, timeout=15)
+            assert broken.returncode > 0 and b"bad scene" in broken.stderr, (bad, broken)
+    assert size == (640, 480), size
+
+    def expect(x, y, colour):
+        actual = pixel(2 * x, 2 * y)
+        assert all(abs(a - b) <= 1 for a, b in zip(actual, colour)), (x, y, colour, actual)
+
+    # The game's EXE adds 25 to every channel.
+    lit, plain, shade = (225, 125, 65), (25, 105, 185), (125, 75, 45)
+    green, red, blue = (0, 255, 0), (255, 0, 0), (0, 0, 255)
+    expect(50, 200, green)
+    expect(50, 5, red)          # the cockpit over the sky
+    expect(160, 5, red)         # and over a shadow
+    expect(160, 14, plain)
+    expect(50, 230, blue)       # nothing there: the game's picture
+    expect(125, 120, lit)
+    expect(115, 120, plain)     # the marking on it
+    expect(160, 120, green)     # culled
+    expect(160, 72, green)      # gone since the first frame
+    expect(208, 120, shade)
+    expect(256, 120, plain)     # in front of a lit one
+    expect(256, 72, lit)
+    expect(98, 120, lit)
+    expect(101, 120, (125, 75, 65))     # c / 2 and a little blue, through the glass
+    return 0
+
+
+ROOT = Path(__file__).resolve().parents[1]
+GAME = Path(os.environ.get("A10_CUBA_DATA_DIR", ROOT / "data/disc/A-10Cuba"))
+RUNNER = Path(os.environ.get("A10_PE32_RUNNER", ROOT / "build/a10-pe32-native"))
+HOST = ROOT / "build/a10-sdl-host"
+
+
+@unittest.skipUnless(RUNNER.is_file() and shutil.which("qemu-i386")
+                     and (GAME / "A10Cuba.exe").is_file() and (GAME / "A10Sim.dll").is_file(),
+                     "requires i386 runner, qemu-i386 and game files")
+class SceneTests(unittest.TestCase):
+
+    def messages(self, count):
+        """The first messages of mission 5, each as (head, words)."""
+        read_fd, write_fd = os.pipe()
+        keys, send = os.pipe2(os.O_NONBLOCK)
+        with (os.fdopen(read_fd, "rb") as frames, os.fdopen(write_fd, "wb") as output,
+              os.fdopen(keys, "rb") as inputs, os.fdopen(send, "wb", buffering=0) as events,
+              subprocess.Popen(
+                  ["qemu-i386", RUNNER, GAME / "A10Cuba.exe", GAME / "A10Sim.dll",
+                   "--run-entry", "--auto-accept", "--mission", "5", "--screen", "640x480",
+                   "--opengl", "--frame-fd", str(write_fd), "--input-fd", "0"],
+                  pass_fds=(write_fd,), stdin=inputs,
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as game):
+            output.close()
+            found, before, asked = [], None, False
+            limit = threading.Timer(30, game.kill)
+            try:
+                limit.start()
+                while len(found) < count:
+                    tag, w, h = struct.unpack("<III", frames.read(12))
+                    if tag == 0xa10f0002:
+                        events.write(struct.pack("<4I", 7, w, 0, 0))
+                    elif tag == 0xa10f0003:
+                        if w == 2:
+                            frames.read(h * struct.unpack("<III", frames.read(12))[0] * 4)
+                    elif tag == SCENE:
+                        found.append(struct.unpack(f"<{w}I", frames.read(4 * w)))
+                    else:
+                        frames.read(1024 + w * h)
+                        if tag == LIVE:
+                            frames.read(4 * struct.unpack("<II", frames.read(8))[0] + w * h)
+                        # Each message belongs to the live frame after it.
+                        self.assertTrue(before != SCENE or tag == LIVE)
+                    before = tag
+                    if tag == LIVE and not asked:
+                        # Options before the flight are lost.
+                        events.write(struct.pack("<4I", 9, 2, 2, 0))
+                        asked = True
+            finally:
+                limit.cancel()
+                game.kill()
+        return found
+
+    def test_stream(self):
+        known, sent = set(), []
+        for words in self.messages(12):
+            colours, meshes, count = words[7:10]
+            self.assertGreater(colours, 0x400)
+            at = 14 + colours
+            for _ in range(meshes):
+                slot, sizes, indices, exponent = words[at:at + 4]
+                vertices, faces = sizes & 0xffff, sizes >> 16
+                at += 4 + (3 * vertices + 1) // 2 + (3 * faces + 1) // 2
+                for flags, colour in zip(words[at:at + 2 * faces:2], words[at + 1::2]):
+                    self.assertFalse(flags & 2, "a hidden face")
+                    self.assertLess(colour, colours)
+                self.assertEqual(sum(w >> 16 for w in words[at:at + 2 * faces:2]), indices)
+                at += 2 * faces + (indices + 1) // 2
+                known.add(slot)
+            self.assertEqual(len(words) - at, 9 * count)
+            kinds = {word >> 16 for word in words[at::9]}
+            self.assertLessEqual({word & 0xffff for word in words[at::9]}, known)
+            self.assertLessEqual({TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD}, kinds)
+            sent.append(meshes)
+        # The world is sent once. Later messages only have what is new.
+        self.assertGreater(sent[0], 20)
+        self.assertLess(sum(sent[4:]), sent[0])
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_like_the_polygons(self):
+        """The hangar ahead in mission 1 looks the same either way."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy")
+            paths = [Path(directory, f"{i}.bmp") for i in range(2)]
+            hosts = [subprocess.Popen(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1", option,
+                 "--screen", "1280x960", "--max-frames", "24", "--snapshot", path],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for option, path in zip(("--opengl", "--new-renderer"), paths)]
+            for host in hosts:
+                self.assertEqual(host.wait(45), 0)
+            (size, old), (new_size, new) = map(picture, paths)
+        self.assertEqual(size, new_size)
+        # Below the hills, which the game places at random.
+        places = [(x, y) for y in range(200, 390, 5) for x in range(0, 1280, 5)]
+        differ = [p for p in places
+                  if max(abs(a - b) for a, b in zip(old(*p), new(*p))) > 12]
+        self.assertLess(len(differ), len(places) // 50, differ[:20])
+
+
+if __name__ == "__main__":
+    if "--frame-fd" in sys.argv:
+        send_frames()
+    else:
+        sys.exit(check(sys.argv[1]))

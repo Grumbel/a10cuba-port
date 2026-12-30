@@ -1,0 +1,21 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#ifndef A10_PE32_SCENE_H
+#define A10_PE32_SCENE_H
+
+#include <stdint.h>
+
+#include "scene_frame.h"
+
+/* The simulator's end of scene_frame.h, for the i386 runner. */
+
+/* The host is new and has no meshes. */
+void pe32_scene_reset(void);
+/* Read the world of A10Sim.dll at IMAGE as CAMERA has just drawn it into
+ * PIXMAP. */
+void pe32_scene_read(uint8_t *image, const uint8_t *camera, const uint8_t *pixmap);
+/* The message with what was read, or null if there is none. Only once. */
+const uint32_t *pe32_scene_message(uint32_t *size);
+
+#endif

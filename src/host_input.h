@@ -19,7 +19,8 @@ enum host_input {
 enum host_option {
     OPTION_PAUSE = 1,       /* 1: stand still after the current frame, 0: go on,
                              * 2: draw one frame, then stand still */
-    OPTION_POLYGONS = 2,    /* stream polygons (--opengl) or draw in software */
+    OPTION_POLYGONS = 2,    /* 1: stream polygons (--opengl), 0: draw in software,
+                             * 2: stream the world as well (scene_frame.h) */
     OPTION_MAP = 3,         /* send reports for the live map */
     OPTION_SAVE = 4         /* keep a copy of the game */
 };

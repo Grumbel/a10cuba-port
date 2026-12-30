@@ -29,6 +29,8 @@ usage() {
     '  --scale N          window size 640x480 * N (default 2)' \
     '  --opengl           3D view in OpenGL 3.3 (the default where available)' \
     '  --original         the 3D view as the game draws it' \
+    '  --new-renderer     draw the world from its meshes, not the polygons' \
+    '                     the game selects (experimental, not in the headset)' \
     '  --vr               start with the headset on (Ctrl+R to recenter)' \
     '  --vr-auto          the same, showing nothing while it is not worn' \
     '  --vr-mirror MODE   what the window shows, cycle with Ctrl+M' \

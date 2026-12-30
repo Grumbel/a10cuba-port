@@ -20,6 +20,7 @@
 #include "pe32_winmm.h"
 #include "pe32_io.h"
 #include "pe32_stubs.h"
+#include "pe32_scene.h"
 #include "pe32_theater.h"
 #include "pe32_user.h"
 #include "pe32_wnd.h"
@@ -1029,6 +1030,7 @@ static void save_state(void)
         for (s32 fd = 8; fd < FILES; ++fd)
             if (at[fd] >= 0) (void)syscall3(SYS_LSEEK, (u32)fd, (u32)at[fd], 0);
         state_loaded();
+        pe32_scene_reset();     /* the host has other meshes by now */
     }
 }
 
@@ -1448,6 +1450,7 @@ static struct {
     const u8 *face;
     int wide_coords, world_exponent, ground;
     int off;                /* the host shows the software picture */
+    int scene;              /* it wants the world as well */
     u32 count, words[LIVE_WORDS];
     u32 saved, clipped[LIVE_WORDS];
     u32 width, height;
@@ -1764,6 +1767,12 @@ static void live_desktop(u8 *view, u8 *p)
         live_begin(view, p);
 }
 
+/* After the desktop picture, while everything is where it was drawn. */
+static void live_scene(const u8 *camera)
+{
+    if (live.scene && live.target) pe32_scene_read(live.image, camera, live.target);
+}
+
 static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *camera)
 {
     resize_view(view);
@@ -1771,6 +1780,7 @@ static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *cam
     u8 *p = (u8 *)read32(view + 0x18);
     if (p && registry && p == (u8 *)read32(registry)) live_desktop(view, p);
     ((sim_draw_view)(live.image + 0x39b90))(view, unused, camera);
+    live_scene(camera);
 }
 
 static u16 panel_key(const u8 *image, const u8 *p)
@@ -1925,6 +1935,7 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
             vr_draw(view, camera, pixmap);
         live_desktop(view, pixmap);
         stereo.draw(view, 0, camera);
+        live_scene(camera);
         return;
     }
     /* FUN_1004b630 caches the interpolated transform at camera +0x52. */
@@ -2030,7 +2041,11 @@ static void host_input_poll(void)
                     host_paused = rec[i / 4 + 2] != 0;
                     host_step = rec[i / 4 + 2] == 2;
                 }
-                if (rec[i / 4 + 1] == OPTION_POLYGONS) live.off = !rec[i / 4 + 2];
+                if (rec[i / 4 + 1] == OPTION_POLYGONS) {
+                    live.off = !rec[i / 4 + 2];
+                    live.scene = rec[i / 4 + 2] == 2;
+                    pe32_scene_reset();
+                }
                 if (rec[i / 4 + 1] == OPTION_SAVE) save_wanted = 1;
                 if (rec[i / 4 + 1] == OPTION_MAP) pe32_map_open(rec[i / 4 + 2] != 0);
                 continue;
@@ -2227,6 +2242,10 @@ static void host_present(const struct pe32_ddraw_frame *frame)
         if (!fits) vr->panel_focal = 0;
         vr_finish(palette, pixels, pitch, mask, width, frame->height);
     }
+    u32 scene_size;
+    const u32 *scene = pe32_scene_message(&scene_size);
+    if (scene && polygons) write_all(frame_fd, scene, scene_size * sizeof *scene);
+    else if (scene) pe32_scene_reset();     /* the host lacks its meshes */
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
     for (y = 0; y < frame->height; y++) {

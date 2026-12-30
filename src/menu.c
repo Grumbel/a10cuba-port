@@ -159,7 +159,7 @@ static void add_state(struct page *page, const struct saved_state *state, enum m
 static void make_page(const struct menu *m, enum menu_page which, struct page *page)
 {
     static const char *const off_on[] = {"off", "on"};
-    static const char *const views[] = {"original", "OpenGL"};
+    static const char *const views[] = {"original", "OpenGL", "new renderer"};
     static const char *const mirrors[] = {"cockpit", "left eye", "right eye", "both eyes"};
     static const char *const headsets[] = {"off", "on", "auto"};
     char line[128];
@@ -186,7 +186,7 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
         page->title = "Graphics";
         add_setting(m, page, "Full screen", SET_FULLSCREEN, 1, 0, 1, off_on);
         if (m->has_opengl)
-            add_setting(m, page, "3D view", SET_POLYGONS, 1, 0, 1, views);
+            add_setting(m, page, "3D view", SET_POLYGONS, 1, 0, 2, views);
         else
             snprintf(add(page, "3D view")->value, 40, "original (no OpenGL 3.3)");
         add_setting(m, page, "Wait for the monitor (vsync)", SET_VSYNC, 1, 0, 1, off_on);

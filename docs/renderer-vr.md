@@ -456,6 +456,63 @@ and verifies that terrain fills the lower corners of a widescreen window.
 The clock test presses **N** 48 times in training mission 1 to check
 the sky and cockpit mask through dusk, night, dawn and daylight.
 
+## Scene renderer
+
+With `--new-renderer` (setting `opengl = 2`) the world no longer comes from
+the polygons that the game selects. `src/pe32_scene.c` reads what the
+simulation has placed, `src/scene_frame.h` describes the message, and
+`src/scene_gl.c` draws it. The runner sends each mesh once; after that a
+frame is a list of positions and axes. Only those of billboards depend on
+the view.
+
+### What the runner reads
+
+Offsets are relative to the DLL's base. The camera argument of the 3D view
+is the scene manager. It has all objects from before culling:
+
+| Where | What |
+| --- | --- |
+| `+0xd0` u16, `+0xd4` | terrain, buildings, vehicles, trees, effects, shadows |
+| `+0xd8` u16, `+0xdc` | flat markings on the ground, in the order to paint them |
+
+| Object | What |
+| --- | --- |
+| `+0x00` | class: terrain `0x9b290`, shadow `0x99000`, billboards `0x9a510` and `0x9a568` |
+| `+0x0c` | flags: `0x10040` not drawn, `0x80` blend the poses at `+0x90` and `+0x10` with `0x45de0`, `0x8000000` turned |
+| `+0x10` | pose: flags, local axes X, Y, Z (Q14 shorts), position at `+0x24` |
+| `+0x6a` | the meshes of the three detail levels |
+
+- Without the flag `0x8000000` the game ignores the axes in the pose.
+- Billboards, such as palms, use the axes at `+0x2ae` of the scenario
+  (`0xbe5f8`) instead, which face the camera (`FUN_100232a0`). The sun
+  still lights them as if they had not turned.
+- Colour numbers (`FUN_1007ac60`) first count through the database's table
+  (object at `0xb1ab8`: count `+0x410`, table `+0x414`), then through
+  `0x400` more at `+0x524`, where the colours of the terrain are. Higher
+  ones are lit shades that the game caches. For those the runner looks up
+  the original: in the file, or for terrain in the list at `+0x90`.
+- A face is lit (`FUN_10020ec0`) if its colour belongs to the main group
+  and it lacks the flag 4: `c * (0.5 + 0.5 * max(normal . sun, 0))`.
+- The palette then applies `c * a / 256 + rgb` for the time of day, with
+  another pair behind the glass of the HUD, and `FUN_004187a0` in the EXE
+  adds 25 to every channel.
+
+### What the host draws
+
+1. The game's sky, hills and ground plane from the polygon stream. They
+   have priorities below 100, except the ground with `0x1004`.
+2. The scene, with a logarithmic depth buffer. A first pass writes only
+   depth, slightly too far. The second one paints in the order of the lists,
+   so that of faces in one plane the last one wins, as in the game.
+3. The canopy from the polygon stream (priority 31000 and up), then the
+   instruments and the HUD as before.
+
+Pictures of missions 1, 2, 3, 5 and 6 agree with the polygon renderer (1, 2
+and 5 in chase view too), apart from the hills, which the game places at
+random, and the detail of distant objects. `tests/test_scene_gl.py` compares mission 1.
+Flares were checked by eye; gun fire, explosions, smoke and full night
+were not.
+
 ## Side-by-side prototype
 
 Run `nix run .#a10cuba -- --mission 1 --stereo` for parallel viewing.
@@ -743,9 +800,13 @@ effects need more flight testing.
   Still open: the live
   aircraft record (position, velocity, which damage mesh is installed) and
   the 2D cockpit resources.
-- [ ] Rebuild the entire renderer in OpenGL, from terrain and aircraft
-  to sky, effects, cockpit instruments and HUD. Read object transforms
-  from the simulation and compare reference views with the original.
+- [ ] Rebuild the entire renderer in OpenGL. The [scene
+  renderer](#scene-renderer) draws terrain, objects, shadows and markings.
+  Still to do:
+  - [ ] Check gun fire, explosions, smoke and night, then make it the default.
+  - [ ] Draw both eyes with it, with head poses from display time.
+  - [ ] Sky, hills, ground plane and canopy without the polygon stream.
+  - [ ] Cockpit instruments and HUD.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour. Interpolate object transforms between simulation updates for
   smoother motion while sampling head tracking at display time.

@@ -29,6 +29,10 @@ int gl_flight_present(GlView *view, const SDL_FRect *dest, int width, int height
                       const unsigned char *palette, const unsigned char *pixels,
                       const unsigned char *mask, unsigned tint,
                       const uint32_t *words, unsigned count, const char *snapshot);
+/* The world (scene_frame.h) without the message's three words. The next
+ * frames show it in place of the stream's polygons while it is in use. */
+int gl_flight_scene(GlView *view, const uint32_t *words, unsigned count);
+void gl_flight_use_scene(GlView *view, bool on);
 /* Pictures over the flight, premultiplied RGBA with its place in window
  * pixels. They are drawn by gl_flight_present until count is 0. */
 typedef struct {

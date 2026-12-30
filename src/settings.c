@@ -16,7 +16,7 @@ static const struct {
     [SET_WINDOW_WIDTH] = {"window-width", 0, 0, 16384},     /* 0: --scale */
     [SET_WINDOW_HEIGHT] = {"window-height", 0, 0, 16384},
     [SET_VSYNC] = {"vsync", 1, 0, 1},
-    [SET_POLYGONS] = {"opengl", 1, 0, 1},
+    [SET_POLYGONS] = {"opengl", 1, 0, 2},
     [SET_VOLUME] = {"master-volume", 100, 0, 100},
     [SET_MUTE] = {"mute", 0, 0, 1},
     [SET_VR_MIRROR] = {"vr-mirror", 0, 0, 3},

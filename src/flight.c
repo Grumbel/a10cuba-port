@@ -13,6 +13,7 @@
 #include "gamepad_map.h"
 #include "host_input.h"
 #include "live_frame.h"
+#include "scene_frame.h"
 #include "planner.h"
 #include "screen_tiers.h"
 #include "ui_layout.h"
@@ -375,6 +376,8 @@ static struct {
 
     uint32_t screen[2];         /* native screen the runner waits for */
     int window_w, window_h, polygons;   /* last sent to the runner */
+    uint32_t *scene;                    /* the message before the next frame */
+    bool scene_new;
     bool paused;
     bool map, map_paused;       /* the live map is open; its own pause */
     bool map_new;               /* a frame that the map has not shown */
@@ -413,7 +416,7 @@ static void release_all(void)
  * is different. */
 static bool sync_options(void)
 {
-    int w, h, polygons = app.gl && run.o->eyes == 1 && app.settings.now[SET_POLYGONS];
+    int w, h, polygons = app.gl && run.o->eyes == 1 ? app.settings.now[SET_POLYGONS] : 0;
     bool changed = false;
     app_flight_size(&w, &h);
     if (w != run.window_w || h != run.window_h) {
@@ -633,6 +636,15 @@ static enum received receive(void)
         else saved_state((int)header[2]);
         return GOT_NOTHING;
     }
+    if (header[0] == SCENE_FRAME) {
+        if (!app.gl || !header[1] || header[1] > SCENE_WORD_LIMIT) return bad("bad scene");
+        if (!run.scene) run.scene = malloc(SCENE_WORD_LIMIT * sizeof *run.scene);
+        if (!run.scene || !read_full(run.frames_fd, run.scene, header[1] * sizeof *run.scene))
+            return bad("incomplete scene");
+        if (gl_flight_scene(app.gl, run.scene, header[1]) != 0) return bad(SDL_GetError());
+        run.scene_new = true;
+        return GOT_NOTHING;
+    }
     if (header[0] == LIVE_REPORT) {
         if (header[1] < LIVE_HEAD || header[1] > LIVE_WORD_LIMIT || header[2] > LIVE_UNIT_LIMIT ||
             !read_full(run.frames_fd, run.report, header[1] * sizeof *run.report))
@@ -663,6 +675,8 @@ static enum received receive(void)
         return GOT_NOTHING;
     }
     run.live = app.gl && header[0] == A10_LIVE_FRAME;
+    if (app.gl) gl_flight_use_scene(app.gl, run.scene_new);
+    run.scene_new = false;
     if ((!run.live && header[0] != 0xa10f0001u) || !header[1] || !header[2] ||
         header[1] > MAX_FRAME || header[2] > MAX_FRAME) return bad("bad frame header");
     size_t size = (size_t)header[1] * header[2];
@@ -1182,6 +1196,7 @@ bool flight_run(const struct flight_options *options, int *mission)
     free(run.small_rgba);
     free(run.words);
     free(run.report);
+    free(run.scene);
     *mission = run.mission;
     vr_forget_scene();
     cursor_mode = 0;
