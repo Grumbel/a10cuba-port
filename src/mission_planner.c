@@ -84,6 +84,9 @@ typedef struct {
     uint32_t looked_before, looking;    /* unit in view, 0: cockpit */
     int settle;                 /* steps until its camera has swung round */
     SDL_FRect inset_box;                /* empty while it is not shown */
+    bool inset_held;
+    float grab_x, grab_y;               /* the pointer in it */
+    Uint64 inset_click;                 /* when it was clicked, or 0 */
     Trail trails[LIVE_UNIT_LIMIT];
 
     MapTri *tris;
@@ -114,6 +117,13 @@ typedef struct {
     SDL_FRect chits[512];
     char message[160];
 } Planner;
+
+/* Where the player has put the picture: parts of the free width and height.
+ * Kept until the program ends. */
+static struct {
+    bool set;
+    float x, y;
+} inset_place;
 
 static const char *const target_names[] = {
     "none", "aircraft", "helicopter", "tank", "vehicle", "anti-air", "radar", "ship",
@@ -842,7 +852,8 @@ static bool may_edit(Planner *p)
     return info ? (info->flags & LIVE_EDITABLE) != 0 : u->side == 1 || p->enemies;
 }
 
-/* The picture lies in the lower right corner, or above if the unit is there. */
+/* The picture lies where the player has put it, else in the lower right corner,
+   or above if the unit is there. */
 static void place_inset(Planner *p)
 {
     SDL_Texture *picture = p->inset && p->live && unit(p) ? p->live->picture() : NULL;
@@ -851,6 +862,12 @@ static void place_inset(Planner *p)
     float w = SDL_clamp(map_width(p) * 0.36f, 200, 520), h = w * (float)picture->h / (float)picture->w;
     SDL_FRect box = {map_width(p) - w - 10, 0, w, h + ROW};
     SDL_FPoint s = to_screen(p, unit(p)->x, unit(p)->z);
+    if (inset_place.set) {
+        box.x = 2 + inset_place.x * (map_width(p) - w - 4);
+        box.y = 2 + inset_place.y * (map_height(p) - box.h - 4);
+        if (map_width(p) > w + 4 && map_height(p) > box.h + 4) p->inset_box = box;
+        return;
+    }
     if (s.x > box.x - 30) {
         if (p->inset_high && s.y < box.h + 40) p->inset_high = false;
         else if (!p->inset_high && s.y > map_height(p) - box.h - 40) p->inset_high = true;
@@ -884,7 +901,6 @@ static void draw_inset(Planner *p)
         color(p, 160, 160, 160);
         text(p, picture.x + 12, picture.y + picture.h / 2, "This unit cannot be shown.");
     }
-    add_button(p, box, DO_VIEW, NULL, 0);
 }
 
 /* With Shift held: the waypoint that a click would add. */
@@ -1499,6 +1515,30 @@ static void add_waypoint(Planner *p, float sx, float sy)
 
 /* ---- Input ------------------------------------------------------------------ */
 
+/* It can be dragged; a double click goes there. */
+static void press_inset(Planner *p)
+{
+    Uint64 now = SDL_GetTicks();
+    if (p->inset_click && now - p->inset_click < 500) {
+        Button view = {.action = DO_VIEW};
+        press(p, &view);
+        return;
+    }
+    p->inset_click = now;
+    p->inset_held = true;
+    p->grab_x = p->press_x - p->inset_box.x;
+    p->grab_y = p->press_y - p->inset_box.y;
+}
+
+static void drag_inset(Planner *p, float x, float y)
+{
+    float w = map_width(p) - p->inset_box.w - 4, h = map_height(p) - p->inset_box.h - 4;
+    inset_place.set = true;
+    inset_place.x = SDL_clamp((x - p->grab_x - 2) / SDL_max(w, 1), 0, 1);
+    inset_place.y = SDL_clamp((y - p->grab_y - 2) / SDL_max(h, 1), 0, 1);
+    p->inset_click = 0;
+}
+
 static void mouse_down(Planner *p, float x, float y, bool shift)
 {
     SDL_FPoint at = {x, y};
@@ -1506,6 +1546,11 @@ static void mouse_down(Planner *p, float x, float y, bool shift)
     p->press_y = y;
     p->moved = p->quit_asked = false;
     p->pressed = (Target){ON_NOTHING, -1};
+    if (p->inset_box.w > 0 && SDL_PointInRectFloat(&at, &p->inset_box)) {
+        press_inset(p);
+        return;
+    }
+    p->inset_click = 0;
     if (!on_map(p, x, y)) {
         for (int i = p->nbuttons - 1; i >= 0; --i) {
             if (SDL_PointInRectFloat(&at, &p->buttons[i].box)) {
@@ -1544,19 +1589,21 @@ static void mouse_up(Planner *p)
         p->unit = p->pressed.index;
         p->point = -1;
     }
-    p->dragging = p->panning = p->moved = false;
+    p->dragging = p->panning = p->moved = p->inset_held = false;
     p->held.action = DO_NONE;
 }
 
 static void mouse_move(Planner *p, float x, float y, float dx, float dy)
 {
-    if (!p->dragging && !p->panning) {
+    if (!p->dragging && !p->panning && !p->inset_held) {
         return;
     }
     if (!p->moved && hypotf(x - p->press_x, y - p->press_y) < 4) {
         return; /* A click should not copy or shift a path. */
     }
-    if (p->dragging) {
+    if (p->inset_held) {
+        drag_inset(p, x, y);
+    } else if (p->dragging) {
         PlanPath *path = editable(p);
         double wx, wz;
         to_world(p, x, y, &wx, &wz);

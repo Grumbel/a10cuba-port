@@ -41,12 +41,20 @@ static void push_key(const char *name, bool down)
     SDL_PushEvent(&e);
 }
 
-static void push_click(float x, float y)
+static void push_motion(float x, float y)
 {
     SDL_Event e = {.motion = {.type = SDL_EVENT_MOUSE_MOTION, .x = x, .y = y}};
     e.motion.windowID = SDL_GetWindowID(app.window);
     SDL_PushEvent(&e);
+}
+
+/* Press at X, Y and release at X2, Y2. */
+static void push_drag(float x, float y, float x2, float y2)
+{
+    SDL_Event e;
+    push_motion(x, y);
     for (int down = 1; down >= 0; --down) {
+        if (!down && (x != x2 || y != y2)) push_motion(x = x2, y = y2);
         e = (SDL_Event){.button = {.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP,
                                    .button = SDL_BUTTON_LEFT, .down = down, .clicks = 1, .x = x, .y = y}};
         e.button.windowID = SDL_GetWindowID(app.window);
@@ -58,6 +66,7 @@ static void push_click(float x, float y)
  *   wait N        for N pictures
  *   key NAME      press and release, also Alt+M; keydown, keyup
  *   click X Y     in the window
+ *   drag X Y X2 Y2
  *   pad BUTTON    SDL's name, for example a or start
  *   drop PATH     a file on the window
  *   move X Y      the mouse
@@ -75,7 +84,7 @@ static void run_script(void)
         if (*script.next) *script.next++ = 0;
         arg = line + strcspn(line, " ");
         if (*arg) *arg++ = 0;
-        float x, y;
+        float x, y, x2, y2;
         char name[32];
         if (!*line || *line == '#') continue;
         if (!strcmp(line, "wait")) {
@@ -87,7 +96,10 @@ static void run_script(void)
         } else if (!strcmp(line, "keydown") || !strcmp(line, "keyup")) {
             push_key(arg, line[3] == 'd');
         } else if (!strcmp(line, "click") && sscanf(arg, "%f %f", &x, &y) == 2) {
-            push_click(x, y);
+            push_drag(x, y, x, y);
+            script.wait = 1;
+        } else if (!strcmp(line, "drag") && sscanf(arg, "%f %f %f %f", &x, &y, &x2, &y2) == 4) {
+            push_drag(x, y, x2, y2);
             script.wait = 1;
         } else if (!strcmp(line, "move") && sscanf(arg, "%f %f", &x, &y) == 2) {
             SDL_Event e = {.motion = {.type = SDL_EVENT_MOUSE_MOTION, .x = x, .y = y,

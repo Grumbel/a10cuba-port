@@ -12,6 +12,9 @@ import sys
 import tempfile
 import unittest
 
+# Somebody may touch a real gamepad while the tests run.
+os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
+
 ROOT = Path(__file__).resolve().parents[1]
 HOST = Path(sys.argv.pop(1) if len(sys.argv) > 1 and "host" in sys.argv[1]
             else ROOT / "build/a10-sdl-host").resolve()
@@ -153,12 +156,20 @@ class LiveMapTest(unittest.TestCase):
         orders = [line[1:3] for line in got if line[0] == "order"]
         self.assertEqual(orders, [["4", "6"], ["4", "7"], ["5", "0"], ["4", "6"], ["5", "0"]])
 
-    def test_click_on_the_picture_goes_there(self):
-        got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey Tab\nwait 20\nclick 800 700\nwait 20\n"
-                       "quit\nwait 3\nquit\n")
-        orders = [line[1:3] for line in got if line[0] == "order"]
-        self.assertEqual(orders, [["4", "6"], ["4", "6"]])
-        self.assertIn(["map", "0"], got)
+    def test_double_click_on_the_picture_goes_there(self):
+        start = "wait 3\nkey Alt+T\nwait 20\nkey Tab\nwait 20\n"
+        end = "wait 20\nprint end\nquit\nwait 3\nquit\n"
+        for clicks, orders in (
+                ("click 800 700\n", [["4", "6"], ["5", "0"]]),    # nothing until the end
+                ("click 800 700\nclick 800 700\n", [["4", "6"], ["4", "6"]]),
+                # Moved away, the old place is map again. A drag is no click.
+                ("drag 800 700 200 200\nclick 800 700\nclick 800 700\n", [["4", "6"], ["5", "0"]]),
+                ("drag 800 700 200 200\nclick 200 200\n", [["4", "6"], ["5", "0"]]),
+                ("drag 800 700 200 200\nclick 200 200\nclick 200 200\n",
+                 [["4", "6"], ["4", "6"]])):
+            with self.subTest(clicks=clicks):
+                got = self.fly(start + clicks + end)
+                self.assertEqual([line[1:3] for line in got if line[0] == "order"], orders)
 
     def test_enemies_cannot_be_edited(self):
         got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey P\nkey Tab\nkey Tab\nkey Delete\nkey A\nkey N\n"
