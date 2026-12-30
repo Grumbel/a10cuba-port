@@ -11,6 +11,9 @@ import subprocess
 import tempfile
 import unittest
 
+# Somebody may touch a real gamepad while the tests run.
+os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
+
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME = Path(os.environ.get("A10_CUBA_DATA_DIR", ROOT / "data/disc/A-10Cuba"))

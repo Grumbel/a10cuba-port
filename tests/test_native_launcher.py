@@ -11,6 +11,9 @@ import sys
 import tempfile
 import unittest
 
+# Somebody may touch a real gamepad while the tests run.
+os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
+
 sys.path.insert(0, os.path.dirname(__file__))
 from test_a10mac import build_theater  # noqa: E402
 

@@ -14,6 +14,9 @@ import sys
 import tempfile
 import unittest
 
+# Somebody may touch a real gamepad while the tests run.
+os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
+
 
 def send_frames():
     assert '--opengl' in sys.argv

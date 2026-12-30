@@ -12,6 +12,9 @@ import sys
 import tempfile
 import unittest
 
+# Somebody may touch a real gamepad while the tests run.
+os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
+
 ROOT = Path(__file__).resolve().parents[1]
 HOST = Path(sys.argv.pop(1) if len(sys.argv) > 1 and "host" in sys.argv[1]
             else ROOT / "build/a10-sdl-host").resolve()
