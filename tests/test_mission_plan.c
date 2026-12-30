@@ -134,11 +134,10 @@ static void build(void)
     w16(lod + 0x16, 1);
     size_t v = put(24);
     w32(lod + 0x10, (long)v);
-    w16(v, -100);
+    w16(v + 4, -50);    /* the last waypoint comes first */
     w16(v + 6, 100);
     w16(v + 10, 50);
-    w16(v + 14, 0);
-    w16(v + 16, -50);
+    w16(v + 12, -100);
     w16(v + 20, 16384);
     size_t f = put(0x12);
     w32(lod + 0x18, (long)f);
@@ -201,6 +200,7 @@ static void synthetic(void)
     CHECK(m->units[2].path == -1 && !strcmp(m->units[2].brain, "a10"));
     CHECK(plan_path_users(&plan, 0) == 2);
     CHECK(plan.paths[0]->points[1].x == 5400 && plan.paths[0]->points[1].z == 6200);
+    CHECK(plan.paths[0]->points[0].x == 4600 && plan.paths[0]->points[2].z == 5800);
 
     /* No edits: the same bytes. */
     size_t size;

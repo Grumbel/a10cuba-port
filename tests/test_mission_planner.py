@@ -53,8 +53,9 @@ class Builder:
         return self.put(struct.pack("<BBHHHIIIIII", 1, 0, self.ids[name], len(children),
                                     count, len(children), array, props, 0, 0, 0))
 
-    def build(self):
-        points = self.put(struct.pack("<12h", -8000, 0, 0, 0, 0, 8000, 8000, 0, 0, 0, 16384, 0))
+    def build(self, names=("miss0", "miss1")):
+        # Outlines run from the last waypoint to the first.
+        points = self.put(struct.pack("<12h", 8000, 0, 0, 0, 0, 8000, -8000, 0, 0, 0, 16384, 0))
         indices = self.put(struct.pack("<3H", 0, 1, 2))
         face = self.put(struct.pack("<HHIH8x", 0, 0, indices, 3))
         lod = self.put(struct.pack("<BBHiihhIhhI", 3, 0, 0, 0, 264000, 3, -4, points, 1, 1, face))
@@ -65,7 +66,7 @@ class Builder:
         ordnance = self.group("ORDNANCE", [(leaf, 0, 0)])
         unit = (("chit",), ("a10",), ("path",), ("p1",))
         missions = []
-        for name in ("miss0", "miss1"):
+        for name in names:
             units = [(self.group("u1", tokens=unit), -128000, 0),
                      (self.group("u2", tokens=unit), 128000, 0)]
             missions.append((self.group(name, units, [("side", 1)]), 0, 0))

@@ -12,7 +12,7 @@ Mission scenarios are not separate files: `CubaModels.db` (campaign),
 `scenarios` root contains per-mission subtrees (`miss0`..`miss11`, `qs12`,
 `qs13`, `net14`..`net17`). The game picks a mission by its position below
 `WORLD`, not by name: list entries 5 to 16 are `miss0`, `1`, `2`, `4`, `6`,
-`8`, `3`, `7`, `5`, `9`, `10`, `11`, and training entries 2 to 4 are `miss19`
+`8`, `3`, `7`, `5`, `9`, `10`, `11`, and the training entries are `miss18`
 to `miss21` of the training database. This was checked by finding each
 mission's units in the running game. `Cuba*Terrain.db` hold terrain tile leaves.
 Game data must not be committed; the parser tests use synthetic data only.
@@ -227,6 +227,11 @@ Ordinary polygons repeat the first index at the end of the list. The draw
 walk in `FUN_100345c0` submits every index, so the repeat is a zero-length
 closing edge. A few outlines (shadows, some paths) are not closed; path
 leaves are often one face whose indices are `0 .. n-1` and whose `y` is 0.
+**A flight path runs backwards along its outline:** the simulator (`0x10007ce4`)
+takes the index list from the end, so the first waypoint, `V1`, is the last
+index. The commands of `V<n>` apply at waypoint n of that order. All 101 paths
+seen in 19 missions of the running game were in this order; some are scattered a
+little.
 `FUN_100212f0` walks the BSP. Bit 0 of the flags draws the back side as well
 as the front (the A-10 wing is flagged this way). Bit 2 skips the lighting
 in `FUN_10020ec0` (the colour is used as stored). Bit 1 makes that walker

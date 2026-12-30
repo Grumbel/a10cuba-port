@@ -117,14 +117,20 @@ static int read_path(const Plan *plan, uint32_t entry, PlanPath *path)
     if (!lod || !fits(plan, lod, LOD)) {
         return -1;
     }
-    int count = (int16_t)ru16(d + lod + 0xc);
+    int nvertices = (int16_t)ru16(d + lod + 0xc);
     int exponent = (int16_t)ru16(d + lod + 0xe);
     uint32_t vertices = ru32(d + lod + 0x10);
     uint32_t faces = ru32(d + lod + 0x18);
     /* A rotated placement would need the inverse to write points back. */
-    if (count < 1 || count > PLAN_MAX_WAYPOINTS || ru16(d + lod + 0x16) != 1 ||
-        abs(exponent) > 24 || !fits(plan, vertices, 6u * ((size_t)count + 1)) ||
+    if (nvertices < 1 || ru16(d + lod + 0x16) != 1 ||
+        abs(exponent) > 24 || !fits(plan, vertices, 6u * ((size_t)nvertices + 1)) ||
         !fits(plan, faces, FACE) || ru16(d + entry) != 0) {
+        return -1;
+    }
+    /* The way runs along the outline from its end (0x10007ce4). */
+    int count = ru16(d + faces + 8);
+    uint32_t indices = ru32(d + faces + 4);
+    if (count < 1 || count > PLAN_MAX_WAYPOINTS || !fits(plan, indices, 2 * (size_t)count)) {
         return -1;
     }
     path->symbol = ru16(d + leaf + 2);
@@ -133,7 +139,9 @@ static int read_path(const Plan *plan, uint32_t entry, PlanPath *path)
     path->npoints = count;
     double scale = ldexp(1.0, -exponent);
     for (int i = 0; i < count; ++i) {
-        const unsigned char *v = d + vertices + 6 * i;
+        int index = ru16(d + indices + 2 * (count - 1 - i));
+        if (index >= nvertices) return -1;
+        const unsigned char *v = d + vertices + 6 * index;
         PlanWaypoint *p = &path->points[i];
         p->x = (int32_t)ru32(d + entry + 0x14) + scale * (int16_t)ru16(v);
         p->y = (int32_t)ru32(d + entry + 0x18) + scale * (int16_t)ru16(v + 2);
@@ -802,7 +810,7 @@ static int write_path(Plan *plan, Out *out, const PlanPath *path, uint32_t entry
     wu32(d + lod + 0x10, vertices);
     wu32(d + lod + 0x18, face);
     for (int i = 0; i < n; ++i) {
-        const PlanWaypoint *p = &path->points[i];
+        const PlanWaypoint *p = &path->points[n - 1 - i];
         wu16(d + vertices + 6 * i, (unsigned)lround(ldexp(p->x - x, exponent)));
         wu16(d + vertices + 6 * i + 2, (unsigned)lround(ldexp(p->y - y, exponent)));
         wu16(d + vertices + 6 * i + 4, (unsigned)lround(ldexp(p->z - z, exponent)));
