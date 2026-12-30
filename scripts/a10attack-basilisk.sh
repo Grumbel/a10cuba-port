@@ -119,9 +119,8 @@ if [[ ! -f $data/mac.rom ]]; then
 fi
 
 # Keep Basilisk's preferences and parameter RAM away from ~/.config/BasiliskII.
-export XDG_CONFIG_HOME=$state/config
 # Basilisk shares the whole host file system unless extfs names a directory.
-mkdir -p -- "$XDG_CONFIG_HOME/BasiliskII" "$state/shared"
+mkdir -p -- "$state/config/BasiliskII" "$state/shared"
 if [[ ! -e $state/prefs ]]; then
   cat > "$state/prefs" <<PREFS
 disk $state/system.img
@@ -140,4 +139,18 @@ idlewait true
 ignoresegv true
 PREFS
 fi
-exec BasiliskII --config "$state/prefs"
+
+width=800
+height=600
+while read -r key mode _; do
+  if [[ $key == screen && $mode =~ ^(win|dga)/([0-9]+)/([0-9]+)$ ]]; then
+    if ((BASH_REMATCH[2] > 0 && BASH_REMATCH[3] > 0)); then
+      width=${BASH_REMATCH[2]}
+      height=${BASH_REMATCH[3]}
+    fi
+    break
+  fi
+done < "$state/prefs"
+
+exec gamescope -w "$width" -h "$height" -W "$width" -H "$height" -S fit -- \
+  env XDG_CONFIG_HOME="$state/config" BasiliskII --config "$state/prefs"

@@ -105,7 +105,7 @@
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
       in pkgs.writeShellApplication {
         name = "a10attack-basilisk";
-        runtimeInputs = with pkgs; [ basiliskii coreutils hfsutils python3 unar unzip util-linux ];
+        runtimeInputs = with pkgs; [ basiliskii coreutils gamescope hfsutils python3 unar unzip util-linux ];
         text = ''
           export A10_MACBINARY=${./tools/macbinary.py}
           ${builtins.readFile ./scripts/a10attack-basilisk.sh}

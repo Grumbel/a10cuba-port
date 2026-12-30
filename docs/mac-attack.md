@@ -207,7 +207,10 @@ copies of the startup disk and ROM. `--prepare` stops before the emulator
 starts. Disks, settings and parameter RAM live in XDG state under
 `a10attack-basilisk/`, the ROM in XDG data under the same name. Existing
 images are never rebuilt. The settings are a 68030 Mac IIci with an FPU, 32 MB
-of memory and an 800 by 600 screen; edit `prefs` there to change them.
+of memory and an 800 by 600 screen; edit `prefs` there to change them. Basilisk
+II runs inside gamescope so the window can be resized while preserving the
+screen aspect ratio (`Super+F` toggles fullscreen, `Super+N` toggles nearest-
+neighbor scaling).
 The Mac's "Unix" disk is the `shared` directory next to it. Without an
 explicit `extfs` line Basilisk would share the whole host file system.
 

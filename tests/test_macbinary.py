@@ -85,6 +85,37 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in state.iterdir()),
                              ['.lock', 'game.img', 'system.img'])
 
+    def test_launches_via_gamescope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp, 'state/a10attack-basilisk')
+            data = Path(tmp, 'data/a10attack-basilisk')
+            bin_dir = Path(tmp, 'bin')
+            state.mkdir(parents=True)
+            data.mkdir(parents=True)
+            bin_dir.mkdir()
+            (state / 'system.img').write_bytes(b'existing')
+            (state / 'game.img').write_bytes(b'existing')
+            (data / 'mac.rom').write_bytes(bytes(524288))
+            (state / 'prefs').write_text('screen win/1024/768\n')
+            stub = bin_dir / 'gamescope'
+            out_file = Path(tmp, 'args')
+            stub.write_text(
+                f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > {str(out_file)!r}\n')
+            stub.chmod(0o755)
+            env = dict(os.environ, HOME=tmp, XDG_STATE_HOME=tmp + '/state',
+                       XDG_DATA_HOME=tmp + '/data',
+                       PATH=f'{bin_dir}:{os.environ["PATH"]}')
+            result = subprocess.run(
+                [str(ROOT / 'scripts/a10attack-basilisk.sh')],
+                cwd=tmp, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(out_file.read_text().splitlines(), [
+                '-w', '1024', '-h', '768', '-W', '1024', '-H', '768',
+                '-S', 'fit', '--',
+                'env', f'XDG_CONFIG_HOME={state}/config',
+                'BasiliskII', '--config', f'{state}/prefs',
+            ])
+
 
 if __name__ == '__main__':
     unittest.main()
