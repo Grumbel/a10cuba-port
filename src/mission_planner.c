@@ -69,7 +69,8 @@ typedef struct {
     const char *output;
     int mission, unit, point;
     bool enemies, grid, quit_asked;
-    int limit;
+    int first, limit;           /* the missions on offer are from FIRST to below LIMIT */
+    const char *kind;
     bool running, fly;
 
     /* Only while a mission runs. */
@@ -400,7 +401,7 @@ static int select_mission(Planner *p, int index)
 /* Missions without units are left over in the shipped files. */
 static int step_mission(const Planner *p, int from, int delta)
 {
-    for (int i = from + delta; i >= 0 && i < p->limit; i += delta) {
+    for (int i = from + delta; i >= p->first && i < p->limit; i += delta) {
         if (p->plan.missions[i].nunits) {
             return i;
         }
@@ -1048,7 +1049,8 @@ static float draw_plan_buttons(Planner *p, float x, float y)
     char title[128];
     button(p, x, y, 30, "<", DO_MISSION, NULL, -1, false);
     button(p, x + 34, y, 30, ">", DO_MISSION, NULL, 1, false);
-    snprintf(title, sizeof title, "Mission %d of %d", p->mission + 1, p->limit);
+    snprintf(title, sizeof title, "%s %d of %d", p->kind, p->mission - p->first + 1,
+             p->limit - p->first);
     color(p, 255, 255, 255);
     text_draw(p->renderer, x + 76, y + BUTTON / 2.0f, TEXT + 1, FONT_BOLD, title);
     y += BUTTON + 6;
@@ -2070,7 +2072,8 @@ static void set_scale(Planner *p)
 int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
 {
     Planner state = {.unit = -1, .point = -1, .grid = true, .running = true,
-                     .renderer = renderer, .enemies = o->all, .limit = o->limit,
+                     .renderer = renderer, .enemies = o->all, .first = o->first,
+                     .kind = o->kind ? o->kind : "Mission",
                      .output = o->output ? o->output : "plan.db", .live = o->live, .inset = true};
     Planner *p = &state;
     const char *terrain = o->terrain;
@@ -2086,8 +2089,8 @@ int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
     }
     p->has_terrain = terrain && db_open(terrain, &p->terrain) == 0;
     int first = -1;
-    p->limit = p->limit ? SDL_min(p->limit, p->plan.nmissions) : p->plan.nmissions;
-    for (int i = 0; i < p->limit; ++i) {
+    p->limit = o->limit ? SDL_min(o->first + o->limit, p->plan.nmissions) : p->plan.nmissions;
+    for (int i = p->first; i < p->limit; ++i) {
         if (p->plan.missions[i].nunits &&
             (o->mission ? !strcmp(p->plan.missions[i].name, o->mission) ||
                           atoi(o->mission) == i + 1 : first < 0)) {

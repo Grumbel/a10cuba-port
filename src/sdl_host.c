@@ -21,7 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { TRAINING = 4, CAMPAIGN = 12 };
+enum { TRAINING = 4, CAMPAIGN = 12,
+       TRAINING_FIRST = 18 };   /* their place in CubaTrainingModels.db */
 
 static int usage(const char *program, int status)
 {
@@ -166,24 +167,31 @@ static void mission_title(int mission, char *text, size_t size)
 static const char *plan_game(const char *base)
 {
     char source[4096], terrain[4096], planned[4096], mission[16];
-    const char *dash = game.theater ? "-" : "", *name = game.theater ? game.theater : "";
+    /* The training missions of the disc have a database of their own. */
+    const bool training = !game.theater && game.mission >= 1 && game.mission <= TRAINING;
+    const char *name = training ? "training" : game.theater ? game.theater : "";
+    const char *dash = *name ? "-" : "";
+    const char *models = training ? "CubaTrainingModels.db" : "CubaModels.db";
+    const int offset = training ? -TRAINING_FIRST : TRAINING;   /* place to list entry */
     snprintf(game.plan_file, sizeof game.plan_file, "%s/plan%s%s.db", game.data, dash, name);
-    snprintf(source, sizeof source, "%s/Missions/CubaModels.db", base);
-    snprintf(terrain, sizeof terrain, "%s/Missions/CubaTerrain.db", base);
-    snprintf(mission, sizeof mission, "%d", game.mission - TRAINING);
+    snprintf(source, sizeof source, "%s/Missions/%s", base, models);
+    snprintf(terrain, sizeof terrain, "%s/Missions/%s", base,
+             training ? "CubaTrainingTerrain.db" : "CubaTerrain.db");
+    snprintf(mission, sizeof mission, "%d", game.mission - offset);
     struct planner_options o = {
         .file = !game.plan_new && exists(game.plan_file) ? game.plan_file : source,
-        .output = game.plan_file, .terrain = terrain, .limit = count_missions(),
-        .mission = game.mission > TRAINING ? mission : NULL};
+        .output = game.plan_file, .terrain = terrain, .limit = training ? TRAINING : count_missions(),
+        .first = training ? TRAINING_FIRST : 0, .kind = training ? "Training" : NULL,
+        .mission = game.mission > offset ? mission : NULL};
     game.plan_new = false;
     int chosen = planner_run(app.renderer, &o);
     if (chosen < 0)
         snprintf(game.problem, sizeof game.problem, "The flight paths in %.200s cannot be read.", o.file);
     if (chosen <= 0) return NULL;
-    game.mission = chosen + TRAINING;
+    game.mission = chosen + offset;
     snprintf(planned, sizeof planned, "%s/planned%s%s", game.data, dash, name);
     if (!game_files_derive(base, planned) ||
-        !game_files_replace(game.plan_file, planned, "CubaModels.db")) {
+        !game_files_replace(game.plan_file, planned, models)) {
         snprintf(game.problem, sizeof game.problem, "The plan cannot be copied to %.200s.", planned);
         return NULL;
     }
@@ -395,8 +403,8 @@ int main(int argc, char **argv)
         }
         game.mission += TRAINING;
     }
-    if (game.plan && game.mission && (game.mission <= TRAINING || game.mission > TRAINING + CAMPAIGN)) {
-        fprintf(stderr, "Only list entries 5 to 16 can be planned.\n");
+    if (game.plan && game.mission && game.mission > TRAINING + CAMPAIGN) {
+        fprintf(stderr, "Only list entries 1 to 16 can be planned.\n");
         return 2;
     }
 

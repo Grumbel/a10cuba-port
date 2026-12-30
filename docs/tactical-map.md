@@ -16,8 +16,9 @@ nix run .#a10-mission-planner -- FILE.db -o PLAN.db
 With `--plan`, the plan is kept in `plan.db` in the XDG data directory
 `a10cuba-native`. Fly saves it and starts the game from `planned`, a hard-linked
 copy of the game directory with its own `CubaModels.db`. The original files are
-not changed. Only list entries 5 to 16 can be planned; the four training
-missions use another database.
+not changed. The four training missions have their own database
+(`CubaTrainingModels.db`), and so their own `plan-training.db` and
+`planned-training`. Their entries are positions 19 to 22 in it.
 
 ## Using the map
 
@@ -109,7 +110,7 @@ point to the new data. An unedited plan is identical to its source.
 - Missing names, such as `V21`, go into a new copy of the symbol table.
 
 Tokens the planner does not know are kept with their waypoint. Paths it cannot
-reproduce are locked: `t_cuba3o43` in the Cuba training missions, and a few
+reproduce are locked: a few
 ships and escorts in the Mac theaters.
 
 ## Tested

@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { WIDTH = 640, HEIGHT = 400, GAMES = 4, MAX_MISSIONS = 16, TRAINING = 4,
+enum { WIDTH = 640, HEIGHT = 400, GAMES = 4, MAX_MISSIONS = 16,
        ROW = 16, TEXT_ROWS = 20 };
 
 /* Sizes in the 640x400 units of this screen. */
@@ -327,11 +327,6 @@ static bool can_fly(Menu *m)
     return !m->process && m->games[0].ready && current(m)->ready;
 }
 
-static bool can_plan(Menu *m)
-{
-    return can_fly(m) && (m->game || current(m)->selected >= TRAINING);
-}
-
 static void draw(Menu *m)
 {
     Game *g = current(m);
@@ -373,7 +368,7 @@ static void draw(Menu *m)
         }
     }
     push_button(m, 10, 124, "Add game file", !m->process, DO_ADD);
-    push_button(m, 334, 150, "Edit flight paths", can_plan(m), DO_PLAN);
+    push_button(m, 334, 150, "Edit flight paths", can_fly(m), DO_PLAN);
     push_button(m, 494, 136, "Fly", can_fly(m), DO_FLY);
     if ((m->log[0] || m->process) && !m->failed) {
         color(m, 190, 220, 190);
@@ -411,7 +406,7 @@ static void act(Menu *m, Action action, int arg)
         return;
     case DO_PLAN:
     case DO_FLY:
-        if (action == DO_FLY ? can_fly(m) : can_plan(m)) {
+        if (can_fly(m)) {
             m->result = action;
             m->running = false;
         }

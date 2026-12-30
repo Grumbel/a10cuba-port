@@ -31,7 +31,9 @@ struct planner_options {
     const char *mission;        /* position in the file, from 1, or a name */
     const char *unit;           /* select this unit */
     bool all;                   /* show undiscovered enemies */
-    int limit;                  /* offer only the first missions */
+    const char *kind;           /* what the title calls a mission */
+    int first;                  /* offer LIMIT missions after this many */
+    int limit;                  /* 0: all */
     const char *input;          /* scripted clicks and keys, for tests */
     const char *snapshot;       /* save a BMP and return */
     const struct planner_live *live;    /* show this instead of the plan */

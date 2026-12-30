@@ -156,6 +156,25 @@ with os.fdopen(3, "wb") as pipe:
             ("planned-germany", "5"), ("planned-germany", "5"),
             ("planned-germany", "6"), ("game", "1")])
 
+    def test_training_has_its_own_plan(self):
+        self.install()
+        training = self.data / "game/Missions/CubaTrainingModels.db"
+        original = Builder().build(["miss0"] * 22)
+        training.write_bytes(original)
+        # The second one, then the next in the map, and nothing after the last.
+        edit = ("wait 2\nkey Tab\nclick 1000 154\nkey Delete\n" + 3 * "key PageDown\n" +
+                "key F\nwait 5\nquit\n")
+        self.assertEqual(self.run_host("key Down\nkey E\n" + edit),
+                         [("planned-training", "4")])
+        self.assertEqual(training.read_bytes(), original)
+        plan = (self.data / "plan-training.db").read_bytes()
+        self.assertNotEqual(plan, original)
+        planned = self.data / "planned-training/Missions"
+        self.assertEqual((planned / training.name).read_bytes(), plan)
+        self.assertEqual((planned / "CubaModels.db").read_text(), "original")
+        self.assertEqual(self.run_host("wait 2\nkey F\nwait 5\nquit\n", "--plan",
+                                       "--mission", "1"), [("planned-training", "1")])
+
     def test_plan_keeps_the_original(self):
         self.install()
         original = (self.data / "theaters/germany/CubaModels.db").read_bytes()
@@ -203,7 +222,7 @@ with os.fdopen(3, "wb") as pipe:
         self.assertEqual(self.run_host(fly, "--mission", "3"), [("game", "3")])
         self.assertEqual(self.run_host(fly, "--no-menu"), [("game", None)])
         self.run_host(fly, "--theater", "germany", "--mission", "4", status=2)
-        self.run_host(fly, "--plan", "--mission", "4", status=2)
+        self.run_host(fly, "--plan", "--mission", "17", status=2)
         # Asked for on the command line, the headset must work.
         self.run_host(fly, "--mission", "1", "--vr", status=1)
 
