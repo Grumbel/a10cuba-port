@@ -21,6 +21,9 @@ enum gamepad_button {
     GP_BUTTON_COUNT
 };
 
+/* A key of its own: the live map. */
+enum { GP_LIVE_MAP = 0xff };
+
 /* Layer 0 = base, 1 = LB held, 2 = RB held, 3 = LB and RB held. */
 static inline unsigned gamepad_vk(int button, int lb, int rb)
 {
@@ -35,8 +38,8 @@ static inline unsigned gamepad_vk(int button, int lb, int rb)
         /* RB: A S, B T, X H, Y B, Back Backspace, D-pad F12/L/9/0, sticks Z/X, RT ECM */
         { 'S', 'T', 'H', 'B', 0x08, 0, 'Z', 'X', 0, 0,
           0x7b, 'L', '9', '0', 0x09, 'E' },
-        /* LB+RB: A-Y F1-F4, D-pad F5-F8 */
-        { 0x70, 0x71, 0x72, 0x73, 0x08, 0, 0, 0, 0, 0,
+        /* LB+RB: A-Y F1-F4, D-pad F5-F8, Back live map */
+        { 0x70, 0x71, 0x72, 0x73, GP_LIVE_MAP, 0, 0, 0, 0, 0,
           0x74, 0x75, 0x76, 0x77, 0, 0 },
     };
     if (button < 0 || button >= GP_BUTTON_COUNT) {

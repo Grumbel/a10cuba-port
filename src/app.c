@@ -57,6 +57,8 @@ static void push_click(float x, float y)
  *   click X Y     in the window
  *   pad BUTTON    SDL's name, for example a or start
  *   drop PATH     a file on the window
+ *   move X Y      the mouse
+ *   axis NAME V   a stick or trigger of a gamepad, -1 to 1
  *   snapshot FILE the next picture
  *   eyes FILE     the next picture for both eyes, with --vr-sim
  *   print TEXT    to stdout
@@ -71,6 +73,7 @@ static void run_script(void)
         arg = line + strcspn(line, " ");
         if (*arg) *arg++ = 0;
         float x, y;
+        char name[32];
         if (!*line || *line == '#') continue;
         if (!strcmp(line, "wait")) {
             script.wait = SDL_max(1, atoi(arg));
@@ -83,6 +86,15 @@ static void run_script(void)
         } else if (!strcmp(line, "click") && sscanf(arg, "%f %f", &x, &y) == 2) {
             push_click(x, y);
             script.wait = 1;
+        } else if (!strcmp(line, "move") && sscanf(arg, "%f %f", &x, &y) == 2) {
+            SDL_Event e = {.motion = {.type = SDL_EVENT_MOUSE_MOTION, .x = x, .y = y,
+                                        .windowID = SDL_GetWindowID(app.window)}};
+            SDL_PushEvent(&e);
+        } else if (!strcmp(line, "axis") && sscanf(arg, "%31s %f", name, &x) == 2) {
+            SDL_Event e = {.gaxis = {.type = SDL_EVENT_GAMEPAD_AXIS_MOTION,
+                                     .axis = (Uint8)SDL_GetGamepadAxisFromString(name),
+                                     .value = (Sint16)(x * 32767)}};
+            SDL_PushEvent(&e);
         } else if (!strcmp(line, "pad")) {
             SDL_Event e = {.gbutton = {.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN, .down = true,
                                        .button = (Uint8)SDL_GetGamepadButtonFromString(arg)}};
@@ -553,6 +565,8 @@ static void act(enum menu_action action)
             snprintf(app.menu.message, sizeof app.menu.message, "%.90s", SDL_GetError());
         break;
     case MENU_RECENTER: vr_recenter(); break;
+    case MENU_MAP: app.open_map = true; break;
+    case MENU_COCKPIT: app.to_cockpit = true; break;
     case MENU_RESTART: app.request = APP_RESTART; break;
     case MENU_PLAN: app.request = APP_PLAN; break;
     case MENU_START: app.request = APP_START; break;

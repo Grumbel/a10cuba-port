@@ -25,6 +25,8 @@ enum menu_action {
     MENU_CHANGED,           /* menu->setting */
     MENU_HEADSET,           /* menu->wanted */
     MENU_RECENTER,
+    MENU_MAP,               /* of the running mission */
+    MENU_COCKPIT,           /* from another unit back to the player's own */
     MENU_RESTART, MENU_PLAN, MENU_START, MENU_QUIT
 };
 
@@ -37,6 +39,7 @@ struct menu {
     /* What there is to offer; set before menu_open and kept current. */
     struct settings *settings;
     bool flying, can_plan, can_start;
+    bool can_map, viewing;  /* the live map works; the player looks at another unit */
     bool has_opengl, has_headset;
     enum headset headset;
     char gamepad[48];

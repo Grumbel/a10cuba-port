@@ -1,0 +1,152 @@
+# SPDX-FileCopyrightText: 2026 Ingo Ruhnke
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The map of a running mission, with a stand-in for the simulator that
+answers with reports and carries out orders (src/live_map.h)."""
+
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = Path(sys.argv.pop(1) if len(sys.argv) > 1 and "host" in sys.argv[1]
+            else ROOT / "build/a10-sdl-host").resolve()
+sys.path[:0] = [str(ROOT / "tests")]
+from test_mission_planner import Builder  # noqa: E402
+
+SIMULATOR = """
+import os, select, struct, sys
+LATE = {late}
+SIZE, V1, V2, ALT = {symbols}
+out, log = os.fdopen(3, "wb"), open({log!r}, "a")
+units = {{5: ["a10", 1 | 2 | 4 | 16, 0, []],
+         6: ["f15", 1 | 2 | 4 | 8, 1, [(-90000, 8000, 0), (90000, 8000, 0), (0, 8000, 90000)]],
+         7: ["mig29", 4, 0, []]}}
+places = {{5: (0, 0, 0), 6: (-120000, 8000, 30000), 7: (150000, 90, 150000)}}
+script = {{5: [], 6: [V1, ALT | 1 << 16, 800], 7: []}}
+tell = 0
+done, viewed, speed, step, paused, shown = 0, 0, 1, 0, 0, 0
+words, orders, frame = [], [], 0
+def report():
+    labels = [V1, V2] + list(range(SIZE + 2, SIZE + 48))
+    body = [done, SIZE + 50, speed, viewed] + labels
+    for number, (name, flags, current, path) in units.items():
+        x, y, z = places[number]
+        body += [number, flags, 3 if number == 7 else 1, x, y, z, 16384, 0, 300, current,
+                 len(path), 2 if script[number] else 0, len(script[number])]
+        body += struct.unpack("3I", name.encode().ljust(12, b"\\0"))
+        body += [c for p in path for c in p] + script[number]
+    out.write(struct.pack("<III", 0xa10f0004, len(body), len(units)))
+    out.write(b"".join(struct.pack("<I", w & 0xffffffff) for w in body))
+def obey(order, count, unit, value, data):
+    global viewed, speed, tell
+    tell |= order in (4, 5)
+    print("order", order, unit, value, *data, file=log, flush=True)
+    if order == 1:
+        n = data[1]
+        units[unit][2] = data[0]
+        units[unit][3] = [tuple(data[3 + 3 * i:6 + 3 * i]) for i in range(n)]
+        script[unit] = data[3 + 3 * n:count]
+    if order == 4: viewed = unit
+    if order == 5: viewed = 0
+    if order == 6: speed = value
+while True:
+    while select.select([4], [], [], 0.005 if paused and not step else 0)[0]:
+        data = os.read(4, 16)
+        if not data: sys.exit()
+        kind, a, b, c = struct.unpack("<4I", data)
+        if kind == 9 and a == 1: paused, step = b, b == 2
+        if kind == 9 and a == 3:
+            shown = b
+            print("map", b, file=log, flush=True)
+        if kind == 10: words += struct.unpack("<3i", data[4:])
+        if kind == 11:
+            orders.append((frame + LATE, (a & 255, a >> 8, b, c, words)))
+            words = []
+    if paused and not step: continue
+    step = 0
+    frame += 1
+    while orders and orders[0][0] <= frame:
+        obey(*orders.pop(0)[1])
+        done += 1
+    if shown or tell: report()
+    tell = 0
+    out.write(struct.pack("<III", 0xa10f0001, 640, 480) + bytes(1024 + 640 * 480))
+    out.flush()
+"""
+
+
+@unittest.skipUnless(HOST.is_file(), "requires SDL host")
+class LiveMapTest(unittest.TestCase):
+    def fly(self, script, late=0):
+        """Returns the orders the simulator got."""
+        with tempfile.TemporaryDirectory(prefix="a10 live ") as name:
+            tmp = Path(name)
+            game = tmp / "game"
+            (game / "Missions").mkdir(parents=True)
+            build = Builder()
+            data = build.build()
+            (game / "Missions/CubaModels.db").write_bytes(data)
+            symbols = (len(build.symbols), build.ids["V1"], len(build.symbols) + 1,
+                       build.ids["alt"])
+            log, runner = tmp / "log", tmp / "runner"
+            log.write_text("")
+            runner.write_text(f"#!{sys.executable}\n" + SIMULATOR.format(
+                late=late, symbols=symbols, log=str(log)))
+            runner.chmod(0o755)
+            (tmp / "script").write_text(script)
+            result = subprocess.run(
+                [HOST, "--game-dir", game, "--runner", runner, "--no-qemu", "--no-menu",
+                 "--mission", "5", "--screen", "1280x800", "--config-dir", tmp / "config",
+                 "--script", tmp / "script"],
+                env=dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy",
+                         SDL_RENDER_DRIVER="software"),
+                capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.stdout = result.stdout
+            return [line.split() for line in log.read_text().splitlines()]
+
+    def test_edit_and_return(self):
+        got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey Tab\nkey Down\nkey Down\n"
+                       "key Delete\nwait 20\nkey A\nkey N\nkey 3\nwait 10\nkey Escape\n"
+                       "wait 5\nquit\nwait 3\nquit\n")
+        path = ["order", "1", "6", "0", "1", "2", "2", "-90000", "8000", "0", "0", "8000",
+                "90000"]
+        self.assertEqual([line[:2] for line in got],
+                         [["map", "1"], ["order", "1"], ["order", "3"], ["order", "2"],
+                          ["order", "6"], ["map", "0"]])
+        self.assertEqual(got[1][:len(path)], path)
+        self.assertEqual(len(got[1]) - len(path), 3, "the script")
+        self.assertEqual(got[2], ["order", "3", "6", "0"], "autopilot off")
+
+    def test_slow_simulator_does_not_undo_edits(self):
+        got = self.fly("wait 3\nkey Alt+T\nwait 60\nkey Space\nwait 3\nkey Tab\nkey Down\n"
+                       "key Delete\nwait 2\nkey Delete\nwait 2\nkey Escape\nwait 60\n"
+                       "quit\nwait 3\nquit\n", late=30)
+        paths = [line for line in got if line[:2] == ["order", "1"]]
+        self.assertEqual([line[5] for line in paths], ["2", "1"])
+
+    def test_look_at_a_unit(self):
+        # The menu then offers the cockpit as its third entry.
+        got = self.fly("wait 3\npad start\npad dpdown\npad a\nwait 20\npad dpright\npad dpright\n"
+                       "pad leftstick\nwait 20\nkey Pause\nkey Down\nkey Down\nkey Return\n"
+                       "wait 20\nquit\nwait 3\nquit\n")
+        self.assertEqual([line[:3] for line in got if line[0] == "order"],
+                         [["order", "4", "7"], ["order", "5", "0"]])
+
+    def test_enemies_cannot_be_edited(self):
+        got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey Tab\nkey Tab\nkey Delete\nkey A\nkey N\n"
+                       "wait 5\nkey Escape\nwait 5\nquit\nwait 3\nquit\n")
+        self.assertEqual([line for line in got if line[0] == "order"], [])
+
+    def test_ending_while_the_map_is_open(self):
+        self.fly("wait 3\nkey Alt+T\nwait 20\nkey Pause\nwait 3\nkey Escape\nwait 5\nquit\n"
+                 "wait 3\nquit\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

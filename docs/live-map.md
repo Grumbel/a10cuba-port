@@ -1,8 +1,10 @@
 # Live map interface of the simulator
 
 How the Mac Tactical Map talks to its simulator, and what of it exists in
-Cuba's `A10Sim.dll`. Short answer: nearly all of it. The port does not use it
-yet; [its map](tactical-map.md) edits the mission database before a flight.
+Cuba's `A10Sim.dll`. Short answer: nearly all of it. The port's
+[live map](tactical-map.md#during-a-mission) uses it: `src/pe32_map.c` in the
+runner carries out orders between two frames and reports the units,
+`src/live_map.h` is the protocol, `src/live_plan.c` turns reports into a plan.
 
 Sources: the symbols in the Mac `macsim1.3` (`WayInfo.MACo`, `SimInfo.MACo`,
 `Path.MACo`, `CScenario.MACo`) and application 1.1, compared with the
@@ -22,11 +24,11 @@ first. Mac and Cuba have the same offsets.
 |---|---|---|---|
 | `+0x18` | `okToEdit()` friendly aircraft | `0x10032f00` | yes |
 | `+0x1c` | `okToTacan()` | `0x10032f60` | |
-| `+0x20` | `getParameters(Parameters **)` returns the count | `0x10032fc0` | |
-| `+0x24` | `setParameters(Parameters *, count)` | `0x10033040` | |
+| `+0x20` | `getParameters(Parameters **)` returns the count | `0x10032fc0` | yes |
+| `+0x24` | `setParameters(Parameters *, count)` | `0x10033040` | yes |
 | `+0x28` | `getWaypoints(Point3DL **, long *current)` returns the count; current is 1-based | `0x10033140` | yes |
 | `+0x2c` | `setWaypoints(Point3DL *, current, count)` copies the points | `0x100331c0` | yes |
-| `+0x30` | `nextWaypoint()` | `0x10033290` | |
+| `+0x30` | `nextWaypoint()` | `0x10033290` | yes |
 | `+0x34` | `initialPoint(Point3DL *)` position or runway end | `0x100332d0` | |
 | `+0x38` | `setTacan(on)` autopilot along the path | `0x10033330` | off |
 | `+0x3c` | `getTacan()` | `0x100333f0` | yes |
@@ -60,6 +62,14 @@ without drawing: the map mode. `(0, 1, surface, pitch)` draws a flight frame.
 Cuba's EXE still has both calls and a list of chits, which its map uses. It has
 no caller for the `wayinfo` functions.
 
+**`Parameters`** are the commands of a path as they are in the mission database:
+`{u16 symbol, u16 arguments, i32 argument[]}`, with `V1`, `V2`, ... before the
+commands of each waypoint. Symbols are offsets into the database's table, which
+the simulator extends with names of its own (size at `+0x404` of the pointer at
+`0x100b1ab8`). `0x100be3f0` holds the symbols of `V1` to `V50`, also those that
+the database lacks. A waypoint's commands apply when it is reached. After the
+last one the current waypoint is 0 and the autopilot is off.
+
 ## Results in a running mission
 
 - `scanChits` listed all A-10s and F-16s with positions, speed and heading; in
@@ -67,8 +77,9 @@ no caller for the `wayinfo` functions.
 - An A-10 in the air got three new waypoints. It turned round, flew to each and
   switched its autopilot off after the last. Without the change it went on
   along its 19 waypoints.
-- `visit` shows the unit in chase view. After `unvisit` the view is black
-  until the player is put back with `haunt`.
+- `visit` shows the unit in chase view. After `unvisit` the view is black.
+  `haunt` alone does nothing, since the person still has this user: call
+  `exorcise` first.
 - **Take command:** `newPerson`, `embark`, `haunt` puts the player in the
   cockpit of another flying A-10; `haunt` with the first person returns.
   `setTacan(0)` releases its autopilot. The autopilot light stayed lit.

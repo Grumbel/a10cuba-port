@@ -68,6 +68,7 @@ static const char *const keyboard[] = {
     "Esc\tmap",
     "",
     "Pause\tthis menu, also Alt+M",
+    "Alt+T\ttactical map",
     "Alt+Enter\tfull screen",
     "Ctrl+R\trecenter the headset",
 };
@@ -83,7 +84,7 @@ static const struct { unsigned char vk; const char *text; } actions[] = {
     {0x7b, "no station"}, {'L', "lights"}, {'9', "HUD mode -"}, {'0', "HUD mode +"},
     {'E', "ECM"}, {0x70, "station 1"}, {0x71, "station 2"}, {0x72, "station 3"},
     {0x73, "station 4"}, {0x74, "station 5"}, {0x75, "station 6"}, {0x76, "station 7"},
-    {0x77, "station 8"},
+    {0x77, "station 8"}, {GP_LIVE_MAP, "tactical map"},
 };
 
 static const struct { int button; const char *name; } buttons[] = {
@@ -153,12 +154,15 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
     case PAGE_MAIN:
         page->title = "A-10 Cuba!";
         add(page, "Continue")->close = true;
+        if (m->can_map) add_action(page, "Tactical map", MENU_MAP);
+        if (m->viewing) add_action(page, "Return to the cockpit", MENU_COCKPIT);
         add_page(page, "Graphics...", PAGE_GRAPHICS);
         add_page(page, "Sound...", PAGE_SOUND);
         add_page(page, "Controls...", PAGE_CONTROLS);
         if (m->has_headset) add_page(page, "Headset...", PAGE_HEADSET);
         if (m->flying) add_action(page, "Restart the mission", MENU_RESTART);
-        if (m->can_plan) add_action(page, "Edit flight paths", MENU_PLAN);
+        if (m->can_plan) add_action(page, m->flying ? "Edit flight paths and restart"
+                                                   : "Edit flight paths", MENU_PLAN);
         if (m->can_start) add_action(page, "Choose another mission", MENU_START);
         add_action(page, "Quit", MENU_QUIT);
         break;
@@ -281,7 +285,7 @@ enum menu_action menu_key(struct menu *m, enum menu_key key)
         return MENU_CHANGED;
     }
     if (key != MENU_SELECT) return MENU_NOTHING;
-    if (item->close) m->depth = 0;
+    if (item->close || item->action == MENU_MAP || item->action == MENU_COCKPIT) m->depth = 0;
     if (item->page >= 0) push(m, (enum menu_page)item->page);
     if (item->action >= MENU_RESTART && !confirmed(m, item->action)) return MENU_NOTHING;
     return item->action;

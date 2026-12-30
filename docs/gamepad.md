@@ -38,7 +38,7 @@ the runner over the input pipe:
 | D-pad right | Right | 6 | 0 | F8 |
 | RT | Num0 (cannon) | `;` (chaff) | E (ECM) | - |
 | LT | Tab | `'` (flare) | Tab | - |
-| Back | Esc (map) | J | Backspace | Backspace |
+| Back | Esc (map) | J | Backspace | live map |
 | Start | [menu](menu.md) | menu | menu | menu |
 | Stick clicks | - | - | Z / X | - |
 
@@ -47,7 +47,9 @@ While the headset is on, a click of the right stick without RB recenters it.
 In menus and lists the D-pad or left stick chooses, A selects and B goes back.
 On the Tactical Map the left stick moves a pointer, A clicks and drags, Y adds
 a waypoint, X deletes it, LB and RB change the mission, the right stick pans,
-the triggers zoom, D-pad right selects the next unit and B leaves.
+the triggers zoom at the pointer, the D-pad selects units (left, right) and
+waypoints (up, down) and B leaves. During a mission LB pauses, RB changes the
+speed and a click of the left stick looks at the unit.
 
 Keyboard and mouse events are also posted as `WM_KEYDOWN`, `WM_KEYUP`,
 `WM_CHAR` and mouse messages to the focus window, besides updating

@@ -1,8 +1,8 @@
 # Tactical Map
 
-The Tactical Map edits the flight paths of a mission before you fly it. It opens
-from the start screen and from the [menu](menu.md) in flight, in the same window
-and in the headset. `a10-mission-planner` is the same map as a separate program
+The Tactical Map edits the flight paths of a mission before you fly it, and
+[while it runs](#during-a-mission). It opens from the start screen and from the
+[menu](menu.md), in the same window and in the headset. `a10-mission-planner` is the same map as a separate program
 for any database. It is a native version of the mission planner in the Mac game
 [A-10 Attack!](mac-attack.md), which the Windows game does not have.
 
@@ -23,20 +23,24 @@ missions use another database.
 
 | Input | Effect |
 |---|---|
-| Click a chit, `Tab` | select a unit |
+| Click a unit or its path, `Tab` | select a unit |
+| Click a waypoint, `Up`, `Down` | select a waypoint |
 | Drag a waypoint | move it |
 | `Shift`+click | add a waypoint: on a leg between its ends, elsewhere at the end but before a landing |
 | `Delete` | remove the selected waypoint |
-| Wheel, `+`, `-` / drag the map / `Home` | zoom / pan / show everything |
+| Wheel, `+`, `-` / drag the map / `Home` | zoom at the pointer / pan / show everything |
 | `E` / `G` | all units / grid |
 | `Page Up`, `Page Down` | previous or next mission |
 | `Ctrl+S` / `F` | save / save and fly |
 | `Esc` | leave; asks once if there are unsaved changes |
 
-With a [gamepad](gamepad.md) the left stick moves a pointer.
+What a click would take is outlined in white and described beside the pointer.
+With `Shift` held the map shows where the new waypoint goes. `+` and `-` in the
+panel repeat while held. With a [gamepad](gamepad.md) the left stick moves a
+pointer, which needs less precision than the mouse; the triggers zoom there.
 
 The panel lists altitude, speed, distance and arrival time for each waypoint,
-and sets altitude, speed, target type, terrain following ("Follow"), take-off
+and sets altitude, speed, target type, terrain following ("Low"), take-off
 and landing. "as before" means that the previous waypoint's value stays in
 force. A path can have 20 waypoints, as on the Mac.
 
@@ -49,6 +53,33 @@ Distances assume ten world units per foot, which fits the training
 altitudes and roughly the speed of an F-15 following its path. Target names
 follow the order of the types in the Mac manual, which `A10Sim.dll` shares. The bright cyan
 and yellow areas are flat terrain records drawn in their stored colour.
+
+## During a mission
+
+**Alt+T**, LB+RB+Back on a gamepad or "Tactical map" in the menu opens the map
+of the running mission. It shows the units your side knows about, where they
+are now. The mission stands still at first; `Esc` returns to the flight.
+
+| Input | Effect |
+|---|---|
+| `Space` / `1` / `3` | pause or go on / normal / triple speed |
+| `V`, "Look at it" | leave the map and watch the unit from outside |
+| `C`, "Cockpit" | back into your own aircraft, also in the menu |
+| `N` | let the aircraft skip to its next waypoint |
+| `A` | its autopilot |
+| `F` | keep the unit in the centre |
+
+Paths of friendly aircraft can be edited as before a flight. The change takes
+effect at once and only for that aircraft, and is not saved. The waypoint it is
+flying to has a green ring. A waypoint's altitude and speed count from the
+moment it is reached. An aircraft that has finished its path gets its autopilot
+back with a new waypoint.
+
+Speed returns to normal when the map closes. If the unit you are watching is
+destroyed, you are back in the cockpit. A parked unit can be hidden by its
+shelter. You cannot take over another aircraft.
+
+The interface behind it is described in [live-map.md](live-map.md).
 
 ## What is written
 
@@ -76,7 +107,12 @@ ships and escorts in the Mac theaters.
   runner. With a copied but otherwise unchanged path it behaved as before.
 - An aircraft whose path had no landing took off at once instead of taxiing.
 
-**Not tested:** flying to the end of an edited mission, new paths for units that
+- During "Training: Takeoff", an A-10 in the air got a new waypoint and turned to
+  it while its wingman flew on. Watching aircraft and returning to the cockpit
+  worked there, also in the simulated headset.
+
+**Not tested:** a real headset and a real gamepad on the live map, the
+destruction of a unit that is being watched, flying to the end of an edited mission, new paths for units that
 had none (in Cuba every vehicle and aircraft has one), and edited paths in the
 Mac theaters in flight.
 
@@ -89,6 +125,7 @@ Mac theaters in flight.
 | Assign paths to any friendly aircraft | yes, and to enemies |
 | Weapons and fuel for each A-10 | no; only the player's, on the game's own screen |
 | Place pilots, choose or switch the A-10 to fly | no |
-| Orders during the mission, on a map with live positions | no, only before the start |
+| Orders during the mission, on a map with live positions | yes |
+| Watch other units | yes |
 | Radar coverage, distance and heading ruler | no |
 | Filter chits by country and land, sea or air | no, only friendly or all |

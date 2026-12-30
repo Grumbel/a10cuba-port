@@ -4,8 +4,22 @@
 #ifndef A10_PLANNER_H
 #define A10_PLANNER_H
 
+#include "live_map.h"
+
 #include <SDL3/SDL.h>
 #include <stdbool.h>
+
+/* A running mission, for the live map. */
+struct planner_live {
+    /* The newest report, or null if there is none since the last call. Sets
+     * *ENDED when the flight is over. */
+    const uint32_t *(*report)(size_t *words, int *units, bool *ended);
+    void (*order)(enum live_order order, uint32_t unit, uint32_t value, const uint32_t *words,
+                  size_t size);
+    /* Let the mission stand still. */
+    void (*pause)(bool on);
+    bool paused;                /* at the start */
+};
 
 /* The Tactical Map (docs/tactical-map.md). Null and 0 are the defaults. */
 struct planner_options {
@@ -18,6 +32,7 @@ struct planner_options {
     int limit;                  /* offer only the first missions */
     const char *input;          /* scripted clicks and keys, for tests */
     const char *snapshot;       /* save a BMP and return */
+    const struct planner_live *live;    /* show this instead of the plan */
 };
 
 /* Returns the position of the mission to fly, 0 when left, -1 on failure. */

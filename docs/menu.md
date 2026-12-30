@@ -8,12 +8,14 @@ meaning in the game, the in-flight map.
 | Entry | |
 |---|---|
 | Continue | |
+| Tactical map | the [map of the running mission](tactical-map.md#during-a-mission), also Alt+T |
+| Return to the cockpit | while watching another unit |
 | Graphics | full screen (also Alt+Enter), 3D view OpenGL or original, vsync |
 | Sound | volume, mute |
 | Controls | keys, gamepad layout, connected gamepad |
 | Headset | [off, on or auto](renderer-vr.md#switching-while-the-game-runs), what the window shows (Ctrl+M), size of flat screens, recenter (Ctrl+R) |
 | Restart the mission | with the same weapons |
-| Edit flight paths | the [Tactical Map](tactical-map.md) for this mission |
+| Edit flight paths (and restart) | the [Tactical Map](tactical-map.md) before the mission |
 | Choose another mission | the start screen |
 | Quit | |
 

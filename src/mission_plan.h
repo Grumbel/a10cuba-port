@@ -98,6 +98,18 @@ int plan_set(Plan *plan, PlanPath *path, int index, const char *command, int nar
              int32_t value);
 void plan_clear(Plan *plan, PlanPath *path, int index, const char *command);
 
+/* Forget all units and paths. The caller fills in those of a running mission. */
+void plan_empty(Plan *plan);
+/* The commands of a path in the form of the database, whose symbols they use.
+   LABELS are the symbols of V1, V2, ... in the running simulator, which adds
+   those that the database lacks. PATH has its points already. Fails on anything plan_put_script cannot repeat. */
+bool plan_take_script(const Plan *plan, PlanPath *path, const uint32_t *labels,
+                      const uint32_t *words, size_t size, int ntokens);
+/* Returns the number of words, or 0 if they do not fit or a name is missing in
+   the database. */
+size_t plan_put_script(const Plan *plan, const PlanPath *path, const uint32_t *labels,
+                       uint32_t *words, size_t max, int *ntokens);
+
 /* Serialize to a new malloc'd buffer. */
 unsigned char *plan_write(Plan *plan, size_t *size);
 /* Write through a temporary file next to the target. */

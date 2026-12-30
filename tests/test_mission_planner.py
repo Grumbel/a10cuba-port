@@ -94,10 +94,9 @@ class PlannerTests(unittest.TestCase):
     def test_edits_are_saved_and_fly_names_the_mission(self):
         plan, name = self.dir / "plan.db", self.dir / "name"
         shot = self.dir / "shot.bmp"
-        # 928x780 map: the frame centres on (0, 64000).
         result = self.run_planner(self.db, "-o", plan, "--mission", "miss1",
                                   "--mission-file", name,
-                                  script="shift 464 700 key E key F")
+                                  script="shift 450 700 key E key F")
         self.assertEqual(result.returncode, 10, result.stderr)
         self.assertEqual(name.read_text(), "2\n")
         data = plan.read_bytes()
@@ -109,9 +108,40 @@ class PlannerTests(unittest.TestCase):
 
     def test_looking_does_not_write(self):
         plan = self.dir / "plan.db"
-        result = self.run_planner(self.db, "-o", plan, script="click 464 390 key TAB key G")
+        result = self.run_planner(self.db, "-o", plan, script="click 450 387 key TAB key G")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(plan.exists())
+
+    def where(self, script):
+        result = self.run_planner(self.db, script=script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [line.split() for line in result.stdout.splitlines()]
+
+    def test_triggers_zoom_at_the_pointer(self):
+        # The map is 900x774. Its centre moves, the place at the pointer stays.
+        for steer in ("point 200 150", "move 200 150"):
+            at, middle, at_zoomed, middle_zoomed = self.where(
+                f"where 200 150 where 450 387 {steer} trigger 0.5 where 200 150 where 450 387")
+            for before, after in zip(at[:2], at_zoomed[:2]):
+                self.assertLess(abs(int(before) - int(after)), 3)
+            self.assertNotEqual(middle[:2], middle_zoomed[:2])
+
+    def test_click_takes_what_is_near(self):
+        # Units lie at x = -/+ 128000, z = 0; find the second on the screen.
+        a, b = self.where("where 0 387 where 900 387")
+        scale = (int(b[0]) - int(a[0])) / 900
+        x, y = 450 + (128000 - (int(a[0]) + int(b[0])) / 2) / scale, 387 + int(a[1]) / scale
+        # Its label is above it, to the right.
+        near, far = self.where(f"where {x + 30} {y - 38} where {x + 30} {y - 90}")
+        self.assertEqual(near[2:], ["unit", "2"])
+        self.assertEqual(far[2:], ["nothing", "0"])
+        # A stick needs less precision.
+        mouse, pad = self.where(f"where {x + 30} {y - 49} point 10 10 "
+                                f"where {x + 30} {y - 49}")
+        self.assertEqual([mouse[2], pad[2]], ["nothing", "unit"])
+        # Waypoints of the selected unit come first.
+        first = self.where(f"where {x - 256000 / scale - 9} {y + 6}")[0]
+        self.assertEqual(first[2:], ["waypoint", "1"])
 
     def test_bad_input_is_reported(self):
         self.db.write_bytes(b"nonsense")

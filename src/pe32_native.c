@@ -31,6 +31,7 @@
 #include "live_frame.h"
 #include "ui_layout.h"
 #include "host_input.h"
+#include "pe32_map.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -978,18 +979,26 @@ static void __attribute__((cdecl, used)) tint_hook(u32 start, u32 pitch, u32 wid
 }
 
 static void (__attribute__((stdcall)) *process_event)(u32 a, u32 relock, u32 base, u32 pitch);
+static u8 *sim_image;
 
 /* SIM_ProcessEvent hands the DLL the locked surface every frame (relock);
  * keep the first screen on the centred cockpit, as screens_hook does, or
  * instruments laid out again (e.g. when the cockpit scrolls) land in the
- * margin. */
+ * margin. This is also the place between two steps of the simulation, for
+ * the live map. */
 static void __attribute__((stdcall, used)) event_hook(u32 a, u32 relock, u32 base,
                                                       u32 pitch)
 {
     if (relock && wide_margin > 0) {
         base += (u32)wide_margin;
     }
+    if (relock) pe32_map_orders(sim_image);
     process_event(a, relock, base, pitch);
+    if (relock && frame_fd >= 0) {
+        u32 size;
+        const u32 *report = pe32_map_report(sim_image, &size);
+        if (report) write_all(frame_fd, report, size * sizeof *report);
+    }
 }
 
 /* ...which also sets the 3D view's pixmap base (thiscall, one argument);
@@ -1125,15 +1134,23 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
             return -1;
         }
     }
+    {
+        u8 *event_call = dll->image + (0x100136b4u - preferred);
+        if (event_call[0] != 0xe8 || read32(event_call + 1) != 0x10013510u - 0x100136b9u) {
+            return -1;
+        }
+        sim_image = dll->image;
+        process_event = (void (__attribute__((stdcall)) *)(u32, u32, u32, u32))
+            (dll->image + (0x10013510u - preferred));
+        write32(event_call + 1, (u32)event_hook - (u32)(event_call + 5));
+    }
     wide_margin = (s32)a10_cockpit_margin(width, height);
     if (wide_margin > 0) {
         u8 *thunk = dll->image + (0x10007715u - preferred);
         u8 *panel_call = dll->image + (0x1000c477u - preferred);
-        u8 *event_call = dll->image + (0x100136b4u - preferred);
         u8 *base_call = dll->image + (0x1001353au - preferred);
         u8 *tint_call = dll->image + (0x1000c2c0u - preferred);
-        if (event_call[0] != 0xe8 || read32(event_call + 1) != 0x10013510u - 0x100136b9u
-                || base_call[0] != 0xe8
+        if (base_call[0] != 0xe8
                 || tint_call[0] != 0xe8
                 || read32(tint_call + 1) != 0x1000c2d0u - 0x1000c2c5u
                 || read32(base_call + 1) != 0x1001c490u - 0x1001353fu
@@ -1150,9 +1167,6 @@ static int install_focal_hook(struct pe32_module *dll, u32 width, u32 height)
         draw_sprite = (void (*)(u32, u32, u32, u32, u32))
             (dll->image + (0x100750e0u - preferred));
         write32(panel_call + 1, (u32)panel_hook - (u32)(panel_call + 5));
-        process_event = (void (__attribute__((stdcall)) *)(u32, u32, u32, u32))
-            (dll->image + (0x10013510u - preferred));
-        write32(event_call + 1, (u32)event_hook - (u32)(event_call + 5));
         write32(base_call + 1, (u32)pixmap_base_hook - (u32)(base_call + 5));
         tint_rect = (void (*)(u32, u32, u32, u32))(dll->image + (0x1000c2d0u - preferred));
         write32(tint_call + 1, (u32)tint_hook - (u32)(tint_call + 5));
@@ -1932,7 +1946,8 @@ static void host_input_poll(void)
     if (input_fd < 0) {
         return;
     }
-    while ((n = syscall3(SYS_READ, (u32)input_fd, (u32)rec, sizeof rec)) >= 16) {
+    n = 1;
+    while (!pe32_map_full() && (n = syscall3(SYS_READ, (u32)input_fd, (u32)rec, sizeof rec)) >= 16) {
         for (i = 0; i + 16 <= n; i += 16) {
             if (rec[i / 4] == INPUT_UI_RESULT && (rec[i / 4 + 1] & 0x100)) {
                 pe32_wnd_set_station((s32)(rec[i / 4 + 1] & 0xff), (s32)rec[i / 4 + 2]);
@@ -1953,6 +1968,11 @@ static void host_input_poll(void)
                     host_step = rec[i / 4 + 2] == 2;
                 }
                 if (rec[i / 4 + 1] == OPTION_POLYGONS) live.off = !rec[i / 4 + 2];
+                if (rec[i / 4 + 1] == OPTION_MAP) pe32_map_open(rec[i / 4 + 2] != 0);
+                continue;
+            }
+            if (rec[i / 4] == INPUT_LIVE_DATA || rec[i / 4] == INPUT_LIVE_ORDER) {
+                pe32_map_record(rec + i / 4);
                 continue;
             }
             if (rec[i / 4] == PE32_INPUT_MOVE) rec[i / 4 + 1] += view_inset();

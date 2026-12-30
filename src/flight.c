@@ -13,6 +13,7 @@
 #include "gamepad_map.h"
 #include "host_input.h"
 #include "live_frame.h"
+#include "planner.h"
 #include "screen_tiers.h"
 #include "ui_layout.h"
 #include "ui_screens.h"
@@ -180,17 +181,24 @@ static int read_cursor_message(int fd, const uint32_t header[3])
     return 1;
 }
 
-static void send_input(int fd, uint32_t type, uint32_t a, uint32_t b)
+static void send_record(int fd, uint32_t type, uint32_t a, uint32_t b, uint32_t c)
 {
-    uint32_t rec[4] = {type, a, b, 0};
+    uint32_t rec[4] = {type, a, b, c};
     while (write(fd, rec, sizeof rec) < 0) {
         if (errno == EINTR) continue;
         /* The runner waits for a reply with the frame pipe idle. Dropping
-         * it when the input pipe is full would stall both processes. */
-        if (errno != EAGAIN || type != INPUT_UI_RESULT) return;
+         * it when the input pipe is full would stall both processes. The map
+         * waits for its orders to be done. */
+        if (errno != EAGAIN || (type != INPUT_UI_RESULT && type != INPUT_LIVE_DATA &&
+                                type != INPUT_LIVE_ORDER)) return;
         struct pollfd out = {fd, POLLOUT, 0};
         if (poll(&out, 1, -1) < 0 && errno != EINTR) return;
     }
+}
+
+static void send_input(int fd, uint32_t type, uint32_t a, uint32_t b)
+{
+    send_record(fd, type, a, b, 0);
 }
 
 /* Keep mouse conversion, SDL blits and the GL viewport on the same
@@ -253,6 +261,10 @@ static void pad_press(struct pad_state *st, int button, int down)
     if (down) {
         unsigned vk = gamepad_vk(button, st->lb, st->rb);
         if (!vk || st->held_vk[button]) return;
+        if (vk == GP_LIVE_MAP) {
+            app.open_map = true;
+            return;
+        }
         st->held_vk[button] = vk;
         send_input(st->input_fd, INPUT_KEY, vk, 1);
     } else if (st->held_vk[button]) {
@@ -355,6 +367,10 @@ static struct {
     uint32_t screen[2];         /* native screen the runner waits for */
     int window_w, window_h, polygons;   /* last sent to the runner */
     bool paused;
+    bool map, map_paused;       /* the live map is open; its own pause */
+    uint32_t *report, report_size;
+    int report_units;
+    bool report_new;
     Uint64 next_step;
     int mission;                /* list entry, from 1 */
     int replay;                 /* choose the mission with these weapons again */
@@ -507,7 +523,17 @@ static enum received receive(void)
     }
     if (header[0] == 0xa10f0003u) {
         if (!read_cursor_message(run.frames_fd, header)) return bad("bad cursor");
-        if (!run.paused) apply_host_cursor(app.window);
+        if (!run.paused && !run.map) apply_host_cursor(app.window);
+        return GOT_NOTHING;
+    }
+    if (header[0] == LIVE_REPORT) {
+        if (header[1] < LIVE_HEAD || header[1] > LIVE_WORD_LIMIT || header[2] > LIVE_UNIT_LIMIT ||
+            !read_full(run.frames_fd, run.report, header[1] * sizeof *run.report))
+            return bad("bad map report");
+        run.report_size = header[1];
+        run.report_units = (int)header[2];
+        run.report_new = true;
+        app.menu.viewing = run.report[LIVE_VIEWED] != 0;
         return GOT_NOTHING;
     }
     if (header[0] == 0xa10f0002u) {
@@ -518,6 +544,7 @@ static enum received receive(void)
         pad_refresh(&run.pad);
         /* The runner may be a new process. It has to hear everything again. */
         run.polygons = run.window_w = -1;
+        app.menu.viewing = false;
         sync_options();
         send_input(run.input_fd, INPUT_UI_RESULT, UI_SYNC_GAMEPAD, run.pad.pad != NULL);
         if (run.pad.pad) {
@@ -556,6 +583,7 @@ static enum received receive(void)
             !read_full(run.frames_fd, run.mask, size)) return bad("invalid OpenGL frame");
     }
     app.menu.flying = true;
+    app.menu.can_map = run.mission > 0 && !run.map;
     return GOT_FRAME;
 }
 
@@ -641,7 +669,7 @@ static bool native_screen(void)
     app.redraw = NULL;
     SDL_SetRenderLogicalPresentation(app.renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     if (screen == UI_SCREEN_MISSIONS && ui_dir) {
-        app.menu.flying = false;
+        app.menu.flying = app.menu.can_map = false;
         if (run.replay) {
             /* Restart: the weapons first, then the mission. */
             value = run.replay == 2 ? 0x100 | (run.mission - 1) : run.mission - 1;
@@ -692,6 +720,78 @@ static bool native_screen(void)
     return true;
 }
 
+/* ---- The map of the running mission ------------------------------------------- */
+
+static void map_order(enum live_order order, uint32_t unit, uint32_t value,
+                      const uint32_t *words, size_t size)
+{
+    for (size_t i = 0; i < size; i += 3) {
+        send_record(run.input_fd, INPUT_LIVE_DATA, words[i], i + 1 < size ? words[i + 1] : 0,
+                    i + 2 < size ? words[i + 2] : 0);
+    }
+    send_record(run.input_fd, INPUT_LIVE_ORDER, (uint32_t)order | (uint32_t)size << 8, unit, value);
+}
+
+/* Standing still, the game makes one more step for the map's orders. */
+static void map_pause(bool on)
+{
+    run.map_paused = on;
+    send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, on ? 2 : 0);
+}
+
+static void map_menu_opened(bool open)
+{
+    send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, open || run.map_paused);
+}
+
+static const uint32_t *map_report(size_t *words, int *units, bool *ended)
+{
+    struct pollfd in = {run.frames_fd, POLLIN, 0};
+    run.report_new = false;
+    move_audio();
+    /* A few at a time: the simulator can be faster than the window. */
+    for (int i = 0; i < 8 && !*ended && poll(&in, 1, 0) > 0; ++i) {
+        enum received got = receive();
+        *ended = got == GOT_END || got == GOT_SCREEN;
+    }
+    *words = run.report_size;
+    *units = run.report_units;
+    return run.report_new ? run.report : NULL;
+}
+
+static bool show_map(void)
+{
+    char file[4096], terrain[4096], mission[16];
+    const bool training = run.mission <= 4;
+    const char *kind = training ? "Training" : "";
+    const struct planner_live live = {map_report, map_order, map_pause, true};
+    snprintf(file, sizeof file, "%s/Missions/Cuba%sModels.db", run.o->game_dir, kind);
+    snprintf(terrain, sizeof terrain, "%s/Missions/Cuba%sTerrain.db", run.o->game_dir, kind);
+    snprintf(mission, sizeof mission, "%d", training ? run.mission : run.mission - 4);
+    const struct planner_options o = {.file = file, .terrain = terrain, .mission = mission,
+                                      .live = &live};
+    app.open_map = false;
+    if (!app.menu.can_map) return true;
+    release_all();
+    run.map = true;
+    app.menu.can_map = false;
+    app.menu_opened = map_menu_opened;
+    app.redraw = NULL;
+    send_input(run.input_fd, INPUT_OPTION, OPTION_MAP, 1);
+    map_pause(true);
+    bool ok = planner_run(app.renderer, &o) >= 0;
+    if (!ok) fprintf(stderr, "The map cannot read %s.\n", file);
+    send_input(run.input_fd, INPUT_OPTION, OPTION_MAP, 0);
+    send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, 0);
+    run.map = false;
+    app.menu.can_map = true;
+    app.menu_opened = menu_opened;
+    app.redraw = redraw;
+    apply_host_cursor(app.window);
+    pad_refresh(&run.pad);
+    return ok;
+}
+
 static void handle_event(const SDL_Event *e)
 {
     const bool pad = run.pad.pad != NULL;
@@ -716,6 +816,10 @@ static void handle_event(const SDL_Event *e)
         break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
+        if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_T && (e->key.mod & SDL_KMOD_ALT)) {
+            app.open_map = true;
+            break;
+        }
         unsigned vk = virtual_key(e->key.key);
         if (vk) send_key(vk, e->type == SDL_EVENT_KEY_DOWN);
         break;
@@ -767,6 +871,10 @@ static bool loop(void)
         if (app.request != APP_GO_ON) return true;
         app_run_menu();
         if (app.request != APP_GO_ON) return true;
+        if (app.to_cockpit) map_order(LIVE_COCKPIT, 0, 0, NULL, 0);
+        app.to_cockpit = false;
+        if (app.open_map) show_map();
+        if (app.request != APP_GO_ON) return true;
         sync_options();
         move_audio();
         app_headset_frame(NULL);
@@ -798,7 +906,9 @@ bool flight_run(const struct flight_options *options, int *mission)
     run.polygons = -1;
     if (options->keep_loadout && options->ui_dir && loaded == options->mission - 1) run.replay = 2;
     run.words = malloc(LIVE_WORDS * sizeof *run.words);
-    if (!run.words) return SDL_SetError("out of memory");
+    run.report = malloc(LIVE_WORD_LIMIT * sizeof *run.report);
+    app.open_map = app.to_cockpit = false;
+    if (!run.words || !run.report) return SDL_SetError("out of memory");
     SDL_SyncWindow(app.window);
     SDL_ClearError();
     bool ok = start_runner();
@@ -811,7 +921,7 @@ bool flight_run(const struct flight_options *options, int *mission)
         app_hooks.free_stick = false;
         app.menu_opened = NULL;
         app.redraw = NULL;
-        app.menu.flying = false;
+        app.menu.flying = app.menu.can_map = app.menu.viewing = false;
     }
     if (run.child > 0) {
         kill(run.child, SIGTERM);
@@ -827,6 +937,7 @@ bool flight_run(const struct flight_options *options, int *mission)
     free(run.mask);
     free(run.rgba);
     free(run.words);
+    free(run.report);
     *mission = run.mission;
     vr_forget_scene();
     cursor_mode = 0;

@@ -408,6 +408,95 @@ void plan_close(Plan *plan)
     memset(plan, 0, sizeof *plan);
 }
 
+void plan_empty(Plan *plan)
+{
+    for (int i = 0; i < plan->npaths; ++i) {
+        free(plan->paths[i]);
+    }
+    for (int i = 0; i < plan->nmissions; ++i) {
+        free(plan->missions[i].units);
+        plan->missions[i].units = NULL;
+        plan->missions[i].nunits = 0;
+    }
+    plan->npaths = 0;
+}
+
+bool plan_take_script(const Plan *plan, PlanPath *path, const uint32_t *labels,
+                      const uint32_t *words, size_t size, int ntokens)
+{
+    PlanWaypoint *point = NULL;
+    size_t at = 0;
+    for (int i = 0; i < ntokens; ++i) {
+        PlanToken token = {0};
+        if (at >= size) {
+            return false;
+        }
+        token.symbol = (uint16_t)words[at];
+        token.nargs = (int)(words[at++] >> 16);
+        if (token.nargs > PLAN_MAX_ARGS || (size_t)token.nargs > size - at) {
+            return false;
+        }
+        for (int k = 0; k < token.nargs; ++k) {
+            token.args[k] = (int32_t)words[at++];
+        }
+        int number = 0;
+        for (int k = 1; !number && k <= PLAN_MAX_WAYPOINTS; ++k) {
+            number = labels[k - 1] == token.symbol ? k : 0;
+        }
+        if (number) {
+            if (number > path->npoints || path->points[number - 1].labelled) {
+                return false;
+            }
+            point = &path->points[number - 1];
+            point->labelled = true;
+            point->label = token;
+        } else if (point && point->ntokens < PLAN_MAX_TOKENS && token.symbol < plan->nsymbols) {
+            point->tokens[point->ntokens++] = token;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+static size_t put_token(const PlanToken *token, unsigned id, uint32_t *words, size_t at,
+                        size_t max)
+{
+    if (at + 1 + (size_t)token->nargs > max) {
+        return max + 1;
+    }
+    words[at++] = id | (uint32_t)token->nargs << 16;
+    for (int i = 0; i < token->nargs; ++i) {
+        words[at++] = (uint32_t)token->args[i];
+    }
+    return at;
+}
+
+size_t plan_put_script(const Plan *plan, const PlanPath *path, const uint32_t *labels,
+                       uint32_t *words, size_t max, int *ntokens)
+{
+    size_t at = 0;
+    *ntokens = 0;
+    for (int i = 0; i < path->npoints; ++i) {
+        const PlanWaypoint *p = &path->points[i];
+        if (!p->ntokens && !p->label.nargs && i > 0) {
+            continue;
+        }
+        at = put_token(&p->label, labels[i], words, at, max);
+        for (int k = 0; k < p->ntokens && at <= max; ++k) {
+            if (p->tokens[k].symbol >= ru16(plan->data + 8)) {
+                return 0; /* A name added to the table since it was loaded. */
+            }
+            at = put_token(&p->tokens[k], p->tokens[k].symbol, words, at, max);
+        }
+        if (at > max) {
+            return 0;
+        }
+        *ntokens += 1 + p->ntokens;
+    }
+    return at;
+}
+
 /* Units are nodes. One node can appear in several missions. */
 static bool same_path_elsewhere(const Plan *plan, int path, uint32_t node)
 {

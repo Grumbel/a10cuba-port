@@ -3,6 +3,7 @@
 
 /* Without arguments: edit a synthetic mission. With database files: rewrite
    every path of each and compare it after reading it back. */
+#include "live_plan.h"
 #include "mission_plan.h"
 
 #include <math.h>
@@ -261,6 +262,81 @@ static void synthetic(void)
     }
 }
 
+/* Reports of a running mission, and an edited path on its way back. */
+static void running(void)
+{
+    static struct live_plan live;
+    static uint32_t report[512], order[LIVE_ORDER_LIMIT];
+    Plan plan;
+    size_t n = LIVE_HEAD;
+    int32_t value;
+    if (plan_open_memory(&plan, buf, used) != 0) {
+        CHECK(!"open");
+        return;
+    }
+    plan_empty(&plan);
+    CHECK(plan.npaths == 0 && plan.missions[0].nunits == 0);
+    report[LIVE_DONE] = 7;
+    report[LIVE_SYMBOLS] = plan.nsymbols + 100;     /* with the simulator's own */
+    report[LIVE_SPEED] = 2;
+    for (int i = 0; i < LIVE_POINT_LIMIT; ++i) report[LIVE_LABELS + i] = plan.nsymbols + (uint32_t)i;
+    report[LIVE_LABELS] = (uint32_t)sid("V1");
+    report[LIVE_LABELS + 2] = (uint32_t)sid("V3");
+    for (int i = 0; i < 2; ++i) {
+        uint32_t *u = report + n;
+        u[LIVE_NUMBER] = 40 + (uint32_t)i;
+        u[LIVE_FLAGS] = i ? LIVE_EDITABLE : 0;
+        u[LIVE_X] = (uint32_t)-5000;
+        u[LIVE_AHEAD_X] = 16384;
+        memcpy(u + LIVE_NAME, "a10", 4);
+        n += LIVE_UNIT_WORDS;
+        if (!i) continue;
+        u[LIVE_CURRENT] = 2;
+        u[LIVE_POINTS] = 3;
+        u[LIVE_TOKENS] = 4;
+        u[LIVE_SCRIPT_WORDS] = 5;
+        for (int k = 0; k < 9; ++k) report[n++] = (uint32_t)(k * 10 - 40);
+        report[n++] = (uint32_t)sid("V1");
+        report[n++] = (uint32_t)sid("alt") | 1u << 16;
+        report[n++] = 800;
+        report[n++] = (uint32_t)sid("V3");
+        report[n++] = (uint32_t)sid("land");
+    }
+    CHECK(live_plan_read(&live, &plan, 0, report, n, 2));
+    CHECK(live.done == 7 && live.speed == 2 && live.scripts);
+    const PlanMission *m = &plan.missions[0];
+    CHECK(m->nunits == 2 && m->units[0].path == -1 && m->units[1].path == 1 && !m->units[1].locked);
+    CHECK(m->units[0].x == -5000 && live.units[0].ahead_x == 1 && !strcmp(m->units[1].brain, "a10"));
+    PlanPath *path = plan.paths[1];
+    CHECK(path->npoints == 3 && path->points[1].z == 10);
+    CHECK(plan_get(&plan, &path->points[0], "alt", &value) && value == 800);
+    CHECK(plan_get(&plan, &path->points[2], "land", NULL));
+
+    /* Unchanged, the same words go back. */
+    CHECK(live_plan_write(&live, &plan, path, 2, order) == 3 + 9 + 5);
+    CHECK(order[0] == 2 && order[1] == 3 && order[2] == 4);
+    CHECK(!memcmp(order + 3, report + n - 14, 14 * sizeof *order));
+    /* A waypoint that the database has no name for. */
+    CHECK(plan_insert(&plan, path, 1, 1, 2) == 0 && plan_set(&plan, path, 1, "alt", 1, 90) == 0);
+    size_t size = live_plan_write(&live, &plan, path, 3, order);
+    CHECK(size == 3 + 12 + 3 + 2 + 2 + 0 + 0 || size == 3 + 12 + 3 + 3 + 2);
+    bool named = false;
+    for (size_t i = 15; i < size; ++i) named |= (order[i] & 0xffff) == plan.nsymbols + 1u;
+    CHECK(named);
+
+    /* Damaged reports change nothing. */
+    for (size_t cut = 0; cut < n; ++cut) CHECK(!live_plan_read(&live, &plan, 0, report, cut, 2));
+    CHECK(!live_plan_read(&live, &plan, 0, report, n, 3));
+    report[LIVE_HEAD + LIVE_POINTS] = 0xffffffff;
+    CHECK(!live_plan_read(&live, &plan, 0, report, n, 2));
+    CHECK(m->nunits == 2 && path->npoints == 4);
+    report[LIVE_HEAD + LIVE_POINTS] = 0;
+    /* Commands from another database: the path can be seen only. */
+    report[n - 1] = plan.nsymbols + 60u;
+    CHECK(live_plan_read(&live, &plan, 0, report, n, 2) && m->units[1].locked);
+    plan_close(&plan);
+}
+
 static void real(const char *file)
 {
     Plan plan, again;
@@ -298,6 +374,7 @@ static void real(const char *file)
 int main(int argc, char **argv)
 {
     synthetic();
+    running();
     for (int i = 1; i < argc; ++i) {
         real(argv[i]);
     }

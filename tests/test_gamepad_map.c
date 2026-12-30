@@ -17,6 +17,7 @@ int main(void)
     assert(gamepad_vk(GP_LT, 1, 0) == 0xde);
     assert(gamepad_vk(GP_RT, 0, 1) == 'E');
     assert(gamepad_vk(GP_A, 1, 1) == 0x70);
+    assert(gamepad_vk(GP_BACK, 1, 1) == GP_LIVE_MAP);
     assert(gamepad_vk(GP_DRIGHT, 1, 1) == 0x77);
     assert(gamepad_vk(GP_BACK, 0, 0) == 0x1b);
     /* Start opens the menu of the port. */

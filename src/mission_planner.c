@@ -1,20 +1,26 @@
 /* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Tactical Map: edit the flight paths of a mission before flying it.
-   Modelled on the map of the Mac game A-10 Attack!. See docs/tactical-map.md. */
-#include "db_mesh.h"
-#include "mission_plan.h"
+/* Tactical Map: edit the flight paths of a mission, before flying it or while
+   it runs. Modelled on the map of the Mac game A-10 Attack!. See
+   docs/tactical-map.md and docs/live-map.md. */
 #include "app_hooks.h"
+#include "db_mesh.h"
+#include "live_plan.h"
+#include "mission_plan.h"
 #include "planner.h"
+#include "text.h"
 
 #include <SDL3/SDL.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { PANEL = 352, STATUS = 20, ROW = 14, MAX_BUTTONS = 160 };
+/* In units that are a pixel in a window of 1280x800. */
+enum { PANEL = 380, STATUS = 26, ROW = 20, BUTTON = 24, MAX_BUTTONS = 160 };
+static const float TEXT = 14, SMALL = 12.5f;
 
 /* A nautical mile. World units are tenths of a foot. */
 static const double MILE = 60761.0;
@@ -31,7 +37,8 @@ typedef struct {
 
 typedef enum {
     DO_NONE, DO_MISSION, DO_UNIT, DO_POINT, DO_STEP, DO_TOGGLE, DO_NEW, DO_DELETE,
-    DO_SAVE, DO_FLY, DO_ENEMIES, DO_GRID,
+    DO_SAVE, DO_FLY, DO_ENEMIES, DO_GRID, DO_FOLLOW,
+    DO_PAUSE, DO_SPEED, DO_VIEW, DO_COCKPIT, DO_NEXT, DO_AUTOPILOT,
 } Action;
 
 typedef struct {
@@ -41,15 +48,29 @@ typedef struct {
     int arg;
 } Button;
 
+/* What a click on the map would take. */
+typedef struct {
+    enum { ON_NOTHING, ON_POINT, ON_UNIT } kind;
+    int index;
+} Target;
+
 typedef struct {
     Plan plan;
     DbFile db, terrain;
     bool has_terrain;
     const char *output;
     int mission, unit, point;
-    bool enemies, grid, dragging, panning, moved, quit_asked;
+    bool enemies, grid, quit_asked;
     int limit;
     bool running, fly;
+
+    /* Only while a mission runs. */
+    const struct planner_live *live;
+    struct live_plan now;
+    uint32_t orders;            /* the count at which all of them are carried out */
+    bool reported, edited, paused, follow;
+    Uint64 step_time;
+    uint32_t edited_unit;
 
     MapTri *tris;
     int ntris;
@@ -59,12 +80,19 @@ typedef struct {
     SDL_Renderer *renderer;
     SDL_Texture *map;
     bool map_stale;
-    int width, height; /* Of the picture. */
-    double cx, cz, scale; /* Centre and world units per pixel. */
-    float press_x, press_y;
-    bool pad;               /* the gamepad moves the pointer */
+    float density;              /* pixels per unit */
+    int width, height;          /* of the picture, in units */
+    double cx, cz, scale;       /* centre, and world units per unit */
+
+    /* The pointer, moved by the mouse or a gamepad. */
+    bool pointing, pad;
     float at_x, at_y;
-    double stick[6];        /* left, right, triggers */
+    float press_x, press_y;
+    bool dragging, panning, moved, shift;
+    Target pressed, hover;
+    Button held;                /* repeats while it is held */
+    Uint64 repeat_time;
+    double stick[6];            /* left, right, triggers */
     Uint64 stick_time;
 
     Button buttons[MAX_BUTTONS];
@@ -93,6 +121,12 @@ static const PlanPath *path_of(const Planner *p, const PlanUnit *u)
     return u && u->path >= 0 ? p->plan.paths[u->path] : NULL;
 }
 
+/* What the simulator says about a unit, or null before a mission. */
+static struct live_info *info_of(Planner *p, int index)
+{
+    return p->live && index >= 0 ? &p->now.units[index] : NULL;
+}
+
 static float map_width(const Planner *p)
 {
     return (float)(p->width - PANEL);
@@ -101,6 +135,11 @@ static float map_width(const Planner *p)
 static float map_height(const Planner *p)
 {
     return (float)(p->height - STATUS);
+}
+
+static bool on_map(const Planner *p, float x, float y)
+{
+    return x >= 0 && y >= 0 && x < map_width(p) && y < map_height(p);
 }
 
 static SDL_FPoint to_screen(const Planner *p, double x, double z)
@@ -120,9 +159,48 @@ static void color(Planner *p, int r, int g, int b)
     SDL_SetRenderDrawColor(p->renderer, (Uint8)r, (Uint8)g, (Uint8)b, 255);
 }
 
+/* Text on one line; Y is its middle. */
 static void text(Planner *p, float x, float y, const char *s)
 {
-    SDL_RenderDebugText(p->renderer, x, y, s);
+    text_draw(p->renderer, x, y, TEXT, FONT_PLAIN, s);
+}
+
+static void text_right(Planner *p, float x, float y, const char *format, ...)
+{
+    char s[64];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(s, sizeof s, format, args);
+    va_end(args);
+    text(p, x - text_width(TEXT, FONT_PLAIN, s), y, s);
+}
+
+/* Over the map: with a dark edge, so that any ground will do. */
+static void label(Planner *p, float x, float y, float size, const char *s, int r, int g, int b)
+{
+    color(p, 0, 0, 0);
+    for (int i = 0; i < 4; ++i) {
+        text_draw(p->renderer, x + (i & 1 ? 1 : -1), y + (i & 2 ? 1 : -1), size, FONT_BOLD, s);
+    }
+    color(p, r, g, b);
+    text_draw(p->renderer, x, y, size, FONT_BOLD, s);
+}
+
+static const char *type_name(const char *brain)
+{
+    static const char *const names[][2] = {
+        {"a10", "A-10"}, {"f15", "F-15"}, {"f16", "F-16"}, {"mig29", "MiG-29"}, {"su25", "Su-25"},
+        {"b52", "B-52"}, {"c5", "C-5"}, {"an124", "An-124"}, {"b727", "727"}, {"m1", "M1"},
+        {"m60", "M60"}, {"t62", "T-62"}, {"bmp2", "BMP-2"}, {"tornado", "Tornado"},
+        {"mirage", "Mirage"}, {"cargo", "Cargo ship"}, {"sam", "SAM"}, {"aaa", "AAA"},
+        {"rad", "Radar"}, {"oil", "Fuel tank"}, {"ff", "Frigate"}, {"cg", "Cruiser"},
+    };
+    for (size_t i = 0; i < SDL_arraysize(names); ++i) {
+        if (!strcmp(brain, names[i][0])) {
+            return names[i][1];
+        }
+    }
+    return brain;
 }
 
 static Vec3 rotate(const Placement *p, Vec3 v)
@@ -206,13 +284,14 @@ static void draw_map(Planner *p)
     for (int i = 0; i < p->nobjects; ++i) {
         const MapObject *o = &p->objects[i];
         if (fabs(o->x - p->cx) > half_w + o->radius || fabs(o->z - p->cz) > half_h + o->radius ||
-            o->radius < p->scale * 0.4) {
+            o->radius * p->density < p->scale * 0.4) {
             continue;
         }
         for (int t = o->first; t < o->first + o->count; ++t) {
             const MapTri *tri = &p->tris[t];
             for (int k = 0; k < 3; ++k) {
-                vertices[n].position = to_screen(p, tri->x[k], tri->z[k]);
+                SDL_FPoint at = to_screen(p, tri->x[k], tri->z[k]);
+                vertices[n].position = (SDL_FPoint){at.x * p->density, at.y * p->density};
                 vertices[n++].color = tri->color;
             }
             if (n == BATCH) {
@@ -308,69 +387,131 @@ static void say(Planner *p, const char *message)
     snprintf(p->message, sizeof p->message, "%s", message);
 }
 
-static void button(Planner *p, float x, float y, float w, const char *label, Action action,
-                   const char *command, int arg, bool lit)
+static bool under_pointer(const Planner *p, const SDL_FRect *box)
 {
-    SDL_FRect box = {x, y, w, ROW + 2};
-    color(p, lit ? 60 : 66, lit ? 120 : 70, lit ? 70 : 76);
-    SDL_RenderFillRect(p->renderer, &box);
-    color(p, 130, 134, 140);
-    SDL_RenderRect(p->renderer, &box);
-    color(p, 235, 235, 235);
-    text(p, x + (w - 8 * (float)strlen(label)) / 2, y + 4, label);
+    SDL_FPoint at = {p->at_x, p->at_y};
+    return p->pointing && !p->dragging && !p->moved && SDL_PointInRectFloat(&at, box);
+}
+
+static void add_button(Planner *p, SDL_FRect box, Action action, const char *command, int arg)
+{
     if (p->nbuttons < MAX_BUTTONS) {
         p->buttons[p->nbuttons++] = (Button){box, action, command, arg};
     }
 }
 
+static void button(Planner *p, float x, float y, float w, const char *name, Action action,
+                   const char *command, int arg, bool lit)
+{
+    SDL_FRect box = {x, y, w, BUTTON};
+    bool hot = under_pointer(p, &box);
+    int light = hot ? 28 : 0;
+    color(p, (lit ? 50 : 66) + light, (lit ? 120 : 70) + light, (lit ? 60 : 76) + light);
+    SDL_RenderFillRect(p->renderer, &box);
+    color(p, hot ? 255 : 130, hot ? 255 : 134, hot ? 255 : 140);
+    SDL_RenderRect(p->renderer, &box);
+    color(p, 240, 240, 240);
+    text(p, x + (w - text_width(TEXT, FONT_PLAIN, name)) / 2, y + BUTTON / 2.0f, name);
+    add_button(p, box, action, command, arg);
+}
+
 static void side_color(Planner *p, int side)
 {
     switch (side) {
-    case 1: color(p, 70, 140, 235); break;
-    case 3: color(p, 205, 60, 50); break;
+    case 1: color(p, 40, 100, 200); break;
+    case 3: color(p, 185, 45, 38); break;
     case 4:
-    case 7: color(p, 60, 150, 70); break;
-    default: color(p, 190, 190, 190);
+    case 7: color(p, 40, 125, 52); break;
+    default: color(p, 110, 110, 110);
     }
 }
 
-static void line(Planner *p, SDL_FPoint a, SDL_FPoint b, bool thick)
+static void line(Planner *p, SDL_FPoint a, SDL_FPoint b, float width)
 {
-    SDL_RenderLine(p->renderer, a.x, a.y, b.x, b.y);
-    if (thick) {
-        SDL_RenderLine(p->renderer, a.x + 1, a.y, b.x + 1, b.y);
-        SDL_RenderLine(p->renderer, a.x, a.y + 1, b.x, b.y + 1);
+    float dx = b.x - a.x, dy = b.y - a.y, d = hypotf(dx, dy);
+    SDL_Vertex v[4];
+    static const int corners[] = {0, 1, 2, 2, 1, 3};
+    SDL_FColor c;
+    if (d <= 0) {
+        return;
+    }
+    SDL_GetRenderDrawColorFloat(p->renderer, &c.r, &c.g, &c.b, &c.a);
+    dx *= width / 2 / d;
+    dy *= width / 2 / d;
+    for (int i = 0; i < 4; ++i) {
+        SDL_FPoint end = i < 2 ? a : b;
+        float side = i & 1 ? 1 : -1;
+        v[i] = (SDL_Vertex){.position = {end.x - side * dy, end.y + side * dx}, .color = c};
+    }
+    SDL_RenderGeometry(p->renderer, NULL, v, 4, corners, 6);
+}
+
+static void triangle(Planner *p, SDL_FPoint a, SDL_FPoint b, SDL_FPoint c)
+{
+    SDL_Vertex v[3] = {{.position = a}, {.position = b}, {.position = c}};
+    for (int i = 0; i < 3; ++i) {
+        SDL_FColor *f = &v[i].color;
+        SDL_GetRenderDrawColorFloat(p->renderer, &f->r, &f->g, &f->b, &f->a);
+    }
+    SDL_RenderGeometry(p->renderer, NULL, v, 3, NULL, 0);
+}
+
+static void diamond(Planner *p, SDL_FPoint s, float size)
+{
+    SDL_FPoint left = {s.x - size, s.y}, right = {s.x + size, s.y};
+    triangle(p, left, (SDL_FPoint){s.x, s.y - size}, right);
+    triangle(p, left, right, (SDL_FPoint){s.x, s.y + size});
+}
+
+static void ring(Planner *p, SDL_FPoint s, float radius)
+{
+    SDL_FPoint last = {s.x + radius, s.y};
+    for (int i = 1; i <= 24; ++i) {
+        float a = (float)i * SDL_PI_F / 12;
+        SDL_FPoint next = {s.x + radius * SDL_cosf(a), s.y + radius * SDL_sinf(a)};
+        line(p, last, next, 2);
+        last = next;
     }
 }
 
-static void draw_path(Planner *p, const PlanPath *path, bool selected)
+typedef enum { PATH_OTHER, PATH_HOVERED, PATH_SELECTED } PathLook;
+
+static void draw_path(Planner *p, const PlanPath *path, PathLook look, int current)
 {
+    bool selected = look == PATH_SELECTED;
     for (int i = 0; i + 1 < path->npoints; ++i) {
         const PlanWaypoint *a = &path->points[i], *b = a + 1;
+        SDL_FPoint from = to_screen(p, a->x, a->z), to = to_screen(p, b->x, b->z);
         bool near_point = selected && (i == p->point || i + 1 == p->point);
-        color(p, near_point ? 255 : selected ? 250 : 150, near_point ? 255 : selected ? 220 : 150,
-              near_point ? 255 : selected ? 40 : 150);
-        line(p, to_screen(p, a->x, a->z), to_screen(p, b->x, b->z), near_point);
+        if (look != PATH_OTHER) {
+            color(p, 0, 0, 0);
+            line(p, from, to, 4);
+        }
+        if (near_point || look == PATH_HOVERED) color(p, 255, 255, 255);
+        else if (selected) color(p, 250, 220, 40);
+        else color(p, 165, 165, 165);
+        line(p, from, to, look == PATH_OTHER ? 1.2f : 2.2f);
     }
     for (int i = 0; i < path->npoints; ++i) {
         SDL_FPoint s = to_screen(p, path->points[i].x, path->points[i].z);
-        for (int k = 0; k < 5; ++k) {
-            float w = (float)(4 - k);
-            if (selected) {
-                color(p, i == p->point ? 255 : 250, i == p->point ? 40 : 220, 40);
-            } else {
-                color(p, 175, 175, 175);
-            }
-            SDL_RenderLine(p->renderer, s.x - w, s.y - (float)k, s.x + w, s.y - (float)k);
-            SDL_RenderLine(p->renderer, s.x - w, s.y + (float)k, s.x + w, s.y + (float)k);
-        }
+        bool chosen = selected && i == p->point;
         if (selected) {
-            char label[8];
-            snprintf(label, sizeof label, "%d", i + 1);
             color(p, 0, 0, 0);
-            text(p, s.x + 8, s.y - 3, label);
-            color(p, 255, 255, 255);
-            text(p, s.x + 7, s.y - 4, label);
+            diamond(p, s, chosen ? 9.5f : 7.5f);
+        }
+        if (chosen) color(p, 255, 60, 50);
+        else if (selected) color(p, 250, 220, 40);
+        else if (look == PATH_HOVERED) color(p, 255, 255, 255);
+        else color(p, 175, 175, 175);
+        diamond(p, s, chosen ? 8 : selected ? 6 : 4);
+        if (selected) {
+            char number[8];
+            snprintf(number, sizeof number, "%d", i + 1);
+            label(p, s.x + 11, s.y - 9, TEXT, number, 255, 255, 255);
+        }
+        if (selected && i + 1 == current) {
+            color(p, 120, 255, 120);
+            ring(p, s, 12);
         }
     }
 }
@@ -380,16 +521,28 @@ static bool overlap(const SDL_FRect *a, const SDL_FRect *b)
     return a->x < b->x + b->w && b->x < a->x + a->w && a->y < b->y + b->h && b->y < a->y + a->h;
 }
 
+static bool is_player(Planner *p, int index)
+{
+    const struct live_info *info = info_of(p, index);
+    return info && (info->flags & LIVE_PLAYER);
+}
+
+static const char *chit_text(Planner *p, int index)
+{
+    return is_player(p, index) ? "You" : type_name(mission(p)->units[index].brain);
+}
+
 /* Units on one airfield would hide each other: stack their chits and
    anchor each with a line, as the Mac map does. */
-static void draw_chits(Planner *p)
+static void place_chits(Planner *p)
 {
     int count = SDL_min(mission(p)->nunits, (int)SDL_arraysize(p->chits));
     for (int i = 0; i < count; ++i) {
         const PlanUnit *u = &mission(p)->units[i];
         SDL_FPoint s = to_screen(p, u->x, u->z);
         SDL_FRect *box = &p->chits[i];
-        *box = (SDL_FRect){s.x + 8, s.y - 24, 8 * (float)strlen(u->brain) + 8, 15};
+        *box = (SDL_FRect){s.x + 12, s.y - 30, text_width(SMALL, FONT_BOLD, chit_text(p, i)) + 10,
+                           18};
         if (!visible(p, u)) {
             box->w = 0;
             continue;
@@ -400,27 +553,71 @@ static void draw_chits(Planner *p)
                 j = -1;
             }
         }
-        color(p, 200, 200, 200);
-        line(p, s, (SDL_FPoint){box->x, box->y + 7}, false);
+    }
+}
+
+/* Where the unit is, and in flight where it points. */
+static void draw_place(Planner *p, int index)
+{
+    const PlanUnit *u = &mission(p)->units[index];
+    const struct live_info *info = info_of(p, index);
+    SDL_FPoint s = to_screen(p, u->x, u->z);
+    double d = info ? hypot(info->ahead_x, info->ahead_z) : 0;
+    if (!info || !info->knots || d < 0.01) {
+        SDL_FRect dot = {s.x - 3, s.y - 3, 6, 6}, edge = {s.x - 4, s.y - 4, 8, 8};
+        color(p, 0, 0, 0);
+        SDL_RenderFillRect(p->renderer, &edge);
+        color(p, 235, 235, 235);
+        SDL_RenderFillRect(p->renderer, &dot);
+        return;
+    }
+    float x = (float)(info->ahead_x / d), y = (float)(-info->ahead_z / d);
+    for (int k = 1; k >= 0; --k) {
+        float size = k ? 12 : 9;
+        SDL_FPoint nose = {s.x + x * size, s.y + y * size};
+        SDL_FPoint left = {s.x - (x + 0.8f * y) * size * 0.75f, s.y - (y - 0.8f * x) * size * 0.75f};
+        SDL_FPoint right = {s.x - (x - 0.8f * y) * size * 0.75f,
+                            s.y - (y + 0.8f * x) * size * 0.75f};
+        if (k) color(p, 0, 0, 0);
+        else if (is_player(p, index)) color(p, 120, 255, 120);
+        else color(p, 245, 245, 245);
+        triangle(p, nose, left, right);
+    }
+}
+
+static void draw_chits(Planner *p)
+{
+    int count = SDL_min(mission(p)->nunits, (int)SDL_arraysize(p->chits));
+    for (int i = 0; i < count; ++i) {
+        const SDL_FRect *box = &p->chits[i];
+        if (box->w) {
+            const PlanUnit *u = &mission(p)->units[i];
+            color(p, 220, 220, 220);
+            line(p, to_screen(p, u->x, u->z), (SDL_FPoint){box->x, box->y + box->h / 2}, 1);
+            draw_place(p, i);
+        }
     }
     for (int i = 0; i < count; ++i) {
-        const PlanUnit *u = &mission(p)->units[i];
-        const SDL_FRect *box = &p->chits[i];
-        if (!box->w) {
+        SDL_FRect box = p->chits[i];
+        bool hot = p->hover.kind == ON_UNIT && p->hover.index == i;
+        if (!box.w) {
             continue;
         }
-        side_color(p, u->side);
-        SDL_RenderFillRect(p->renderer, box);
-        color(p, i == p->unit ? 255 : 20, i == p->unit ? 230 : 20, i == p->unit ? 40 : 20);
-        SDL_RenderRect(p->renderer, box);
+        if (hot || i == p->unit) {
+            SDL_FRect edge = {box.x - 2, box.y - 2, box.w + 4, box.h + 4};
+            color(p, 255, hot ? 255 : 225, hot ? 255 : 40);
+            SDL_RenderFillRect(p->renderer, &edge);
+        }
+        side_color(p, mission(p)->units[i].side);
+        SDL_RenderFillRect(p->renderer, &box);
         color(p, 255, 255, 255);
-        text(p, box->x + 4, box->y + 4, u->brain);
+        text_draw(p->renderer, box.x + 5, box.y + box.h / 2, SMALL, FONT_BOLD, chit_text(p, i));
     }
 }
 
 static void draw_grid(Planner *p)
 {
-    static const int steps[] = {5, 10, 20, 40, 80};
+    static const int steps[] = {1, 5, 10, 20, 40, 80};
     size_t i = 0;
     while (i + 1 < SDL_arraysize(steps) && steps[i] * MILE / p->scale < 60) {
         ++i;
@@ -439,162 +636,473 @@ static void draw_grid(Planner *p)
         SDL_RenderLine(p->renderer, 0, s, map_width(p), s);
     }
     SDL_SetRenderDrawBlendMode(p->renderer, SDL_BLENDMODE_NONE);
-    char label[32];
-    snprintf(label, sizeof label, "Grid %d nm", steps[i]);
+    char size[32];
+    snprintf(size, sizeof size, "Grid %d nm", steps[i]);
+    label(p, 8, map_height(p) - 14, SMALL, size, 255, 255, 255);
+}
+
+static double leg_distance(SDL_FPoint a, SDL_FPoint b, float x, float y)
+{
+    double dx = b.x - a.x, dy = b.y - a.y, d = dx * dx + dy * dy;
+    double t = d > 0 ? ((x - a.x) * dx + (y - a.y) * dy) / d : 0;
+    t = SDL_clamp(t, 0, 1);
+    return hypot(a.x + t * dx - x, a.y + t * dy - y);
+}
+
+/* Where a new waypoint at this place would go into the path. */
+static int insertion(const Planner *p, const PlanPath *path, float sx, float sy)
+{
+    /* On a leg: between its ends. Elsewhere: at the end, but ahead of a
+       landing. Without its landing the aircraft would not taxi out. */
+    int at = path->npoints;
+    if (at > 1 && plan_get(&p->plan, &path->points[at - 1], "land", NULL)) {
+        --at;
+    }
+    double best = p->pad ? 14 : 9;
+    for (int i = 0; i + 1 < path->npoints; ++i) {
+        double d = leg_distance(to_screen(p, path->points[i].x, path->points[i].z),
+                                to_screen(p, path->points[i + 1].x, path->points[i + 1].z),
+                                sx, sy);
+        if (d < best) {
+            best = d;
+            at = i + 1;
+        }
+    }
+    return at;
+}
+
+/* The selected path's waypoint, the unit, or the unit whose path is near. A
+   stick is less exact than a mouse. */
+static Target target_at(Planner *p, float x, float y)
+{
+    const double reach = p->pad ? 24 : 14;
+    const PlanPath *path = path_of(p, unit(p));
+    SDL_FPoint at = {x, y};
+    Target found = {ON_NOTHING, -1};
+    double best = reach;
+    if (!on_map(p, x, y)) {
+        return found;
+    }
+    for (int i = 0; path && i < path->npoints; ++i) {
+        SDL_FPoint s = to_screen(p, path->points[i].x, path->points[i].z);
+        double d = hypot(s.x - x, s.y - y);
+        if (d < best) {
+            best = d;
+            found = (Target){ON_POINT, i};
+        }
+    }
+    if (found.kind == ON_POINT && best < 8) {
+        return found;
+    }
+    int count = SDL_min(mission(p)->nunits, (int)SDL_arraysize(p->chits));
+    for (int i = count - 1; i >= 0; --i) {
+        const SDL_FRect *box = &p->chits[i];
+        const PlanUnit *u = &mission(p)->units[i];
+        if (!box->w) {
+            continue;
+        }
+        SDL_FPoint s = to_screen(p, u->x, u->z);
+        double dx = SDL_max(SDL_max(box->x - x, x - box->x - box->w), 0);
+        double dy = SDL_max(SDL_max(box->y - y, y - box->y - box->h), 0);
+        double d = SDL_PointInRectFloat(&at, box) ? 0 : SDL_min(hypot(dx, dy) + 1,
+                                                                hypot(s.x - x, s.y - y));
+        if (d < best) {
+            best = d;
+            found = (Target){ON_UNIT, i};
+        }
+    }
+    if (found.kind != ON_NOTHING) {
+        return found;
+    }
+    best = p->pad ? 12 : 7;
+    for (int i = 0; i < count; ++i) {
+        const PlanPath *other = path_of(p, &mission(p)->units[i]);
+        if (i == p->unit || !p->chits[i].w || !other || other == path) {
+            continue;
+        }
+        for (int k = 0; k + 1 < other->npoints; ++k) {
+            double d = leg_distance(to_screen(p, other->points[k].x, other->points[k].z),
+                                    to_screen(p, other->points[k + 1].x, other->points[k + 1].z),
+                                    x, y);
+            if (d < best) {
+                best = d;
+                found = (Target){ON_UNIT, i};
+            }
+        }
+    }
+    return found;
+}
+
+static void describe_unit(Planner *p, int index, char *out, size_t size)
+{
+    const PlanUnit *u = &mission(p)->units[index];
+    const struct live_info *info = info_of(p, index);
+    if (!info) {
+        snprintf(out, size, "%s (%s)", type_name(u->brain), u->name);
+        return;
+    }
+    double heading = atan2(info->ahead_x, info->ahead_z) * 180 / SDL_PI_D;
+    snprintf(out, size, "%s: %d ft, %d kt, heading %03d\u00b0", type_name(u->brain),
+             (int)(u->y / 10), info->knots, ((int)lround(heading) + 360) % 360);
+}
+
+static void describe_point(Planner *p, const PlanPath *path, int index, char *out, size_t size)
+{
+    int32_t alt, vel;
+    size_t n = (size_t)snprintf(out, size, "Waypoint %d", index + 1);
+    if (plan_get(&p->plan, &path->points[index], "alt", &alt)) {
+        n += (size_t)snprintf(out + n, size - n, ", %d ft", (int)alt);
+    }
+    if (plan_get(&p->plan, &path->points[index], "vel", &vel)) {
+        snprintf(out + n, size - n, ", %d kt", (int)vel);
+    }
+}
+
+/* Say what is under the pointer, beside it. */
+static void draw_hint(Planner *p)
+{
+    char hint[96];
+    const PlanPath *path = path_of(p, unit(p));
+    SDL_FPoint s = {p->at_x, p->at_y};
+    if (!p->pointing || !on_map(p, s.x, s.y)) {
+        return;
+    }
+    if (p->dragging || p->hover.kind == ON_POINT) {
+        int i = p->dragging ? p->point : p->hover.index;
+        if (!path || i < 0 || i >= path->npoints) {
+            return;
+        }
+        s = to_screen(p, path->points[i].x, path->points[i].z);
+        color(p, 255, 255, 255);
+        ring(p, s, 14);
+        describe_point(p, path, i, hint, sizeof hint);
+    } else if (p->hover.kind == ON_UNIT) {
+        describe_unit(p, p->hover.index, hint, sizeof hint);
+    } else {
+        return;
+    }
+    float w = text_width(TEXT, FONT_PLAIN, hint) + 14;
+    SDL_FRect box = {s.x + 18, s.y + 16, w, 22};
+    if (box.x + w > map_width(p)) box.x = s.x - 18 - w;
+    if (box.y + box.h > map_height(p)) box.y = s.y - 16 - box.h;
+    color(p, 20, 22, 25);
+    SDL_RenderFillRect(p->renderer, &box);
+    color(p, 200, 200, 200);
+    SDL_RenderRect(p->renderer, &box);
     color(p, 255, 255, 255);
-    text(p, 8, map_height(p) - 14, label);
+    text(p, box.x + 7, box.y + box.h / 2, hint);
+}
+
+static bool may_edit(Planner *p)
+{
+    const PlanUnit *u = unit(p);
+    const struct live_info *info = info_of(p, p->unit);
+    if (!u || u->locked) {
+        return false;
+    }
+    return info ? (info->flags & LIVE_EDITABLE) != 0 : u->side == 1 || p->enemies;
+}
+
+/* With Shift held: the waypoint that a click would add. */
+static void draw_addition(Planner *p)
+{
+    const PlanPath *path = path_of(p, unit(p));
+    if (!p->shift || !p->pointing || !path || !may_edit(p) || !on_map(p, p->at_x, p->at_y) ||
+        path->npoints >= PLAN_EDIT_WAYPOINTS) {
+        return;
+    }
+    int at = insertion(p, path, p->at_x, p->at_y);
+    SDL_FPoint s = {p->at_x, p->at_y};
+    color(p, 255, 255, 255);
+    for (int i = at - 1; i <= at; ++i) {
+        if (i >= 0 && i < path->npoints) {
+            line(p, to_screen(p, path->points[i].x, path->points[i].z), s, 1.5f);
+        }
+    }
+    diamond(p, s, 6);
 }
 
 static void draw_point(Planner *p, const PlanPath *path, float x, float y)
 {
     const PlanWaypoint *point = &path->points[p->point];
-    char label[64];
+    const float right = map_width(p) + PANEL - 14;
+    char value_text[64];
     int32_t value;
+    bool edit = may_edit(p);
     static const struct { const char *name, *command; int step; } steps[] = {
         {"Altitude", "alt", 100}, {"Speed", "vel", 10}, {"Targets", "targets", 1},
     };
     static const struct { const char *name, *command; } flags[] = {
-        {"Follow", "TFR"}, {"Take off", "takeOff"}, {"Land", "land"},
+        {"Low", "TFR"}, {"Take off", "takeOff"}, {"Land", "land"},
     };
-    snprintf(label, sizeof label, "Waypoint %d", p->point + 1);
+    snprintf(value_text, sizeof value_text, "Waypoint %d", p->point + 1);
     color(p, 255, 230, 40);
-    text(p, x, y, label);
+    text_draw(p->renderer, x, y + 8, TEXT, FONT_BOLD, value_text);
     y += ROW + 4;
-    for (size_t i = 0; i < SDL_arraysize(steps); ++i, y += ROW + 6) {
+    for (size_t i = 0; i < SDL_arraysize(steps); ++i, y += BUTTON + 4) {
         bool set = plan_get(&p->plan, point, steps[i].command, &value);
         if (!set) {
-            snprintf(label, sizeof label, "%-9s as before", steps[i].name);
+            snprintf(value_text, sizeof value_text, "as before");
         } else if (i == 2) {
-            snprintf(label, sizeof label, "%-9s %s", steps[i].name,
+            snprintf(value_text, sizeof value_text, "%s",
                      value >= 0 && value < (int)SDL_arraysize(target_names) ?
                      target_names[value] : "?");
         } else {
-            snprintf(label, sizeof label, "%-9s %d %s", steps[i].name, (int)value,
-                     i ? "kt" : "ft");
+            snprintf(value_text, sizeof value_text, "%d %s", (int)value, i ? "kt" : "ft");
         }
-        color(p, 225, 225, 225);
-        text(p, x, y + 4, label);
-        button(p, x + 184, y, 24, "-", DO_STEP, steps[i].command, -steps[i].step, false);
-        button(p, x + 212, y, 24, "+", DO_STEP, steps[i].command, steps[i].step, false);
+        color(p, 170, 175, 180);
+        text(p, x, y + BUTTON / 2.0f, steps[i].name);
+        color(p, set ? 255 : 170, set ? 255 : 175, set ? 255 : 180);
+        text(p, x + 76, y + BUTTON / 2.0f, value_text);
+        if (!edit) continue;
+        button(p, right - 142, y, 34, "\u2013", DO_STEP, steps[i].command, -steps[i].step, false);
+        button(p, right - 104, y, 34, "+", DO_STEP, steps[i].command, steps[i].step, false);
         if (set) {
-            button(p, x + 240, y, 56, "clear", DO_TOGGLE, steps[i].command, 0, false);
+            button(p, right - 62, y, 62, "Clear", DO_TOGGLE, steps[i].command, 0, false);
         }
     }
-    for (size_t i = 0; i < SDL_arraysize(flags); ++i) {
-        button(p, x + 80 * (float)i, y, 76, flags[i].name, DO_TOGGLE, flags[i].command, 1,
+    for (size_t i = 0; edit && i < SDL_arraysize(flags); ++i) {
+        button(p, x + 88 * (float)i, y, 84, flags[i].name, DO_TOGGLE, flags[i].command, 1,
                plan_get(&p->plan, point, flags[i].command, NULL));
     }
-    button(p, x + 240, y, 76, "Delete", DO_DELETE, NULL, 0, false);
+    if (edit) button(p, right - 80, y, 80, "Delete", DO_DELETE, NULL, 0, false);
 }
 
-static void draw_panel(Planner *p)
+/* The waypoints with distance and time, in flight from the aircraft on. */
+static float draw_table(Planner *p, const PlanPath *path, float x, float y, float bottom)
 {
-    float x = map_width(p) + 12, y = 10;
-    SDL_FRect panel = {map_width(p), 0, PANEL, map_height(p)};
-    char label[128];
-    color(p, 40, 43, 48);
-    SDL_RenderFillRect(p->renderer, &panel);
-    p->nbuttons = 0;
-
-    button(p, x, y, 24, "<", DO_MISSION, NULL, -1, false);
-    button(p, x + 28, y, 24, ">", DO_MISSION, NULL, 1, false);
-    snprintf(label, sizeof label, "Mission %d of %d (%s)", p->mission + 1, p->limit,
-             mission(p)->name);
-    color(p, 255, 255, 255);
-    text(p, x + 64, y + 4, label);
-    y += 24;
-    button(p, x, y, 72, "Save", DO_SAVE, NULL, 0, p->plan.modified);
-    button(p, x + 78, y, 72, "Fly", DO_FLY, NULL, 0, false);
-    button(p, x + 156, y, 88, "All units", DO_ENEMIES, NULL, 0, p->enemies);
-    button(p, x + 250, y, 72, "Grid", DO_GRID, NULL, 0, p->grid);
-    y += 30;
-
     const PlanUnit *u = unit(p);
-    if (!u) {
-        color(p, 200, 200, 200);
-        text(p, x, y, "Click a unit on the map.");
-        return;
-    }
-    snprintf(label, sizeof label, "%s  (%s)", u->brain, u->name);
-    side_color(p, u->side);
-    text(p, x, y, label);
-    if (!u->pilot && !strcmp(u->brain, "a10")) {
-        color(p, 200, 200, 200);
-        text(p, x + 8 * (float)strlen(label) + 16, y, "no AI pilot");
-    }
-    y += ROW + 4;
-    const PlanPath *path = path_of(p, u);
-    if (!path) {
-        color(p, 200, 200, 200);
-        text(p, x, y, u->locked ? "This flight path cannot be edited." : "No flight path.");
-        if (!u->locked && u->side == 1 && can_move(u)) {
-            button(p, x, y + 18, 120, "New path", DO_NEW, NULL, 0, false);
-        }
-        return;
-    }
-    int users = plan_path_users(&p->plan, u->path);
-    if (users > 1) {
-        snprintf(label, sizeof label, "Path shared by %d units; edits affect one.", users);
-        color(p, 170, 170, 170);
-        text(p, x, y, label);
-    }
-    y += ROW;
-    color(p, 150, 190, 230);
-    text(p, x, y, " #   alt  vel    nm   ETA  actions");
-    y += ROW;
+    const struct live_info *info = info_of(p, p->unit);
     double distance = 0, seconds = 0;
     int32_t alt = 250, vel = 200; /* The Mac manual's defaults. */
-    for (int i = 0; i < path->npoints && y < map_height(p) - 130; ++i, y += ROW) {
+    int rows = (int)((bottom - y) / ROW) - 1, first = 0;
+    /* Keep the selected or the current waypoint in sight. */
+    int wanted = p->point >= 0 ? p->point : info ? info->current - 1 : 0;
+    if (rows < path->npoints) first = SDL_clamp(wanted - rows / 2, 0, path->npoints - rows);
+    color(p, 150, 190, 230);
+    text(p, x, y + 10, "#");
+    text_right(p, x + 70, y + 10, "alt");
+    text_right(p, x + 120, y + 10, "speed");
+    text_right(p, x + 164, y + 10, "nm");
+    text_right(p, x + 214, y + 10, "time");
+    y += ROW;
+    for (int i = 0; i < path->npoints; ++i) {
         const PlanWaypoint *point = &path->points[i];
         int32_t target = 0;
-        if (i) {
-            double leg = hypot(point->x - point[-1].x, point->z - point[-1].z);
+        char actions[80];
+        bool ahead = !info || (info->current && i + 1 >= info->current);
+        double from_x = i ? point[-1].x : point->x, from_z = i ? point[-1].z : point->z;
+        double knots = vel;
+        if (info && i + 1 == info->current) {
+            from_x = u->x;
+            from_z = u->z;
+            knots = info->knots < 60 ? vel : info->knots;   /* on the ground */
+        }
+        if (ahead) {
+            double leg = hypot(point->x - from_x, point->z - from_z);
             distance += leg;
-            seconds += leg / MILE / SDL_max(vel, 1) * 3600;
+            seconds += leg / MILE / SDL_max(knots, 1) * 3600;
         }
         plan_get(&p->plan, point, "alt", &alt);
         plan_get(&p->plan, point, "vel", &vel);
+        if (i < first || i >= first + rows) continue;
         bool aims = plan_get(&p->plan, point, "targets", &target);
-        snprintf(label, sizeof label, "%2d %5d %4d %5.1f %2d:%02d  %s%s%s%s", i + 1, (int)alt,
-                 (int)vel, distance / MILE, (int)seconds / 60, (int)seconds % 60,
-                 plan_get(&p->plan, point, "TFR", NULL) ? "follow " : "",
+        snprintf(actions, sizeof actions, "%s%s%s%s",
+                 plan_get(&p->plan, point, "TFR", NULL) ? "low " : "",
                  plan_get(&p->plan, point, "takeOff", NULL) ? "take off " : "",
                  plan_get(&p->plan, point, "land", NULL) ? "land " : "",
                  aims && target > 0 && target < (int)SDL_arraysize(target_names) ?
                  target_names[target] : "");
-        SDL_FRect row = {x - 4, y - 3, PANEL - 16, ROW};
-        if (i == p->point) {
-            color(p, 70, 80, 120);
+        SDL_FRect row = {x - 6, y, PANEL - 16, ROW};
+        bool hot = under_pointer(p, &row) || (p->hover.kind == ON_POINT && p->hover.index == i);
+        if (under_pointer(p, &row)) p->hover = (Target){ON_POINT, i};
+        if (i == p->point || hot) {
+            color(p, i == p->point ? 70 : 58, i == p->point ? 85 : 62, i == p->point ? 130 : 70);
             SDL_RenderFillRect(p->renderer, &row);
         }
-        color(p, 225, 225, 225);
-        text(p, x, y, label);
-        if (p->nbuttons < MAX_BUTTONS) {
-            p->buttons[p->nbuttons++] = (Button){row, DO_POINT, NULL, i};
+        if (hot) {
+            color(p, 200, 200, 200);
+            SDL_RenderRect(p->renderer, &row);
         }
+        float middle = y + ROW / 2.0f;
+        if (ahead) color(p, 235, 235, 235);
+        else color(p, 140, 143, 148);
+        if (info && i + 1 == info->current) color(p, 140, 255, 140);
+        text_right(p, x + 18, middle, "%d", i + 1);
+        text_right(p, x + 70, middle, "%d", (int)alt);
+        text_right(p, x + 120, middle, "%d", (int)vel);
+        if (ahead) {
+            text_right(p, x + 164, middle, "%.1f", distance / MILE);
+            if (knots > 0 && seconds < 36000)
+                text_right(p, x + 214, middle, "%d:%02d", (int)seconds / 60, (int)seconds % 60);
+        }
+        text(p, x + 226, middle, actions);
+        add_button(p, row, DO_POINT, NULL, i);
+        y += ROW;
     }
-    if (p->point >= 0 && p->point < path->npoints) {
-        draw_point(p, path, x, map_height(p) - 112);
+    return y;
+}
+
+static float draw_plan_buttons(Planner *p, float x, float y)
+{
+    char title[128];
+    button(p, x, y, 30, "<", DO_MISSION, NULL, -1, false);
+    button(p, x + 34, y, 30, ">", DO_MISSION, NULL, 1, false);
+    snprintf(title, sizeof title, "Mission %d of %d", p->mission + 1, p->limit);
+    color(p, 255, 255, 255);
+    text_draw(p->renderer, x + 76, y + BUTTON / 2.0f, TEXT + 1, FONT_BOLD, title);
+    y += BUTTON + 6;
+    button(p, x, y, 84, "Save", DO_SAVE, NULL, 0, p->plan.modified);
+    button(p, x + 88, y, 84, "Fly", DO_FLY, NULL, 0, false);
+    button(p, x + 176, y, 92, "All units", DO_ENEMIES, NULL, 0, p->enemies);
+    button(p, x + 272, y, 80, "Grid", DO_GRID, NULL, 0, p->grid);
+    return y + BUTTON + 14;
+}
+
+static float draw_live_buttons(Planner *p, float x, float y)
+{
+    color(p, 255, 255, 255);
+    text_draw(p->renderer, x, y + BUTTON / 2.0f, TEXT + 1, FONT_BOLD,
+              p->paused ? "Live map, paused" : "Live map");
+    button(p, x + 212, y, 140, "Cockpit", DO_COCKPIT, NULL, 0, false);
+    y += BUTTON + 6;
+    button(p, x, y, 84, p->paused ? "Go on" : "Pause", DO_PAUSE, NULL, 0, p->paused);
+    button(p, x + 88, y, 60, "1\u00d7", DO_SPEED, NULL, 1, !p->paused && p->now.speed != 2);
+    button(p, x + 152, y, 60, "3\u00d7", DO_SPEED, NULL, 2, !p->paused && p->now.speed == 2);
+    button(p, x + 216, y, 66, "Follow", DO_FOLLOW, NULL, 0, p->follow);
+    button(p, x + 286, y, 66, "Grid", DO_GRID, NULL, 0, p->grid);
+    return y + BUTTON + 14;
+}
+
+static float draw_live_unit(Planner *p, float x, float y)
+{
+    const struct live_info *info = info_of(p, p->unit);
+    const PlanPath *path = path_of(p, unit(p));
+    char state[96];
+    describe_unit(p, p->unit, state, sizeof state);
+    color(p, 215, 215, 215);
+    text(p, x, y + 8, strchr(state, ':') + 2);
+    y += ROW + 4;
+    if ((info->flags & LIVE_VISIBLE) && !(info->flags & LIVE_PLAYER)) {
+        button(p, x, y, 84, "Look at it", DO_VIEW, NULL, 0, false);
+    }
+    if (may_edit(p) && path) {
+        button(p, x + 88, y, 128, "Next waypoint", DO_NEXT, NULL, 0, false);
+        button(p, x + 220, y, 132, info->flags & LIVE_AUTOPILOT ? "Autopilot on" : "Autopilot off",
+               DO_AUTOPILOT, NULL, 0, (info->flags & LIVE_AUTOPILOT) != 0);
+    }
+    return y + BUTTON + 10;
+}
+
+static void draw_panel(Planner *p)
+{
+    float x = map_width(p) + 14, y = 12;
+    SDL_FRect panel = {map_width(p), 0, PANEL, map_height(p)};
+    char title[128];
+    color(p, 40, 43, 48);
+    SDL_RenderFillRect(p->renderer, &panel);
+    p->nbuttons = 0;
+    y = p->live ? draw_live_buttons(p, x, y) : draw_plan_buttons(p, x, y);
+
+    const PlanUnit *u = unit(p);
+    if (!u) {
+        color(p, 200, 200, 200);
+        text(p, x, y + 8, p->live && !p->reported ? "Waiting for the simulator..." :
+             "Click a unit on the map.");
+        return;
+    }
+    if (p->live) snprintf(title, sizeof title, "%s", type_name(u->brain));
+    else snprintf(title, sizeof title, "%s  (%s)", type_name(u->brain), u->name);
+    SDL_FRect chip = {x, y, 12, 16};
+    side_color(p, u->side);
+    SDL_RenderFillRect(p->renderer, &chip);
+    color(p, 255, 255, 255);
+    text_draw(p->renderer, x + 20, y + 8, TEXT + 1, FONT_BOLD, title);
+    const char *note = is_player(p, p->unit) ? "your aircraft"
+                     : !p->live && !u->pilot && !strcmp(u->brain, "a10") ? "no AI pilot" : "";
+    color(p, 180, 220, 180);
+    text(p, x + 32 + text_width(TEXT + 1, FONT_BOLD, title), y + 8, note);
+    y += ROW + 4;
+    if (p->live) y = draw_live_unit(p, x, y);
+    const PlanPath *path = path_of(p, u);
+    if (!path) {
+        bool can_have = may_edit(p) && (p->live || (u->side == 1 && can_move(u)));
+        color(p, 200, 200, 200);
+        text(p, x, y + 8, u->locked ? "This flight path cannot be edited." : "No flight path.");
+        if (can_have) {
+            button(p, x, y + ROW + 4, 120, "New path", DO_NEW, NULL, 0, false);
+        }
+        return;
+    }
+    int users = p->live ? 0 : plan_path_users(&p->plan, u->path);
+    if (users > 1) {
+        snprintf(title, sizeof title, "%d units share this path; edits affect one.", users);
+        color(p, 170, 170, 170);
+        text(p, x, y + 6, title);
+        y += ROW;
+    }
+    bool chosen = p->point >= 0 && p->point < path->npoints;
+    draw_table(p, path, x, y, map_height(p) - (chosen ? 148 : 8));
+    if (chosen) {
+        draw_point(p, path, x, map_height(p) - 142);
+    }
+}
+
+static const char *help(const Planner *p)
+{
+    if (p->pad) {
+        return p->live ? "A: select, drag   Y: add waypoint   X: delete   LB: pause   RB: speed   "
+                         "LT RT: zoom   L click: look at it   B: back"
+                       : "A: select, drag   Y: add waypoint   X: delete   LB RB: mission   "
+                         "LT RT: zoom   D-pad: next unit, waypoint   B: back";
+    }
+    return p->live ? "Drag waypoints   Shift+click: add   Delete: remove   Wheel: zoom   "
+                     "Space: pause   V: look at it   Esc: back to the flight"
+                   : "Drag waypoints   Shift+click: add   Delete: remove   Wheel: zoom   "
+                     "Drag the map: pan   Tab: next unit   Esc: leave";
+}
+
+/* In units, as set_scale chose them. */
+static void get_size(const Planner *p, int *w, int *h)
+{
+    SDL_RendererLogicalPresentation mode;
+    if (!SDL_GetRenderLogicalPresentation(p->renderer, w, h, &mode) || *w <= 0 || *h <= 0) {
+        *w = 1280;
+        *h = 800;
     }
 }
 
 static void draw(Planner *p)
 {
-    int w, h;
-    SDL_GetCurrentRenderOutputSize(p->renderer, &w, &h);
-    if (!p->map || w != p->width || h != p->height) {
+    int w, h, pixels, lines;
+    get_size(p, &w, &h);
+    float density = SDL_GetRenderOutputSize(p->renderer, &pixels, &lines) ?
+                    SDL_max((float)pixels / (float)w, 0.25f) : 1;
+    if (!p->map || w != p->width || h != p->height || density != p->density) {
         p->width = SDL_max(w, PANEL + 64);
         p->height = SDL_max(h, STATUS + 64);
+        p->density = density;
         SDL_DestroyTexture(p->map);
         p->map = SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET,
-                                   (int)map_width(p), (int)map_height(p));
+                                   (int)ceilf(map_width(p) * density),
+                                   (int)ceilf(map_height(p) * density));
+        p->map_stale = true;
+    }
+    if (p->follow && unit(p) && !p->dragging) {
+        p->cx = unit(p)->x;
+        p->cz = unit(p)->z;
         p->map_stale = true;
     }
     if (p->map_stale) {
         draw_map(p);
     }
+    place_chits(p);
+    p->hover = p->pointing && !p->dragging && !p->moved ? target_at(p, p->at_x, p->at_y) :
+               (Target){ON_NOTHING, -1};
     color(p, 0, 0, 0);
     SDL_RenderClear(p->renderer);
+    /* First the panel: a row in it marks its waypoint on the map. */
+    draw_panel(p);
     SDL_FRect area = {0, 0, map_width(p), map_height(p)};
     SDL_RenderTexture(p->renderer, p->map, NULL, &area);
     SDL_Rect clip = {0, 0, (int)area.w, (int)area.h};
@@ -603,24 +1111,39 @@ static void draw(Planner *p)
         draw_grid(p);
     }
     const PlanPath *selected = path_of(p, unit(p));
+    const PlanPath *hovered = p->hover.kind == ON_UNIT ?
+                              path_of(p, &mission(p)->units[p->hover.index]) : NULL;
     for (int i = 0; i < mission(p)->nunits; ++i) {
         const PlanUnit *u = &mission(p)->units[i];
         const PlanPath *path = path_of(p, u);
-        if (path && path != selected && visible(p, u)) {
-            draw_path(p, path, false);
+        if (path && path != selected && path != hovered && visible(p, u)) {
+            draw_path(p, path, PATH_OTHER, 0);
         }
+    }
+    if (hovered && hovered != selected) {
+        draw_path(p, hovered, PATH_HOVERED, 0);
     }
     draw_chits(p);
     if (selected) {
-        draw_path(p, selected, true);
+        const struct live_info *info = info_of(p, p->unit);
+        draw_path(p, selected, PATH_SELECTED, info ? info->current : 0);
+    }
+    draw_addition(p);
+    draw_hint(p);
+    if (p->hover.kind == ON_POINT && !on_map(p, p->at_x, p->at_y) && selected &&
+        p->hover.index < selected->npoints) {
+        const PlanWaypoint *point = &selected->points[p->hover.index];
+        color(p, 255, 255, 255);
+        ring(p, to_screen(p, point->x, point->z), 14);
     }
     SDL_SetRenderClipRect(p->renderer, NULL);
-    draw_panel(p);
-    color(p, 225, 225, 225);
-    text(p, 8, map_height(p) + 6, p->message[0] ? p->message :
-         "Drag a waypoint to move it. Shift+click adds one, Delete removes it. "
-         "Wheel zooms, drag pans.");
+    if (p->message[0]) color(p, 255, 230, 140);
+    else color(p, 205, 208, 212);
+    text_draw(p->renderer, 8, map_height(p) + STATUS / 2.0f, SMALL, FONT_PLAIN,
+              p->message[0] ? p->message : help(p));
 }
+
+/* ---- Editing ---------------------------------------------------------------- */
 
 static bool saved(Planner *p)
 {
@@ -633,11 +1156,44 @@ static bool saved(Planner *p)
 /* The selected unit's own path, ready to change. */
 static PlanPath *editable(Planner *p)
 {
-    PlanPath *path = p->unit < 0 ? NULL : plan_edit_path(&p->plan, p->mission, p->unit);
-    if (path && unit(p)->side != 1 && !p->enemies) {
-        return NULL;
+    return may_edit(p) ? plan_edit_path(&p->plan, p->mission, p->unit) : NULL;
+}
+
+static void order(Planner *p, enum live_order what, uint32_t value)
+{
+    p->live->order(what, p->now.units[p->unit].number, value, NULL, 0);
+    ++p->orders;
+}
+
+/* The path belongs to the map until the simulator has it. */
+static void changed(Planner *p)
+{
+    if (p->live) {
+        p->edited = true;
+        p->edited_unit = p->now.units[p->unit].number;
     }
-    return path;
+}
+
+/* Give an edited path to the simulator. */
+static void commit(Planner *p)
+{
+    uint32_t words[LIVE_ORDER_LIMIT];
+    struct live_info *info = info_of(p, p->unit);
+    const PlanPath *path = path_of(p, unit(p));
+    if (!p->edited) {
+        return;
+    }
+    p->edited = false;
+    if (!info || info->number != p->edited_unit || !path) {
+        return;
+    }
+    size_t size = live_plan_write(&p->now, &p->plan, path, info->current, words);
+    if (!size) {
+        say(p, "The simulator cannot take these waypoints in this mission.");
+        return;
+    }
+    p->live->order(LIVE_SET_PATH, info->number, 0, words, size);
+    ++p->orders;
 }
 
 /* Start new paths where a nearby friendly path takes off. */
@@ -672,9 +1228,39 @@ static void new_path(Planner *p)
     say(p, "Shift+click to add waypoints. End with Land so the aircraft taxies and returns.");
 }
 
+/* In flight the first waypoint of a new path lies ahead of the aircraft. */
+static void new_live_path(Planner *p)
+{
+    PlanUnit *u = unit(p);
+    struct live_info *info = info_of(p, p->unit);
+    PlanPath *path = p->plan.paths[p->unit];
+    memset(path, 0, sizeof *path);
+    path->npoints = 1;
+    path->points[0] = (PlanWaypoint){.x = u->x + info->ahead_x * 5 * MILE, .y = u->y,
+                                     .z = u->z + info->ahead_z * 5 * MILE};
+    u->path = p->unit;
+    info->current = 1;
+    p->point = 0;
+    changed(p);
+}
+
+static void delete_point(Planner *p)
+{
+    PlanPath *path = p->point >= 0 ? editable(p) : NULL;
+    struct live_info *info = info_of(p, p->unit);
+    if (!path || plan_delete(&p->plan, path, p->point) != 0) {
+        return;
+    }
+    if (info && info->current > p->point + 1) --info->current;
+    if (info) info->current = SDL_min(info->current, path->npoints);
+    p->point = SDL_min(p->point, path->npoints - 1);
+    changed(p);
+}
+
 static void press(Planner *p, const Button *b)
 {
     PlanPath *path;
+    struct live_info *info = info_of(p, p->unit);
     int32_t value = 0;
     p->message[0] = 0;
     switch (b->action) {
@@ -686,7 +1272,7 @@ static void press(Planner *p, const Button *b)
         break;
     case DO_STEP:
         path = editable(p);
-        if (path) {
+        if (path && p->point >= 0) {
             bool targets = !strcmp(b->command, "targets");
             int limit = targets ? (int)SDL_arraysize(target_names) - 1 :
                         !strcmp(b->command, "alt") ? 40000 : 900;
@@ -696,25 +1282,28 @@ static void press(Planner *p, const Button *b)
             }
             value = SDL_clamp(value + b->arg, 0, limit);
             plan_set(&p->plan, path, p->point, b->command, 1, value);
+            changed(p);
         }
         break;
     case DO_TOGGLE:
         path = editable(p);
-        if (path && (!b->arg || plan_get(&p->plan, &path->points[p->point], b->command, NULL))) {
+        if (!path || p->point < 0) {
+            break;
+        }
+        if (!b->arg || plan_get(&p->plan, &path->points[p->point], b->command, NULL)) {
             plan_clear(&p->plan, path, p->point, b->command);
-        } else if (path) {
+        } else {
             /* TFR carries an argument in the shipped scripts. */
             plan_set(&p->plan, path, p->point, b->command, !strcmp(b->command, "TFR"), 1);
         }
+        changed(p);
         break;
     case DO_NEW:
-        new_path(p);
+        if (p->live) new_live_path(p);
+        else new_path(p);
         break;
     case DO_DELETE:
-        path = p->point >= 0 ? editable(p) : NULL;
-        if (path && plan_delete(&p->plan, path, p->point) == 0) {
-            p->point = SDL_min(p->point, path->npoints - 1);
-        }
+        delete_point(p);
         break;
     case DO_SAVE:
         saved(p);
@@ -731,65 +1320,68 @@ static void press(Planner *p, const Button *b)
     case DO_GRID:
         p->grid = !p->grid;
         break;
+    case DO_FOLLOW:
+        p->follow = !p->follow;
+        break;
+    case DO_PAUSE:
+        p->paused = !p->paused;
+        p->live->pause(p->paused);
+        break;
+    case DO_SPEED:
+        if (p->paused) p->live->pause(p->paused = false);
+        p->live->order(LIVE_SET_SPEED, 0, (uint32_t)b->arg, NULL, 0);
+        ++p->orders;
+        break;
+    case DO_NEXT:
+        if (info && may_edit(p)) order(p, LIVE_NEXT, 0);
+        break;
+    case DO_AUTOPILOT:
+        if (info && may_edit(p)) order(p, LIVE_SET_AUTOPILOT, !(info->flags & LIVE_AUTOPILOT));
+        break;
+    case DO_VIEW:
+        if (info && (info->flags & LIVE_VISIBLE)) {
+            commit(p);
+            order(p, info->flags & LIVE_PLAYER ? LIVE_COCKPIT : LIVE_VIEW, 0);
+            p->running = false;
+        }
+        break;
+    case DO_COCKPIT:
+        commit(p);
+        p->live->order(LIVE_COCKPIT, 0, 0, NULL, 0);
+        p->running = false;
+        break;
     default:
         break;
     }
 }
 
-static double leg_distance(SDL_FPoint a, SDL_FPoint b, float x, float y)
-{
-    double dx = b.x - a.x, dy = b.y - a.y, d = dx * dx + dy * dy;
-    double t = d > 0 ? ((x - a.x) * dx + (y - a.y) * dy) / d : 0;
-    t = SDL_clamp(t, 0, 1);
-    return hypot(a.x + t * dx - x, a.y + t * dy - y);
-}
-
 static void add_waypoint(Planner *p, float sx, float sy)
 {
     PlanPath *path = editable(p);
+    struct live_info *info = info_of(p, p->unit);
     if (!path) {
-        say(p, "Select a friendly unit with a flight path first.");
+        say(p, p->live ? "Select a friendly aircraft first." :
+            "Select a friendly unit with a flight path first.");
         return;
     }
-    /* On a leg: between its ends. Elsewhere: at the end, but ahead of a
-       landing. Without its landing the aircraft would not taxi out. */
-    int at = path->npoints;
-    if (at > 1 && plan_get(&p->plan, &path->points[at - 1], "land", NULL)) {
-        --at;
-    }
-    double best = 7;
-    for (int i = 0; i + 1 < path->npoints; ++i) {
-        double d = leg_distance(to_screen(p, path->points[i].x, path->points[i].z),
-                                to_screen(p, path->points[i + 1].x, path->points[i + 1].z),
-                                sx, sy);
-        if (d < best) {
-            best = d;
-            at = i + 1;
-        }
-    }
+    int at = insertion(p, path, sx, sy);
     double x, z;
     to_world(p, sx, sy, &x, &z);
-    if (plan_insert(&p->plan, path, at, x, z) == 0) {
-        p->point = at;
-    } else {
+    if (plan_insert(&p->plan, path, at, x, z) != 0) {
         say(p, "A path can have at most 20 waypoints.");
+        return;
     }
+    p->point = at;
+    if (info) {
+        /* An aircraft that has finished its path gets a new destination. The
+         * player chooses when to begin. */
+        if (!info->current && !(info->flags & LIVE_PLAYER)) info->current = at + 1;
+        else if (info->current && at + 1 < info->current) ++info->current;
+    }
+    changed(p);
 }
 
-static int point_at(const Planner *p, const PlanPath *path, float x, float y)
-{
-    int found = -1;
-    double best = 9;
-    for (int i = 0; path && i < path->npoints; ++i) {
-        SDL_FPoint s = to_screen(p, path->points[i].x, path->points[i].z);
-        double d = hypot(s.x - x, s.y - y);
-        if (d < best) {
-            best = d;
-            found = i;
-        }
-    }
-    return found;
-}
+/* ---- Input ------------------------------------------------------------------ */
 
 static void mouse_down(Planner *p, float x, float y, bool shift)
 {
@@ -797,43 +1389,54 @@ static void mouse_down(Planner *p, float x, float y, bool shift)
     p->press_x = x;
     p->press_y = y;
     p->moved = p->quit_asked = false;
-    if (x >= map_width(p)) {
+    p->pressed = (Target){ON_NOTHING, -1};
+    if (!on_map(p, x, y)) {
         for (int i = p->nbuttons - 1; i >= 0; --i) {
             if (SDL_PointInRectFloat(&at, &p->buttons[i].box)) {
                 Button b = p->buttons[i];
                 press(p, &b);
+                if (b.action == DO_STEP) {
+                    p->held = b;
+                    p->repeat_time = SDL_GetTicks() + 400;
+                }
                 return;
             }
         }
         return;
     }
-    if (y >= map_height(p)) {
-        return;
-    }
     p->message[0] = 0;
     if (shift) {
         add_waypoint(p, x, y);
+        p->dragging = p->point >= 0;
         return;
     }
-    int point = point_at(p, path_of(p, unit(p)), x, y);
-    if (point >= 0) {
-        p->point = point;
+    p->pressed = target_at(p, x, y);
+    if (p->pressed.kind == ON_POINT) {
+        p->point = p->pressed.index;
         p->dragging = true;
         return;
-    }
-    int count = SDL_min(mission(p)->nunits, (int)SDL_arraysize(p->chits));
-    for (int i = count - 1; i >= 0; --i) {
-        if (p->chits[i].w && SDL_PointInRectFloat(&at, &p->chits[i])) {
-            p->unit = i;
-            p->point = -1;
-            return;
-        }
     }
     p->panning = true;
 }
 
+/* A unit is selected on release: a drag that begins on one moves the map. */
+static void mouse_up(Planner *p)
+{
+    if (p->panning && !p->moved && p->pressed.kind == ON_UNIT &&
+        p->pressed.index < mission(p)->nunits) {
+        commit(p);
+        p->unit = p->pressed.index;
+        p->point = -1;
+    }
+    p->dragging = p->panning = p->moved = false;
+    p->held.action = DO_NONE;
+}
+
 static void mouse_move(Planner *p, float x, float y, float dx, float dy)
 {
+    if (!p->dragging && !p->panning) {
+        return;
+    }
     if (!p->moved && hypotf(x - p->press_x, y - p->press_y) < 4) {
         return; /* A click should not copy or shift a path. */
     }
@@ -841,20 +1444,29 @@ static void mouse_move(Planner *p, float x, float y, float dx, float dy)
         PlanPath *path = editable(p);
         double wx, wz;
         to_world(p, x, y, &wx, &wz);
-        if (path && p->point >= 0) {
+        if (path && p->point >= 0 && p->point < path->npoints) {
             plan_move(&p->plan, path, p->point, wx, wz);
+            changed(p);
+        } else {
+            say(p, "This path cannot be changed.");
         }
-    } else if (p->panning) {
+    } else {
         p->cx -= (p->moved ? dx : x - p->press_x) * p->scale;
         p->cz += (p->moved ? dy : y - p->press_y) * p->scale;
         p->map_stale = true;
+        p->follow = false;
     }
     p->moved = true;
 }
 
+/* What is at X, Y stays there. Beside the map: the centre. */
 static void zoom(Planner *p, float x, float y, double factor)
 {
     double wx, wz, nx, nz;
+    if (!on_map(p, x, y)) {
+        x = map_width(p) / 2;
+        y = map_height(p) / 2;
+    }
     to_world(p, x, y, &wx, &wz);
     p->scale = SDL_clamp(p->scale * factor, 5.0, 40000.0);
     to_world(p, x, y, &nx, &nz);
@@ -863,64 +1475,128 @@ static void zoom(Planner *p, float x, float y, double factor)
     p->map_stale = true;
 }
 
+static void show_place(Planner *p, double x, double z)
+{
+    SDL_FPoint s = to_screen(p, x, z);
+    if (s.x < 20 || s.y < 20 || s.x > map_width(p) - 20 || s.y > map_height(p) - 20) {
+        p->cx = x;
+        p->cz = z;
+        p->map_stale = true;
+    }
+}
+
+static void step_unit(Planner *p, int by)
+{
+    int n = mission(p)->nunits;
+    commit(p);
+    for (int i = 1; i <= n; ++i) {
+        int next = ((p->unit < 0 && by < 0 ? 0 : p->unit) + (by * i) % n + n) % n;
+        if (visible(p, &mission(p)->units[next])) {
+            p->unit = next;
+            p->point = -1;
+            show_place(p, unit(p)->x, unit(p)->z);
+            return;
+        }
+    }
+}
+
+static void step_point(Planner *p, int by)
+{
+    const PlanPath *path = path_of(p, unit(p));
+    if (!path) {
+        return;
+    }
+    p->point = p->point < 0 ? (by > 0 ? 0 : path->npoints - 1) :
+               SDL_clamp(p->point + by, 0, path->npoints - 1);
+    show_place(p, path->points[p->point].x, path->points[p->point].z);
+}
+
+static void leave(Planner *p)
+{
+    if (!p->live && p->plan.modified && !p->quit_asked) {
+        p->quit_asked = true;
+        say(p, "Unsaved changes. Save keeps them, leave again to discard them.");
+        app_hooks.stay();
+    } else {
+        commit(p);
+        p->running = false;
+    }
+}
+
 static void key_down(Planner *p, SDL_Keycode key, bool ctrl)
 {
     Button b = {.arg = 0};
+    const bool live = p->live != NULL;
+    float x = p->pointing ? p->at_x : -1, y = p->at_y;
     switch (key) {
-    case SDLK_PAGEUP: b.action = DO_MISSION; b.arg = -1; break;
-    case SDLK_PAGEDOWN: b.action = DO_MISSION; b.arg = 1; break;
+    case SDLK_PAGEUP: b.action = live ? DO_NONE : DO_MISSION; b.arg = -1; break;
+    case SDLK_PAGEDOWN: b.action = live ? DO_NONE : DO_MISSION; b.arg = 1; break;
     case SDLK_DELETE:
     case SDLK_BACKSPACE: b.action = DO_DELETE; break;
-    case SDLK_E: b.action = DO_ENEMIES; break;
+    case SDLK_E: b.action = live ? DO_NONE : DO_ENEMIES; break;
     case SDLK_G: b.action = DO_GRID; break;
-    case SDLK_F: b.action = DO_FLY; break;
-    case SDLK_S: b.action = ctrl ? DO_SAVE : DO_NONE; break;
-    case SDLK_HOME: frame_mission(p); return;
+    case SDLK_F: b.action = live ? DO_FOLLOW : DO_FLY; break;
+    case SDLK_S: b.action = ctrl && !live ? DO_SAVE : DO_NONE; break;
+    case SDLK_SPACE: b.action = live ? DO_PAUSE : DO_NONE; break;
+    case SDLK_1: b.action = live ? DO_SPEED : DO_NONE; b.arg = 1; break;
+    case SDLK_3: b.action = live ? DO_SPEED : DO_NONE; b.arg = 2; break;
+    case SDLK_V: b.action = live ? DO_VIEW : DO_NONE; break;
+    case SDLK_C: b.action = live ? DO_COCKPIT : DO_NONE; break;
+    case SDLK_N: b.action = live ? DO_NEXT : DO_NONE; break;
+    case SDLK_A: b.action = live ? DO_AUTOPILOT : DO_NONE; break;
+    case SDLK_HOME: frame_mission(p); p->follow = false; return;
     case SDLK_PLUS:
-    case SDLK_EQUALS: zoom(p, map_width(p) / 2, map_height(p) / 2, 0.8); return;
-    case SDLK_MINUS: zoom(p, map_width(p) / 2, map_height(p) / 2, 1.25); return;
-    case SDLK_TAB:
-        for (int i = 1; i <= mission(p)->nunits; ++i) {
-            int next = (p->unit + i + mission(p)->nunits) % mission(p)->nunits;
-            if (visible(p, &mission(p)->units[next])) {
-                p->unit = next;
-                p->point = -1;
-                break;
-            }
-        }
-        return;
+    case SDLK_KP_PLUS:
+    case SDLK_EQUALS: zoom(p, x, y, 0.8); return;
+    case SDLK_KP_MINUS:
+    case SDLK_MINUS: zoom(p, x, y, 1.25); return;
+    case SDLK_TAB: step_unit(p, 1); return;
+    case SDLK_UP: step_point(p, -1); return;
+    case SDLK_DOWN: step_point(p, 1); return;
     default: return;
     }
     press(p, &b);
 }
 
-static void read_stick(Planner *p, const SDL_Event *event);
-
-static void leave(Planner *p)
-{
-    if (p->plan.modified && !p->quit_asked) {
-        p->quit_asked = true;
-        say(p, "Unsaved changes. Save keeps them, leave again to discard them.");
-        app_hooks.stay();
-    } else {
-        p->running = false;
-    }
-}
-
 static void pad_down(Planner *p, int pressed)
 {
-    p->pad = true;
+    const bool live = p->live != NULL;
+    p->pad = p->pointing = true;
     switch (pressed) {
     case SDL_GAMEPAD_BUTTON_SOUTH: mouse_down(p, p->at_x, p->at_y, false); break;
     case SDL_GAMEPAD_BUTTON_NORTH:
-        if (p->at_x < map_width(p) && p->at_y < map_height(p)) add_waypoint(p, p->at_x, p->at_y);
+        /* Held, it drags the new waypoint. */
+        if (on_map(p, p->at_x, p->at_y)) mouse_down(p, p->at_x, p->at_y, true);
         break;
     case SDL_GAMEPAD_BUTTON_WEST: key_down(p, SDLK_DELETE, false); break;
     case SDL_GAMEPAD_BUTTON_EAST:
     case SDL_GAMEPAD_BUTTON_BACK: leave(p); break;
-    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: key_down(p, SDLK_PAGEUP, false); break;
-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: key_down(p, SDLK_PAGEDOWN, false); break;
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: key_down(p, SDLK_TAB, false); break;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+        key_down(p, live ? SDLK_SPACE : SDLK_PAGEUP, false);
+        break;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+        key_down(p, !live ? SDLK_PAGEDOWN : p->now.speed == 2 ? SDLK_1 : SDLK_3, false);
+        break;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: key_down(p, SDLK_V, false); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: step_unit(p, 1); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: step_unit(p, -1); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: step_point(p, -1); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: step_point(p, 1); break;
+    default: break;
+    }
+}
+
+static void read_stick(Planner *p, const SDL_Event *e)
+{
+    double value = e->gaxis.value / 32767.0;
+    value = fabs(value) < 0.2 ? 0 : value;
+    switch (e->gaxis.axis) {
+    case SDL_GAMEPAD_AXIS_LEFTX: p->stick[0] = value; break;
+    case SDL_GAMEPAD_AXIS_LEFTY: p->stick[1] = value; break;
+    case SDL_GAMEPAD_AXIS_RIGHTX: p->stick[2] = value; break;
+    case SDL_GAMEPAD_AXIS_RIGHTY: p->stick[3] = value; break;
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: p->stick[4] = value; break;
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: p->stick[5] = value; break;
     default: break;
     }
 }
@@ -935,41 +1611,167 @@ static void handle(Planner *p, const SDL_Event *event)
         pad_down(p, event->gbutton.button);
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        p->dragging = p->panning = false;
+        if (event->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH ||
+            event->gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) mouse_up(p);
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         read_stick(p, event);
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (event->button.button == SDL_BUTTON_LEFT) {
-            mouse_down(p, event->button.x, event->button.y,
-                       (SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
+            mouse_down(p, event->button.x, event->button.y, p->shift);
         }
         break;
     case SDL_EVENT_MOUSE_BUTTON_UP:
-        p->dragging = p->panning = false;
+        if (event->button.button == SDL_BUTTON_LEFT) mouse_up(p);
         break;
     case SDL_EVENT_MOUSE_MOTION:
         if (p->pad) SDL_ShowCursor();
         p->pad = false;
+        p->pointing = true;
         p->at_x = event->motion.x;
         p->at_y = event->motion.y;
         mouse_move(p, event->motion.x, event->motion.y, event->motion.xrel, event->motion.yrel);
+        break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        if (!p->pad && !p->dragging) p->pointing = false;
         break;
     case SDL_EVENT_MOUSE_WHEEL:
         if (event->wheel.mouse_x < map_width(p)) {
             zoom(p, event->wheel.mouse_x, event->wheel.mouse_y, pow(0.8, event->wheel.y));
         }
         break;
+    case SDL_EVENT_KEY_UP:
+        if (event->key.key == SDLK_LSHIFT || event->key.key == SDLK_RSHIFT) p->shift = false;
+        break;
     case SDL_EVENT_KEY_DOWN:
-        if (event->key.key == SDLK_ESCAPE) {
+        if (event->key.key == SDLK_LSHIFT || event->key.key == SDLK_RSHIFT) {
+            p->shift = true;
+        } else if (event->key.key == SDLK_ESCAPE) {
             if (!event->key.repeat) leave(p);
-            break;
+        } else {
+            key_down(p, event->key.key, (event->key.mod & SDL_KMOD_CTRL) != 0);
         }
-        key_down(p, event->key.key, (event->key.mod & SDL_KMOD_CTRL) != 0);
         break;
     default:
         break;
+    }
+}
+
+/* Gamepad: the left stick moves a pointer, the right one the map, and the
+   triggers zoom at the pointer. */
+static void move_sticks(Planner *p)
+{
+    Uint64 now = SDL_GetTicks();
+    double seconds = SDL_min(now - p->stick_time, 100) / 1000.0;
+    double *s = p->stick;
+    p->stick_time = now;
+    if (s[0] != 0 || s[1] != 0) {
+        /* Slower over something that can be selected. */
+        double speed = (p->hover.kind != ON_NOTHING ? 450 : 800) * seconds;
+        float dx = (float)(s[0] * fabs(s[0]) * speed), dy = (float)(s[1] * fabs(s[1]) * speed);
+        p->pad = p->pointing = true;
+        p->at_x = SDL_clamp(p->at_x + dx, 0, (float)p->width - 1);
+        p->at_y = SDL_clamp(p->at_y + dy, 0, (float)p->height - 1);
+        mouse_move(p, p->at_x, p->at_y, dx, dy);
+        SDL_HideCursor();
+    }
+    if (s[2] != 0 || s[3] != 0) {
+        p->cx += s[2] * 600 * seconds * p->scale;
+        p->cz -= s[3] * 600 * seconds * p->scale;
+        p->map_stale = true;
+        p->follow = false;
+    }
+    if (s[4] != 0 || s[5] != 0) {
+        p->pad = p->pointing = true;
+        SDL_HideCursor();
+        zoom(p, p->at_x, p->at_y, pow(4, (s[4] - s[5]) * seconds));
+    }
+    if (p->held.action != DO_NONE && now >= p->repeat_time) {
+        Button b = p->held;
+        p->repeat_time = now + 60;
+        press(p, &b);
+    }
+}
+
+static void draw_pointer(Planner *p)
+{
+    if (!p->pad) return;
+    SDL_FPoint s = {p->at_x, p->at_y};
+    for (int k = 0; k < 2; ++k) {
+        float reach = k ? 10 : 11, width = k ? 1.6f : 4;
+        color(p, k ? 255 : 0, k ? 255 : 0, k ? 255 : 0);
+        line(p, (SDL_FPoint){s.x - reach, s.y}, (SDL_FPoint){s.x + reach, s.y}, width);
+        line(p, (SDL_FPoint){s.x, s.y - reach}, (SDL_FPoint){s.x, s.y + reach}, width);
+    }
+}
+
+/* ---- A running mission ------------------------------------------------------- */
+
+static int find_number(Planner *p, uint32_t number)
+{
+    for (int i = 0; i < mission(p)->nunits; ++i) {
+        if (p->now.units[i].number == number) return i;
+    }
+    return -1;
+}
+
+static void take_report(Planner *p, const uint32_t *words, size_t size, int units)
+{
+    struct live_info *info = info_of(p, p->unit);
+    uint32_t selected = info ? info->number : 0;
+    const PlanPath *path = path_of(p, unit(p));
+    /* An edited path is newer than the report until the order is done. */
+    bool keep = path && (p->edited || p->now.done != p->orders);
+    PlanPath *mine = keep ? malloc(sizeof *mine) : NULL;
+    int current = info ? info->current : 0;
+    if (mine) *mine = *path;
+    if (!live_plan_read(&p->now, &p->plan, p->mission, words, size, units)) {
+        say(p, "The simulator sent a report that cannot be read.");
+        free(mine);
+        return;
+    }
+    if (!p->reported) {
+        p->orders = p->now.done;
+        for (int i = 0; i < units; ++i) {
+            if (is_player(p, i)) p->unit = i;
+        }
+        if (p->now.viewed && find_number(p, p->now.viewed) >= 0) {
+            p->unit = find_number(p, p->now.viewed);
+        }
+        frame_mission(p);
+        p->reported = true;
+        return;
+    }
+    p->unit = selected ? find_number(p, selected) : -1;
+    if (mine && p->unit >= 0 && p->now.done != p->orders + p->edited) {
+        *p->plan.paths[p->unit] = *mine;
+        unit(p)->path = p->unit;
+        p->now.units[p->unit].current = current;
+    }
+    free(mine);
+    path = path_of(p, unit(p));
+    if (!path) {
+        p->point = -1;
+        p->dragging = false;
+    } else if (p->point >= path->npoints) {
+        p->point = path->npoints - 1;
+    }
+}
+
+static void follow_mission(Planner *p)
+{
+    size_t size;
+    int units;
+    bool ended = false;
+    const uint32_t *words = p->live->report(&size, &units, &ended);
+    if (words) take_report(p, words, size, units);
+    if (ended) p->running = false;
+    if (!p->dragging && p->held.action == DO_NONE) commit(p);
+    /* While the mission stands still, orders need a step to be carried out. */
+    if (p->paused && (!p->reported || p->now.done != p->orders) && SDL_GetTicks() >= p->step_time) {
+        p->live->pause(true);
+        p->step_time = SDL_GetTicks() + 100;
     }
 }
 
@@ -996,9 +1798,12 @@ static bool find_terrain(const char *file, char *out, size_t size)
     return false;
 }
 
+/* ---- Running ----------------------------------------------------------------- */
+
 static int snapshot(Planner *p, const char *path)
 {
     draw(p);
+    draw_pointer(p);
     SDL_Surface *surface = SDL_RenderReadPixels(p->renderer, NULL);
     bool ok = surface && SDL_SaveBMP(surface, path);
     SDL_DestroySurface(surface);
@@ -1008,7 +1813,9 @@ static int snapshot(Planner *p, const char *path)
     return ok ? 0 : 1;
 }
 
-/* Scripted input for tests: click X Y, shift X Y, drag X Y X2 Y2, key NAME. */
+/* Scripted input for tests: click X Y, shift X Y, drag X Y X2 Y2, move X Y,
+   point X Y (with the gamepad's pointer), trigger SECONDS (zooms in there),
+   key NAME, where X Y (prints the place on the map and what a click takes). */
 static int replay(Planner *p, const char *path)
 {
     FILE *fp = fopen(path, "r");
@@ -1029,77 +1836,42 @@ static int replay(Planner *p, const char *path)
         } else if (!strcmp(word, "drag") && fscanf(fp, "%f %f %f %f", &x, &y, &x2, &y2) == 4) {
             mouse_down(p, x, y, false);
             mouse_move(p, x2, y2, x2 - x, y2 - y);
+        } else if ((!strcmp(word, "move") || !strcmp(word, "point")) &&
+                   fscanf(fp, "%f %f", &p->at_x, &p->at_y) == 2) {
+            p->pointing = true;
+            p->pad = word[0] == 'p';
+        } else if (!strcmp(word, "trigger") && fscanf(fp, "%f", &x) == 1) {
+            p->stick[5] = 1;
+            for (; x > 0; x -= 0.1f) {
+                p->stick_time = SDL_GetTicks() - 100;
+                move_sticks(p);
+            }
+            p->stick[5] = 0;
+        } else if (!strcmp(word, "where") && fscanf(fp, "%f %f", &x, &y) == 2) {
+            static const char *const kinds[] = {"nothing", "waypoint", "unit"};
+            double wx, wz;
+            Target t = target_at(p, x, y);
+            to_world(p, x, y, &wx, &wz);
+            printf("%.0f %.0f %s %d\n", wx, wz, kinds[t.kind], t.index + 1);
         } else {
             fprintf(stderr, "bad input near %s\n", word);
             rc = -1;
         }
-        p->dragging = p->panning = false;
+        mouse_up(p);
     }
     fclose(fp);
     return rc;
 }
 
-static void read_stick(Planner *p, const SDL_Event *e)
-{
-    double value = e->gaxis.value / 32767.0;
-    value = fabs(value) < 0.2 ? 0 : value;
-    switch (e->gaxis.axis) {
-    case SDL_GAMEPAD_AXIS_LEFTX: p->stick[0] = value; break;
-    case SDL_GAMEPAD_AXIS_LEFTY: p->stick[1] = value; break;
-    case SDL_GAMEPAD_AXIS_RIGHTX: p->stick[2] = value; break;
-    case SDL_GAMEPAD_AXIS_RIGHTY: p->stick[3] = value; break;
-    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: p->stick[4] = value; break;
-    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: p->stick[5] = value; break;
-    default: break;
-    }
-}
-
-/* Gamepad: the left stick moves a pointer, the right one the map. */
-static void move_sticks(Planner *p)
-{
-    Uint64 now = SDL_GetTicks();
-    double seconds = SDL_min(now - p->stick_time, 100) / 1000.0;
-    double *s = p->stick;
-    p->stick_time = now;
-    if (s[0] != 0 || s[1] != 0) {
-        double speed = 700 * seconds;
-        float dx = (float)(s[0] * fabs(s[0]) * speed), dy = (float)(s[1] * fabs(s[1]) * speed);
-        p->pad = true;
-        p->at_x = SDL_clamp(p->at_x + dx, 0, (float)p->width - 1);
-        p->at_y = SDL_clamp(p->at_y + dy, 0, (float)p->height - 1);
-        mouse_move(p, p->at_x, p->at_y, dx, dy);
-        SDL_HideCursor();
-    }
-    if (s[2] != 0 || s[3] != 0) {
-        p->cx += s[2] * 500 * seconds * p->scale;
-        p->cz -= s[3] * 500 * seconds * p->scale;
-        p->map_stale = true;
-    }
-    if (s[4] != 0 || s[5] != 0)
-        zoom(p, map_width(p) / 2, map_height(p) / 2, pow(4, (s[4] - s[5]) * seconds));
-}
-
-static void draw_pointer(Planner *p)
-{
-    if (!p->pad) return;
-    for (int k = 0; k < 2; ++k) {
-        float o = k ? 0 : 1;
-        color(p, k ? 255 : 0, k ? 255 : 0, k ? 255 : 0);
-        SDL_RenderLine(p->renderer, p->at_x - 9 + o, p->at_y + o, p->at_x + 9 + o, p->at_y + o);
-        SDL_RenderLine(p->renderer, p->at_x + o, p->at_y - 9 + o, p->at_x + o, p->at_y + 9 + o);
-    }
-}
-
-/* Draw in units of about one pixel of a 1024x640 window, so that the text can
+/* Draw in units of about one pixel of a 1280x800 window, so that the text can
  * be read on a large screen and in the headset. */
 static void set_scale(Planner *p)
 {
     int w, h;
     if (!SDL_GetRenderOutputSize(p->renderer, &w, &h) || w <= 0 || h <= 0) return;
-    double part = app_hooks.large_text ? 0.6 : 1;
-    double scale = floor(2 * SDL_min(w / (1024 * part), h / (640 * part))) / 2;
-    if (scale < 1) scale = 1;
-    SDL_SetRenderLogicalPresentation(p->renderer, (int)(w / scale), (int)(h / scale),
+    double part = app_hooks.large_text ? 0.75 : 1;
+    double scale = SDL_max(SDL_min(w / (1280 * part), h / (800 * part)), 0.7);
+    SDL_SetRenderLogicalPresentation(p->renderer, (int)lround(w / scale), (int)lround(h / scale),
                                      SDL_LOGICAL_PRESENTATION_LETTERBOX);
 }
 
@@ -1107,7 +1879,7 @@ int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
 {
     Planner state = {.unit = -1, .point = -1, .grid = true, .running = true,
                      .renderer = renderer, .enemies = o->all, .limit = o->limit,
-                     .output = o->output ? o->output : "plan.db"};
+                     .output = o->output ? o->output : "plan.db", .live = o->live};
     Planner *p = &state;
     const char *terrain = o->terrain;
     char guessed[4096];
@@ -1136,10 +1908,15 @@ int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
         goto done;
     }
     set_scale(p);
-    SDL_GetCurrentRenderOutputSize(renderer, &p->width, &p->height);
+    get_size(p, &p->width, &p->height);
     p->at_x = map_width(p) / 2;
     p->at_y = map_height(p) / 2;
     p->stick_time = SDL_GetTicks();
+    if (p->live) {
+        plan_empty(&p->plan);
+        p->enemies = true;      /* the simulator tells only what the player's side knows */
+        p->paused = p->live->paused;
+    }
     select_mission(p, first);
     for (int i = 0; o->unit && i < mission(p)->nunits; ++i) {
         if (!strcmp(mission(p)->units[i].name, o->unit)) {
@@ -1149,21 +1926,25 @@ int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
     if (o->input && replay(p, o->input) != 0) rc = -1;
     if (o->snapshot && rc == 0 && snapshot(p, o->snapshot) != 0) rc = -1;
     if (!o->snapshot && !o->input) {
+        bool free_stick = app_hooks.free_stick;
         app_hooks.free_stick = true;
+        SDL_ShowCursor();
         while (p->running) {
             SDL_Event event;
             set_scale(p);
+            if (p->live) follow_mission(p);
             while (p->running && app_hooks.poll(&event)) {
                 SDL_ConvertEventToRenderCoordinates(renderer, &event);
                 handle(p, &event);
             }
+            if (!p->running) break;
             move_sticks(p);
             draw(p);
             draw_pointer(p);
             app_hooks.present(renderer);
         }
-        app_hooks.free_stick = false;
-        if (p->pad) SDL_ShowCursor();
+        app_hooks.free_stick = free_stick;
+        SDL_ShowCursor();
     }
     if (rc == 0 && p->fly) rc = p->mission + 1;
 done:

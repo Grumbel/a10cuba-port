@@ -17,7 +17,8 @@ Both paths require your own game files.
 - Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`, and dumping a whole database to text with `tools/a10export.py` (symbols, colours, every node, placements, tokens and mesh LODs). The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
 - Converting the databases of the Mac game A-10 Attack! to the same layout with `tools/a10mac.py`. See [docs/mac-attack.md](docs/mac-attack.md) for the Mac files, the Tactical Map and emulation options.
 - Flying the Germany, Red Flag and Quick Start missions of A-10 Attack! in the native port as well as A-10 Cuba! itself. `nix run .#a10cuba` opens a [start screen](docs/launcher.md) that says which game files are needed and unpacks them.
-- Editing flight paths on a [Tactical Map](docs/tactical-map.md) before a mission, from the start screen, the menu or with `nix run .#a10cuba -- --plan`.
+- Editing flight paths on a [Tactical Map](docs/tactical-map.md) before a mission, from the start screen, the menu or with `nix run .#a10cuba -- --plan`, and giving friendly aircraft new waypoints or watching other units while it runs (Alt+T).
+- Its own screens use the B612 fonts (`share/fonts`, SIL Open Font License 1.1).
 - An [in-game menu](docs/menu.md) for graphics, sound, the headset and other missions, in the same window as everything else.
 - Running A-10 Attack! in Basilisk II with `nix run .#a10attack-basilisk`. It needs your own Mac ROM and a System 7 disk; see [the setup steps](docs/mac-attack.md#running-it-in-basilisk-ii).
 - Viewing individual meshes and [static scenes with terrain](#view-a-mission-scene) in OpenGL ES 2 or OpenGL 3.3, and extracting OBJ/MTL with `nix run .#a10mesh`.
@@ -42,7 +43,7 @@ Both paths require your own game files.
 
 ## Development environment
 
-Install Nix with flakes enabled, then run `nix develop` from this directory. The shell supplies SDL3, C/C++ build tools, binary inspection tools, Python, and 7-Zip. Ghidra can be used separately to inspect the executable and DLL. Run `python3 -m unittest discover -s tests -v` to run the Python tests.
+Install Nix with flakes enabled, then run `nix develop` from this directory. The shell supplies SDL3, stb, C/C++ build tools, binary inspection tools, Python, and 7-Zip. Ghidra can be used separately to inspect the executable and DLL. Run `python3 -m unittest discover -s tests -v` to run the Python tests.
 
 ## View a mission scene
 

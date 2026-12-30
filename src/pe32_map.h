@@ -1,0 +1,22 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#ifndef A10_PE32_MAP_H
+#define A10_PE32_MAP_H
+
+#include "live_map.h"
+
+#include <stdint.h>
+
+/* The simulator's end of live_map.h, for the i386 runner. */
+
+void pe32_map_open(int open);
+/* Keep an INPUT_LIVE_* record until the next frame. */
+void pe32_map_record(const uint32_t record[4]);
+int pe32_map_full(void);
+/* Before the simulator's frame: carry out the orders. IMAGE is A10Sim.dll. */
+void pe32_map_orders(uint8_t *image);
+/* After it: a report of SIZE words after its three words of header, or null. */
+const uint32_t *pe32_map_report(uint8_t *image, uint32_t *size);
+
+#endif

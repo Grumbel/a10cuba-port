@@ -19,7 +19,7 @@ target_compile_options(a10-db-mesh PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(a10-db-mesh PUBLIC src)
 target_link_libraries(a10-db-mesh PUBLIC m)
 
-add_library(a10-mission-plan STATIC src/mission_plan.c)
+add_library(a10-mission-plan STATIC src/mission_plan.c src/live_plan.c)
 target_compile_features(a10-mission-plan PRIVATE c_std_11)
 target_compile_options(a10-mission-plan PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-mission-plan PUBLIC a10-db-mesh)
@@ -176,6 +176,9 @@ if(BUILD_TESTING)
         "$<TARGET_FILE:a10-mission-planner>")
     add_test(NAME start-menu
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_start_menu.py"
+        "$<TARGET_FILE:a10-sdl-host>")
+    add_test(NAME live-map
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_live_map.py"
         "$<TARGET_FILE:a10-sdl-host>")
     add_test(NAME model-viewer
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_viewer.py"

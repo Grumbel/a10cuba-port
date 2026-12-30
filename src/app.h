@@ -30,6 +30,7 @@ struct app {
     struct menu menu;
     const char *simulation;     /* --vr-sim: poses instead of a runtime */
     enum app_request request;
+    bool open_map, to_cockpit;  /* asked for in the menu, for the flight */
     bool busy;                  /* a script waits */
     bool failed;                /* a script had an error */
     const char *snapshot;       /* save the next window picture here */

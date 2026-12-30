@@ -143,7 +143,7 @@ with os.fdopen(3, "wb") as pipe:
         flights = self.run_host(
             "key Right\nkey E\nwait 3\nkey F\nwait 10\n"
             # The menu: Restart is entry 6, then the map, then the start.
-            "key Pause\nkey Down\nkey Down\nkey Down\nkey Down\n"
+            "key Pause\n" + 5 * "key Down\n" +
             "key Return\nwait 3\nkey Return\nwait 10\n"
             "key Alt+M\nkey Up\nkey Up\nkey Up\nkey Return\nkey Return\n"
             "wait 3\nkey PageDown\nkey F\nwait 10\n"
@@ -158,7 +158,7 @@ with os.fdopen(3, "wb") as pipe:
         original = (self.data / "theaters/germany/CubaModels.db").read_bytes()
         plan = self.data / "plan-germany.db"
         # Select a unit, then delete the first waypoint in its list.
-        edit = ("wait 2\nkey Tab\nclick 1000 114\nkey Delete\nkey F\n"
+        edit = ("wait 2\nkey Tab\nclick 1000 154\nkey Delete\nkey F\n"
                 "wait 5\nquit\n")
         args = ("--theater", "germany", "--mission", "1", "--plan")
         self.assertEqual(self.run_host(edit, *args), [("planned-germany", "5")])
@@ -174,7 +174,7 @@ with os.fdopen(3, "wb") as pipe:
 
     def test_unsaved_plan_is_not_lost_at_once(self):
         self.install()
-        edit = "wait 2\nkey Tab\nclick 1000 114\nkey Delete\n"
+        edit = "wait 2\nkey Tab\nclick 1000 154\nkey Delete\n"
         args = ("--theater", "germany", "--mission", "1", "--plan")
         # Leaving asks once, for Escape and for Quit in the menu.
         for leave, end in (("key Escape\nwait 3\n", "quit\n"),
