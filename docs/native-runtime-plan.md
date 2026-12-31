@@ -330,8 +330,8 @@ instruction execution speed.
 ## Status: SDL window reaches the cockpit
 
 `scripts/a10cuba-sdl.sh` builds the freestanding i386 runner and the 64-bit SDL3
-host (`src/sdl_host.c`). The host forks `qemu-i386 build/a10-pe32-native ...
---frame-fd 3 --input-fd 4`; the runner writes each primary-surface present as
+host (`src/sdl_host.c`). The host forks `build/a10-pe32-native ...
+--frame-fd 3 --input-fd 4`, under `qemu-i386` if the kernel answers `ENOEXEC`; the runner writes each primary-surface present as
 `{0xa10f0001, w, h, palette[1024], pixels[w*h]}` and reads `{type, a, b, 0}`
 input records (key VK state, cursor position, mouse buttons). With
 `--auto-accept` the runner clicks MAINMISSION and accepts the mission dialog, so

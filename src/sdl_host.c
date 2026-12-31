@@ -89,7 +89,8 @@ static int usage(const char *program, int status)
             "Development:\n"
             "  --runner PATH      i386 runner (default $A10_PE32_NATIVE_BIN or\n"
             "                     ./build/a10-pe32-native)\n"
-            "  --no-qemu          run the runner directly, not under qemu-i386\n"
+            "  --qemu, --no-qemu  always or never run the runner under qemu-i386\n"
+            "                     (default: if the kernel has no 32-bit programs)\n"
             "  --max-frames N     quit after N frames. Settings are not used\n"
             "  --snapshot FILE    save the last frame as BMP\n"
             "  --script FILE      play input from a file (src/app.c)\n"
@@ -395,7 +396,7 @@ static int ui_demo(int screen, const char *ui_dir)
 int main(int argc, char **argv)
 {
     static const char *const mirrors[] = {"2d", "left", "right", "both"};
-    struct flight_options flight = {.runner = getenv("A10_PE32_NATIVE_BIN"), .use_qemu = true, .title = mission_title,
+    struct flight_options flight = {.runner = getenv("A10_PE32_NATIVE_BIN"), .title = mission_title,
                                     .eyes = 1, .eye_offset = A10_EYE_OFFSET};
     struct app_options options = {0};
     const char *screen = "auto", *mirror = NULL;
@@ -450,7 +451,8 @@ int main(int argc, char **argv)
         else if (v && user_dirs_option(a, v)) {}
         else {
             used = false;
-            if (!strcmp(a, "--no-qemu")) flight.use_qemu = false;
+            if (!strcmp(a, "--qemu")) flight.qemu = QEMU_ALWAYS;
+            else if (!strcmp(a, "--no-qemu")) flight.qemu = QEMU_NEVER;
             else if (!strcmp(a, "--vr") && !app.simulation) headset = HEADSET_ON;
             else if (!strcmp(a, "--vr-auto") && !app.simulation) headset = HEADSET_AUTO;
             else if (!strcmp(a, "--opengl")) options.opengl = true;

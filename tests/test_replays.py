@@ -119,6 +119,29 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(got[1], f"replay {steps} {steps} 32 {steps} 0 0")
         self.assertEqual(self.files(), [name])
 
+    def test_qemu_if_needed(self):
+        """A kernel without 32-bit programs refuses the runner like this file."""
+        runner, log = self.tmp / "strange", self.tmp / "log"
+        runner.write_text("no program\n")
+        runner.chmod(0o755)
+        qemu = self.tmp / "bin/qemu-i386"
+        qemu.parent.mkdir()
+        qemu.write_text(f"#!{sys.executable}\nimport sys\nopen({str(log)!r}, 'w').write(sys.argv[1])\n")
+        qemu.chmod(0o755)
+        good = self.tmp / "good"
+        good.write_text(f"#!{sys.executable}\nimport sys\nopen({str(log)!r}, 'w').write('direct')\n")
+        good.chmod(0o755)
+        for file, option, expected in ((runner, [], str(runner)), (runner, ["--no-qemu"], ""),
+                                       (good, [], "direct"), (good, ["--qemu"], str(good))):
+            log.write_text("")
+            subprocess.run(
+                [HOST, "--game-dir", self.data / "game", "--runner", file, "--mission", "1",
+                 "--config-dir", self.tmp / "config", "--max-frames", "1", *option],
+                env=dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy",
+                         SDL_RENDER_DRIVER="software", PATH=f"{qemu.parent}:{os.environ['PATH']}"),
+                capture_output=True, check=False, timeout=20)
+            self.assertEqual(log.read_text(), expected, (file, option))
+
     def test_short_flights_are_not_kept(self):
         self.run_host("wait 3\nquit\n", "--mission", "6")
         self.assertEqual(self.files(), [])

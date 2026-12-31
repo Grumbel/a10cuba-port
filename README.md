@@ -150,8 +150,10 @@ python3 tools/pe32_imports.py data/disc/A-10Cuba/A10Sim.dll --exports
 ./build/a10-pe32-native data/disc/A-10Cuba/A10Cuba.exe data/disc/A-10Cuba/A10Sim.dll --link
 ```
 
-Executing original 32-bit code requires Linux i386 ELF support; `qemu-i386`
-can run its tests if the local kernel does not support that mode. The import
+The original game is 32-bit code. Most kernels for x86-64 run it directly
+(`CONFIG_IA32_EMULATION`). Where one does not, the SDL host starts the runner
+through `qemu-i386`, which takes about four times as long to draw; `--qemu` and
+`--no-qemu` choose by hand. The import
 scanner is host-Python and needs neither 32-bit support nor Wine.
 
 ## Play with the native runner (experimental)

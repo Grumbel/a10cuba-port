@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Runs the original game in the i386 runner (through qemu-i386 unless
- * --no-qemu is given), shows the 8-bit frames or polygons it writes to a pipe
+/* Runs the original game in the i386 runner (through qemu-i386 if the kernel
+ * cannot run it), shows the 8-bit frames or polygons it writes to a pipe
  * and sends keyboard, mouse and gamepad state back on a second pipe. */
 
 #define _GNU_SOURCE
@@ -501,7 +501,7 @@ static bool start_runner(void)
     snprintf(exe, sizeof exe, "%s/A10Cuba.exe", o->game_dir);
     snprintf(dll, sizeof dll, "%s/A10Sim.dll", o->game_dir);
     snprintf(screen_arg, sizeof screen_arg, "%ux%u", w, h);
-    if (o->use_qemu) args[n++] = "qemu-i386";
+    args[n++] = "qemu-i386";
     args[n++] = o->runner;
     args[n++] = exe;
     args[n++] = dll;
@@ -571,8 +571,18 @@ static bool start_runner(void)
         if (dup2(pipes[0][1], 3) < 0 || dup2(pipes[1][0], 4) < 0 || dup2(pipes[2][1], 5) < 0 ||
             dup2(pipes[3][0], 7) < 0 || (replay_fd >= 0 && dup2(replay_fd, 8) < 0) ||
             (app.mailbox && dup2(app.mailbox_fd, 6) < 0)) _exit(127);
+        if (o->qemu != QEMU_ALWAYS) {
+            /* Not every kernel for 64 bits runs programs for 32, and other
+             * processors do not at all. */
+            execv(args[1], (char *const *)args + 1);
+            if (errno != ENOEXEC || o->qemu == QEMU_NEVER) {
+                perror(args[1]);
+                _exit(127);
+            }
+        }
         execvp(args[0], (char *const *)args);
-        perror(args[0]);
+        fprintf(stderr, "This system cannot run 32-bit programs, and there is no %s: %s\n",
+                args[0], strerror(errno));
         _exit(127);
     }
     close(pipes[0][1]);
