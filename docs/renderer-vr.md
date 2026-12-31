@@ -908,6 +908,19 @@ the look of the game: brown frames, grey panels, white knobs.
   0x4ccd0 for the altimeter), which is more exact than the pixels of its line
   (0x6eb00), and leaves that line out of the picture. The mailbox has the list.
   The host turns them on between two steps of the game.
+* Scales, numbers and labels are ours (`src/cockpit_ink.c`). They are in a
+  texture of 4608x4824 with only the ink, four times as fine as the largest art,
+  with mipmaps so that thin lines do not flicker. It is drawn once, in 40 ms.
+  `cockpit_ink_wipe` removes the old ones from each picture of the panel (1 to
+  2 ms, 20 times a second): a face gets the colour that most of it has, and
+  letters that of the pixel next to them. The colours are still the game's, so
+  they follow the time of day. Lines were measured in the art; they are regular
+  to 0.4°. The radar screen, the tape at the right of the HUD and the names of
+  the buttons are not in there.
+* The game has art of 640, 832, 1024 and 1152 columns. In the smaller ones
+  everything is 4 rows lower or 8 higher (`cockpit_art_shift`), and a few knobs
+  and labels of the lower panel are some pixels elsewhere, which we do not
+  follow. The headset and windows from 1152x870 on have the largest.
 * Levers and knobs are ours, too. The runner takes the position of the master
   arm, gun rate, fuel door, HUD mode and release mode from the panel object
   (pictures of class 0x9b7b8 at +0x6b2, +0x67a, +0x65e, +0x5b6 and +0x5ee, with
