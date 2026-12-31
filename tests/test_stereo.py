@@ -138,7 +138,8 @@ class StereoTests(unittest.TestCase):
             edges = []
             for row in rows[first:first + 120]:
                 edge = next(x for x in range(1, 1000) if row[4*x] < 140)
-                self.assertGreater(row[4*edge-4] - row[4*edge], 150)
+                # One pixel can be partly covered.
+                self.assertGreater(row[4*edge-8] - row[4*edge+4], 150)
                 edges.append(edge)
             self.assertGreater(len(set(edges)), 110)
 

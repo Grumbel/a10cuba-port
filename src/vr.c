@@ -34,6 +34,9 @@ static struct {
     GlView *flight;
     GLuint depth;
     int depth_w, depth_h;
+    GLuint smooth, smooth_colour, smooth_depth;     /* a framebuffer with SAMPLES */
+    int smooth_w, smooth_h, samples;
+    GLenum smooth_format;
     enum vr_mirror mirror;
     XrInstance instance;
     XrSystemId system;
@@ -53,6 +56,7 @@ static struct {
     int panel_width, panel_height, panel_top, panel_focal;
     int presence, present, visible; /* XR_EXT_user_presence, session state */
     int worn, shown;
+    int smooth_edges;
     float dialog_aspect;
     GLuint fbo, world[2], panel, overlay, dialog, menu[VR_MENU_COUNT], preview;
     unsigned revision[VR_MENU_COUNT];   /* of the menu textures, 0: empty */
@@ -337,6 +341,9 @@ int vr_open(SDL_Window *window, struct vr_mailbox *mailbox, const char *simulati
     }
     glGenRenderbuffers(1, &vr.depth);
     glGenFramebuffers(1, &vr.fbo);
+    glGenRenderbuffers(1, &vr.smooth_colour);
+    glGenRenderbuffers(1, &vr.smooth_depth);
+    glGenFramebuffers(1, &vr.smooth);
     glGenTextures(2, vr.world);
     glGenTextures(1, &vr.panel);
     glGenTextures(1, &vr.overlay);
@@ -370,6 +377,11 @@ void vr_forget_scene(void)
 void vr_recenter(void)
 {
     vr.recenter_requested = 1;
+}
+
+void vr_set_smooth(int on)
+{
+    vr.smooth_edges = on;
 }
 
 void vr_set_mirror(enum vr_mirror mode)
@@ -411,6 +423,14 @@ static void update_panel(void)
     }
     glBindTexture(GL_TEXTURE_2D, vr.panel);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, panel);
+    if (vr.scene) {
+        /* Small marks would flicker. */
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, -.5f);
+        glGenerateMipmap(GL_TEXTURE_2D);
+    } else {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
     glBindTexture(GL_TEXTURE_2D, vr.overlay);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
     if (vr.scene) {
@@ -431,6 +451,44 @@ static void attach_depth(int w, int h)
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, vr.depth_w, vr.depth_h);
     }
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, vr.depth);
+}
+
+/* Draw into a buffer with several samples in each pixel until resolve(). It
+ * has the format of the image, which the copy requires. */
+static int bind_smooth(int w, int h, GLenum format)
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, vr.smooth);
+    if (w > vr.smooth_w || h > vr.smooth_h || format != vr.smooth_format) {
+        GLint most = 0;
+        glGetIntegerv(GL_MAX_SAMPLES, &most);
+        vr.samples = SDL_min(4, most);
+        vr.smooth_w = SDL_max(w, vr.smooth_w);
+        vr.smooth_h = SDL_max(h, vr.smooth_h);
+        vr.smooth_format = format;
+        const GLuint buffers[2] = {vr.smooth_colour, vr.smooth_depth};
+        for (int i = 0; i < 2; ++i) {
+            glBindRenderbuffer(GL_RENDERBUFFER, buffers[i]);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, vr.samples,
+                                             i ? GL_DEPTH_COMPONENT24 : format, vr.smooth_w, vr.smooth_h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, i ? GL_DEPTH_ATTACHMENT : GL_COLOR_ATTACHMENT0,
+                                      GL_RENDERBUFFER, buffers[i]);
+        }
+        if (vr.samples < 2 || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            fprintf(stderr, "Headset: no buffer for smooth edges\n");
+            vr.samples = 0;
+        }
+        forget_errors();
+    }
+    if (!vr.samples) glBindFramebuffer(GL_FRAMEBUFFER, vr.fbo);
+    return vr.samples > 0;
+}
+
+static void resolve(int w, int h)
+{
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, vr.smooth);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, vr.fbo);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, vr.fbo);
 }
 
 /* Both polygon and span streams draw into the same eye textures. Row
@@ -611,7 +669,9 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
     glColor4f(1, 1, 1, 1);
     glViewport(0, 0, width, height);
     int scene = vr.scene && vr.ready && !dialog;
-    if (scene) {
+    int smooth = scene && vr.smooth_edges &&
+                 bind_smooth(width, height, image == vr.preview ? GL_RGBA8 : (GLenum)vr.format);
+    if (scene && !smooth) {
         attach_depth(width, height);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             return SDL_SetError("Cannot attach a depth buffer for the headset");
@@ -640,7 +700,8 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
     if (scene) {
         glDisable(GL_TEXTURE_2D);
         int ok = draw_scene(i, width);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+        if (!smooth)
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
         if (!ok) return 0;
         glEnable(GL_TEXTURE_2D);
     }
@@ -674,6 +735,7 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
         float scale = .75f / vr.panel_focal;
         quad(vr.panel, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, .75f);
     }
+    if (smooth) resolve(width, height);
     /* The window gets its own, flat menu. */
     if (mirror) mirror_eye(i);
     if (picture->menu[VR_MENU]) {
@@ -925,6 +987,9 @@ void vr_close(void)
     SDL_GL_MakeCurrent(vr.window, vr.context);
     glDeleteRenderbuffers(1, &vr.depth);
     glDeleteFramebuffers(1, &vr.fbo);
+    glDeleteRenderbuffers(1, &vr.smooth_colour);
+    glDeleteRenderbuffers(1, &vr.smooth_depth);
+    glDeleteFramebuffers(1, &vr.smooth);
     glDeleteTextures(2, vr.world);
     glDeleteTextures(1, &vr.panel);
     glDeleteTextures(1, &vr.overlay);

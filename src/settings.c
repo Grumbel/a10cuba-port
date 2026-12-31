@@ -21,6 +21,7 @@ static const struct {
     [SET_MUTE] = {"mute", 0, 0, 1},
     [SET_VR_MIRROR] = {"vr-mirror", 0, 0, 3},
     [SET_VR_SCREEN] = {"vr-screen-size", 100, 50, 200},
+    [SET_VR_SMOOTH] = {"vr-smooth-edges", 1, 0, 1},
     [SET_VR_COCKPIT] = {"vr-cockpit", 1, 0, 1},
 };
 

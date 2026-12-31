@@ -878,6 +878,8 @@ the look of the game: brown frames, grey panels, white knobs.
 * Side consoles, throttles, stick, pedals and seat are only to look at. The
   game has no instruments there, and they do not move yet.
 * An eye of 2160x2160 takes 0.6 ms more on a Radeon RX 6700.
+* Eyes are drawn with four samples per pixel (`vr-smooth-edges`), at no
+  measurable cost there. The picture of the instruments has mipmaps.
 
 ### Verification and limits
 
@@ -957,6 +959,6 @@ effects need more flight testing.
   canopy and the HUD. Still to do:
   - [ ] Cockpit instruments: sharp needles, drums and lamps of our own.
   - [ ] Stick and throttles of the [cockpit in 3D](#the-cockpit-in-3d) that
-    move, smooth edges (multisampling), and the cockpit on the desktop.
+    move, and the cockpit on the desktop.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour.

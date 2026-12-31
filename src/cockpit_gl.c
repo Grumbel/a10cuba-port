@@ -235,7 +235,7 @@ static void add_canopy(Verts *to)
             float z = -0.60f + 0.30f * (float)i;
             box(to, x*0.425f, SILL - 0.01f, z - 0.01f, x*0.442f, CONSOLE, z + 0.01f, grey(0.31f));
         }
-        cone(to, vec(x*0.415f, -0.33f, -0.80f), vec(x*0.415f, -0.33f, 0.72f), 0.008f, 0.008f, 8,
+        cone(to, vec(x*0.405f, -0.33f, -0.80f), vec(x*0.405f, -0.33f, 0.72f), 0.008f, 0.008f, 8,
              grey(0.18f));
     }
     /* The deck below the windscreen. */

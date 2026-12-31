@@ -33,6 +33,8 @@ struct vr_picture {
 int vr_open(SDL_Window *window, struct vr_mailbox *mailbox, const char *simulation, GlView *flight);
 void vr_close(void);
 void vr_set_mirror(enum vr_mirror mode);
+/* Smooth edges, with the new renderer. */
+void vr_set_smooth(int on);
 void vr_recenter(void);
 /* One headset frame. Returns 0 if the session failed or ended. */
 int vr_frame(const struct vr_picture *picture);
@@ -57,6 +59,7 @@ static inline int vr_open(SDL_Window *window, struct vr_mailbox *mailbox,
 }
 static inline void vr_close(void) {}
 static inline void vr_set_mirror(enum vr_mirror mode) { (void)mode; }
+static inline void vr_set_smooth(int on) { (void)on; }
 static inline void vr_recenter(void) {}
 static inline int vr_frame(const struct vr_picture *picture) { (void)picture; return 0; }
 static inline int vr_shown(void) { return 0; }

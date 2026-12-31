@@ -234,8 +234,10 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
         snprintf(item->value, sizeof item->value, "%s", headsets[m->headset]);
         if (m->headset == HEADSET_OFF) break;
         add_setting(m, page, "Window shows", SET_VR_MIRROR, 1, 0, 3, mirrors);
-        if (m->settings->now[SET_POLYGONS] == 2)
+        if (m->settings->now[SET_POLYGONS] == 2) {
             add_setting(m, page, "Cockpit", SET_VR_COCKPIT, 1, 0, 1, cockpits);
+            add_setting(m, page, "Smooth edges", SET_VR_SMOOTH, 1, 0, 1, off_on);
+        }
         add_setting(m, page, "Size of maps and lists", SET_VR_SCREEN, 25, 50, 200, NULL);
         add_action(page, "Recenter (Ctrl+R)", MENU_RECENTER);
         break;
