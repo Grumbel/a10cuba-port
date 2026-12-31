@@ -16,7 +16,7 @@
 typedef struct {
     Vec3 at, normal;
     float u, v;                 /* in the panel's picture, or u < 0 */
-    Vec3 colour;                /* times the picture */
+    Vec3 colour;                /* times the picture, or 2 more than its own */
 } Vert;
 
 typedef struct {
@@ -98,7 +98,12 @@ static const char *COCKPIT_FS =
     "  if (uv.x < -1.5) c = colour * (0.95 + 0.2 * lit);\n"
     "  else if (uv.x >= 0.0) {\n"
     "    float mark = texture(marks, vec2(uv.x, uv.y * rows - lift), -0.5).r;\n"
-    "    c = mix(texture(panel, uv).rgb * colour, ink, mark) * (0.96 + 0.1 * lit);\n"
+    /* 2 more: a colour of its own, in the light of the game. */
+    "    if (colour.r > 1.5) {\n"
+    "      float shine = 0.07 * pow(max(dot(n, normalize(sun + normalize(eye - pos))), 0.0), 12.0);\n"
+    "      c = mix((colour - 2.0 + shine) * ink, ink, mark) * (0.94 + 0.16 * lit);\n"
+    "    }\n"
+    "    else c = mix(texture(panel, uv).rgb * colour, ink, mark) * (0.96 + 0.1 * lit);\n"
     "  }\n"
     "  else {\n"
     "    vec3 to_eye = normalize(eye - pos);\n"
@@ -771,7 +776,7 @@ typedef struct {
     const struct CockpitGl *c;
     float size, art;            /* metres and pixels of the picture for one of the largest art */
     float shift;                /* rows of the largest art that the picture has all lower */
-    unsigned char *solid;       /* 1: panel, 2: cut out for a dial */
+    unsigned char *solid;       /* 1: panel, 2: cut out for a dial, 4: glass, from 5 on PLATES */
 } Panel;
 
 /* Rows of the picture and of the largest art. */
@@ -946,7 +951,7 @@ static void add_surroundings(Verts *to, const Panel *p)
     float top[ART_WIDTH], line[COUNT][2];
     for (int x = 0; x < ART_WIDTH; ++x) {
         int px = SDL_min((int)(((float)x + 0.5f) * p->art), w - 1), y = (int)to_row(p, HUD_END);
-        while (y < h - 1 && !(p->solid[y * w + px] & 3)) ++y;
+        while (y < h - 1 && (!p->solid[y * w + px] || p->solid[y * w + px] == 4)) ++y;
         top[x] = from_row(p, (float)y);
     }
     for (int i = 0; i <= ACROSS; ++i) {
@@ -1004,8 +1009,211 @@ static bool in_dial(float x, float y)
            fminf(left, right) + fminf(up, down) > TV.corner;
 }
 
+/* ---- Plates, housings and screws ------------------------------------------- */
+
+#define BACKING 0.17f
+/* Flat parts of the panel, corners up to a 0, and how bright they are. */
+static const struct { float level; float at[8][2]; } PLATES[] = {
+    {0.31f, {{2, 646}, {137, 509}, {277, 509}, {277, 699}, {2, 699}}},
+    {0.22f, {{486, 492}, {700, 492}, {700, 617}, {486, 617}}},
+    {0.30f, {{5, 867}, {478, 867}, {478, 1195}, {5, 1195}}},
+    {0.37f, {{483, 1078}, {699, 1078}, {699, 1198}, {483, 1198}}},
+    {0.38f, {{705, 874}, {1149, 874}, {1149, 1197}, {705, 1197}}},
+    /* What is behind the housings, without an edge. */
+    {BACKING, {{474, 487}, {903, 487}, {903, 874}, {705, 874}, {705, 1200}, {478, 1200}, {478, 866}, {474, 866}}},
+};
+/* Housings of the instruments: outside, radius of its corners, middle and radius
+ * of the hole, brightness, and which corners have a screw: 1 upper left, 2 upper
+ * right, 4 lower left, 8 lower right. A radius of 0 is the hole of the screen. */
+static const struct housing { float x0, y0, x1, y1, corner, x, y, r, level; int screws; } HOUSINGS[] = {
+    {280, 491, 474, 686, 12, 377.5f, 587.5f, 87, 0.36f, 14}, {3, 707, 149, 854, 10, 76.5f, 779, 69, 0.38f, 15},
+    {152, 707, 304, 854, 10, 229, 781.5f, 70, 0.38f, 15}, {308, 692, 474, 854, 10, 393.5f, 771.5f, 76, 0.36f, 15},
+    {706, 493, 896, 682, 34, 803.5f, 587.5f, 83, 0.34f, 15}, {706, 687, 889, 865, 10, 798, 774.5f, 83, 0.36f, 11},
+    {484, 622, 698, 858, 10, 589, 730.5f, 80, 0.37f, 7}, {483, 874, 699, 1072, 26, 590, 970.5f, 85, 0.33f, 3},
+    {944, 988, 1146, 1194, 8, 1043, 1091, 82, 0.27f, 15}, {895, 610, 1149, 863, 16, 1021.5f, 736, 0, 0.31f, 15},
+};
+/* Other screws: on the plates. */
+static const float SCREWS[][2] = {
+    {268, 517}, {269, 691}, {61, 582.5f}, {134.5f, 582.5f},
+    {16, 874}, {466, 875}, {16, 1181}, {466, 1182}, {43.5f, 1162}, {443, 1169}, {328, 949},
+    {492, 1086}, {691, 1086}, {490, 1191}, {691, 1191},
+    {713, 885}, {830.5f, 984.5f}, {830.5f, 1089.5f}, {725.5f, 984.5f}, {725.5f, 1089.5f}, {713, 1187}, {936, 984.5f}, {1141, 980},
+    {494, 499}, {692, 499}, {494, 610}, {692, 610},
+};
+
+static Vert own_vert(const Panel *p, float x, float y, float height, float level)
+{
+    return art_vert(p, x, y, height, 2 + level);
+}
+
+static bool in_plate(int which, float x, float y)
+{
+    const float (*at)[2] = PLATES[which].at;
+    int count = 0;
+    bool in = false;
+    while (count < 8 && at[count][0] > 0) ++count;
+    for (int i = 0, k = count - 1; i < count; k = i++)
+        if ((at[i][1] > y) != (at[k][1] > y) &&
+            x < (at[k][0] - at[i][0]) * (y - at[i][1]) / (at[k][1] - at[i][1]) + at[i][0]) in = !in;
+    return in;
+}
+
+/* A head with a cross. */
+static void add_screw(Verts *to, const Panel *p, float x, float y, float r, float height)
+{
+    enum { SIDES = 20 };
+    const float high = height + 0.0012f, turn = x * 1.7f + y * 2.3f;
+    Vert middle = own_vert(p, x, y, high, 0.62f), last[3];
+    for (int i = 0; i <= SIDES; ++i) {
+        float t = 2 * SDL_PI_F * (float)i / SIDES, cx = cosf(t), cy = sinf(t), light = 1 - 0.45f * cy - 0.12f * cx;
+        Vert now[3] = {own_vert(p, x + cx * r * 0.72f, y + cy * r * 0.72f, high, 0.58f),
+                       own_vert(p, x + cx * r, y + cy * r, height + 0.0002f, 0.46f * light),
+                       own_vert(p, x + cx * r * 1.28f, y + cy * r * 1.28f, height + 0.0002f, 0.15f)};
+        now[1].normal = unit(plus(now[1].normal, vec(cx, -cy, 0), 0.9f));
+        if (i) {
+            put(to, middle), put(to, last[0]), put(to, now[0]);
+            put_quad(to, last[0], now[0], now[1], last[1]);
+            put_quad(to, last[1], now[1], now[2], last[2]);
+        }
+        memcpy(last, now, sizeof last);
+    }
+    for (int k = 0; k < 2; ++k) {
+        float a = turn + (float)k * SDL_PI_F / 2, ax = cosf(a) * r * 0.62f, ay = sinf(a) * r * 0.62f;
+        float bx = -sinf(a) * r * 0.13f, by = cosf(a) * r * 0.13f, at = high + 0.00015f;
+        put_quad(to, own_vert(p, x - ax - bx, y - ay - by, at, 0.10f), own_vert(p, x + ax - bx, y + ay - by, at, 0.10f),
+                 own_vert(p, x + ax + bx, y + ay + by, at, 0.10f), own_vert(p, x - ax + bx, y - ay + by, at, 0.10f));
+    }
+}
+
+/* How far outside a rectangle with round corners a place is. */
+static float outside(const struct housing *o, float x, float y)
+{
+    float dx = fabsf(x - (o->x0 + o->x1) / 2) - (o->x1 - o->x0) / 2 + o->corner;
+    float dy = fabsf(y - (o->y0 + o->y1) / 2) - (o->y1 - o->y0) / 2 + o->corner;
+    return hypotf(fmaxf(dx, 0), fmaxf(dy, 0)) + fminf(fmaxf(dx, dy), 0) - o->corner;
+}
+
+/* And the screen, whose corners are cut. */
+static float outside_screen(float x, float y)
+{
+    float dx = fabsf(x - (TV.x0 + TV.x1) / 2) - (TV.x1 - TV.x0) / 2, dy = fabsf(y - (TV.y0 + TV.y1) / 2) - (TV.y1 - TV.y0) / 2;
+    return fmaxf(fmaxf(dx, dy), (dx + dy + TV.corner) * 0.7071f);
+}
+
+/* A raised plate with a hole, and round edges. */
+static void add_housing(Verts *to, const Panel *p, const struct housing *o)
+{
+    enum { SIDES = 160, RINGS = 7 };
+    const float high = 0.0022f;
+    Vert last[RINGS];
+    for (int i = 0; i <= SIDES; ++i) {
+        float t = 2 * SDL_PI_F * (float)i / SIDES, cx = cosf(t), cy = sinf(t), r[2] = {0, o->r + 0.8f};
+        for (int k = 0; k < (o->r > 0 ? 1 : 2); ++k) {
+            float low = 0, up = 400;
+            for (int n = 0; n < 18; ++n) {
+                float middle = (low + up) / 2, x = o->x + cx * middle, y = o->y + cy * middle;
+                *(k ? outside_screen(x, y) - 1 > 0 ? &up : &low : outside(o, x, y) > 0 ? &up : &low) = middle;
+            }
+            r[k] = low;
+        }
+        /* Which way the edge looks. */
+        const float x = o->x + cx * r[0], y = o->y + cy * r[0];
+        float nx = outside(o, x + 0.5f, y) - outside(o, x - 0.5f, y), ny = outside(o, x, y + 0.5f) - outside(o, x, y - 0.5f);
+        const float light = 1 - 0.70f * ny - 0.18f * nx, in_light = 1 + 0.60f * cy + 0.15f * cx;
+        const float b = r[1], level = o->level;
+        Vert now[RINGS] = {own_vert(p, o->x + cx * b, o->y + cy * b, 0, level * 0.35f),
+                           own_vert(p, o->x + cx * b, o->y + cy * b, high - 0.0006f, level * in_light * 0.75f),
+                           own_vert(p, o->x + cx * (b + 1.8f), o->y + cy * (b + 1.8f), high, level * (1 + in_light) / 2),
+                           own_vert(p, x - nx * 2.4f, y - ny * 2.4f, high, level),
+                           own_vert(p, x - nx * 0.6f, y - ny * 0.6f, high - 0.0007f, level * light),
+                           own_vert(p, x, y, 0.0002f, 0.09f),
+                           own_vert(p, x + nx * 2.2f, y + ny * 2.2f, 0.0002f, 0.11f)};
+        for (int k = 4; k < 6; ++k) now[k].normal = unit(plus(now[k].normal, vec(nx, -ny, 0), 0.9f));
+        for (int k = 0; i && k < RINGS - 1; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
+        memcpy(last, now, sizeof last);
+    }
+    const float in = 7 + o->corner * 0.35f;
+    for (int k = 0; k < 4; ++k)
+        if (o->screws >> k & 1)
+            add_screw(to, p, k & 1 ? o->x1 - in : o->x0 + in, k & 2 ? o->y1 - in : o->y0 + in, 5, high);
+}
+
+typedef struct { float x0, y0, x1, y1; } Rect;
+
+/* A sunken strip with a frame of 4 pixels, from BASE up. */
+static void add_strip(Verts *to, const Panel *p, Rect r, float base, float level)
+{
+    const float grow[4] = {0, 1.2f, 2.8f, 4}, high[4] = {base + 0.0002f, base + 0.0012f, base + 0.0012f, base + 0.0001f};
+    static const float light[3][4] = {{0.6f, 1.1f, 1.7f, 1}, {1.35f, 1.35f, 1.35f, 1.35f}, {1.9f, 1.15f, 0.6f, 1.3f}};
+    put_quad(to, own_vert(p, r.x0, r.y0, high[0], level * 0.9f), own_vert(p, r.x1, r.y0, high[0], level * 0.9f),
+             own_vert(p, r.x1, r.y1, high[0], level * 1.1f), own_vert(p, r.x0, r.y1, high[0], level * 1.1f));
+    for (int k = 0; k < 3; ++k) for (int i = 0; i < 4; ++i) {
+        Vert v[4];
+        for (int n = 0; n < 4; ++n) {
+            /* Two corners inside, the same two outside. */
+            const int at = (i + (n == 1 || n == 2)) % 4, ring = k + (n > 1);
+            const float x = at == 1 || at == 2 ? r.x1 + grow[ring] : r.x0 - grow[ring];
+            const float y = at > 1 ? r.y1 + grow[ring] : r.y0 - grow[ring];
+            v[n] = own_vert(p, x, y, high[ring], level * light[k][i]);
+        }
+        put_quad(to, v[0], v[1], v[2], v[3]);
+    }
+}
+
+/* The light ring around the horizon, and the ball below it that shows slip. It
+ * does not move in the game. */
+static void add_horizon_trim(Verts *to, const Panel *p)
+{
+    enum { SIDES = 80 };
+    const float x = HORIZON[0], y = HORIZON[1], base = 0.0022f;
+    static const float shape[5][2] = {{81.5f, 0.0022f}, {83, 0.0042f}, {87, 0.0048f}, {92, 0.0042f}, {94, 0.0022f}};
+    static const float slope[5] = {0.7f, 0.5f, 0, -0.5f, -0.8f};
+    Vert last[5];
+    for (int i = 0; i <= SIDES; ++i) {
+        float t = 2 * SDL_PI_F * (float)i / SIDES, cx = cosf(t), cy = sinf(t);
+        Vert now[5];
+        for (int k = 0; k < 5; ++k) {
+            now[k] = own_vert(p, x + cx * shape[k][0], y + cy * shape[k][0], shape[k][1], 0.52f * (1 + 0.55f * slope[k] * cy));
+            now[k].normal = unit(plus(now[k].normal, vec(cx, -cy, 0), -slope[k]));
+        }
+        for (int k = 0; i && k < 4; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
+        memcpy(last, now, sizeof last);
+    }
+    add_strip(to, p, (Rect){559, 832, 619, 849}, base, 0.45f);
+    Vert before[4];
+    for (int i = 0; i <= 24; ++i) {
+        float t = 2 * SDL_PI_F * (float)i / 24;
+        Vert now[4];
+        for (int k = 0; k < 4; ++k) {
+            float up = (float)k / 3 * SDL_PI_F / 2, r = 7.5f * cosf(up), light = 0.07f + 0.16f * sinf(up) - 0.06f * cosf(up) * sinf(t);
+            now[k] = own_vert(p, x + r * cosf(t), 840.5f + r * sinf(t), base + 0.0004f + 0.0035f * sinf(up), light);
+        }
+        for (int k = 0; i && k < 3; ++k) put_quad(to, before[k], now[k], now[k + 1], before[k + 1]);
+        memcpy(before, now, sizeof before);
+    }
+}
+
+/* The edge of a plate shines a little. */
+static void add_plate_edge(Verts *to, const Panel *p, int which)
+{
+    const float (*at)[2] = PLATES[which].at, level = PLATES[which].level;
+    int count = 0;
+    while (count < 8 && at[count][0] > 0) ++count;
+    for (int i = 0; i < count; ++i) {
+        const float *a = at[i], *b = at[(i + 1) % count];
+        float dx = b[0] - a[0], dy = b[1] - a[1], far = hypotf(dx, dy), nx = -dy / far, ny = dx / far;     /* inside */
+        float light = 1.05f + 0.45f * ny + 0.1f * nx;
+        const float wide[3] = {0, 1, 2.6f}, high[3] = {0.0001f, 0.0008f, 0.0001f};
+        for (int k = 0; k < 2; ++k)
+            put_quad(to, own_vert(p, a[0] + nx * wide[k], a[1] + ny * wide[k], high[k], level * (k ? 2 - light : light)),
+                     own_vert(p, b[0] + nx * wide[k], b[1] + ny * wide[k], high[k], level * (k ? 2 - light : light)),
+                     own_vert(p, b[0] + nx * wide[k + 1], b[1] + ny * wide[k + 1], high[k + 1], level * (k ? 2 - light : light)),
+                     own_vert(p, a[0] + nx * wide[k + 1], a[1] + ny * wide[k + 1], high[k + 1], level * (k ? 2 - light : light)));
+    }
+}
+
 /* All pixels of a KIND, joined to rectangles. */
-static void add_sheet(Verts *to, const Panel *p, int kind)
+static void add_sheet(Verts *to, const Panel *p, int kind, float level)
 {
     typedef struct { int x0, x1, y; } Run;
     int w = p->c->width, h = p->c->height, open = 0, fold = (int)to_row(p, FOLD);
@@ -1033,8 +1241,8 @@ static void add_sheet(Verts *to, const Panel *p, int kind)
                 float x0 = (float)r.x0 / p->art, x1 = (float)r.x1 / p->art;
                 float y0 = from_row(p, (float)r.y), y1 = from_row(p, (float)y);
                 /* The row of the fold belongs to both parts. */
-                put_quad(to, art_vert(p, x0, y0, 0, 1), art_vert(p, x1, y0, 0, 1),
-                         art_vert(p, x1, y1, 0, 1), art_vert(p, x0, y1, 0, 1));
+                put_quad(to, art_vert(p, x0, y0, 0, level), art_vert(p, x1, y0, 0, level),
+                         art_vert(p, x1, y1, 0, level), art_vert(p, x0, y1, 0, level));
             }
         }
         Run *swap = runs;
@@ -1059,7 +1267,7 @@ static void add_edges(Verts *to, const Panel *p)
 {
     enum { AROUND = 4 };
     int w = p->c->width, h = p->c->height;
-#define SOLID(X, Y) ((X) >= 0 && (X) < w && (Y) >= 0 && (Y) < h && (p->solid[(Y) * w + (X)] & 3))
+#define SOLID(X, Y) ((X) >= 0 && (X) < w && (Y) >= 0 && (Y) < h && p->solid[(Y) * w + (X)] && p->solid[(Y) * w + (X)] != 4)
     for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
         if (!SOLID(x, y)) continue;
         static const signed char way[4][2] = {{0,-1}, {1,0}, {0,1}, {-1,0}};
@@ -1106,8 +1314,19 @@ static void build_panel(GlView *v, const uint32_t *pixels)
         unsigned alpha = pixels[i] >> 24;
         float x = ((float)(i % w) + 0.5f) / p.art, y = from_row(&p, (float)(i / w) + 0.5f);
         p.solid[i] = alpha == 255 ? in_dial(x, y) ? 2 : 1 : alpha ? 4 : 0;
+        for (int k = 0; p.solid[i] == 1 && k < (int)SDL_arraysize(PLATES); ++k)
+            if (in_plate(k, x, y)) p.solid[i] = (unsigned char)(5 + k);
     }
-    add_sheet(&to, &p, 1);
+    add_sheet(&to, &p, 1, 1);
+    for (int i = 0; i < (int)SDL_arraysize(PLATES); ++i) {
+        add_sheet(&to, &p, 5 + i, 2 + PLATES[i].level);
+        if (PLATES[i].level > BACKING) add_plate_edge(&to, &p, i);
+    }
+    for (size_t i = 0; i < SDL_arraysize(HOUSINGS); ++i) add_housing(&to, &p, &HOUSINGS[i]);
+    add_horizon_trim(&to, &p);
+    add_strip(&to, &p, (Rect){161, 892, 318, 914}, 0, 0.30f);
+    add_strip(&to, &p, (Rect){26, 995, 455, 1017}, 0, 0.30f);
+    for (size_t i = 0; i < SDL_arraysize(SCREWS); ++i) add_screw(&to, &p, SCREWS[i][0], SCREWS[i][1], 5, 0);
     add_edges(&to, &p);
     for (size_t i = 0; i < SDL_arraysize(parts); ++i) {
         float x = parts[i].x, y = parts[i].y, a = parts[i].w, b = parts[i].h;
@@ -1134,7 +1353,7 @@ static void build_panel(GlView *v, const uint32_t *pixels)
     flat(&to, vec(-0.31f, low.y, low.z), vec(0.31f, low.y, low.z), vec(0.31f, low.y - 0.02f, 0.9f),
          vec(-0.31f, low.y - 0.02f, 0.9f), grey(0.18f));
     int solid = to.count;
-    add_sheet(&to, &p, 4);
+    add_sheet(&to, &p, 4, 1);
     int all = upload(v, c->panel_vbo, &to);
     c->panel_verts = all ? solid : 0;
     c->glass_verts = all ? all - solid : 0;
@@ -1743,8 +1962,6 @@ static const float STATIONS[VR_STATIONS][4] = {
     {157, 933, 184.5f, 903}, {214, 933, 240.5f, 903}, {271, 933, 294.5f, 903},
     {246, 1036, 268.5f, 1006}, {302, 1036, 322.5f, 1006}, {358, 1036, 376.5f, 1006}, {414, 1036, 431.5f, 1006},
 };
-
-typedef struct { float x0, y0, x1, y1; } Rect;
 
 static Rect around(float x, float y, float w, float h)
 {

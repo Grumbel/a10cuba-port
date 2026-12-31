@@ -350,9 +350,22 @@ class SceneTests(unittest.TestCase):
             places = [(x, y) for y in ys for x in xs]
             return sum(max(abs(a - b) for a, b in zip(old(*p), new(*p))) > 40
                        for p in places) / len(places)
-        # The instruments, and a post of the windscreen that was sky.
-        self.assertLess(differ(range(260, 1660, 4), range(640, 1070, 4)), 0.15)
+        # Instruments, in pixels of the largest art: middle and half of the size.
+        # Only their marks may differ a little, the metal around them is ours.
+        for x, y, half, limit in ((1021, 736, 110, 0.05), (377, 587, 60, 0.25), (229, 781, 48, 0.2),
+                                  (393, 771, 52, 0.25), (803, 587, 58, 0.25), (798, 774, 58, 0.3)):
+            part = differ(*(range(int(1.2414 * (i - half) + left), int(1.2414 * (i + half) + left), 3)
+                            for i, left in ((x, 245), (y, 0))))
+            self.assertLess(part, limit, (x, y))
+        # A post of the windscreen that was sky.
         self.assertGreater(differ(range(535, 556, 2), range(15, 40, 3)), 0.8)
+
+        # The housing of the radar screen is smooth, that of the game has grain.
+        def grain(get):
+            pixels = [get(x, y)[1] for x in range(816, 822) for y in range(800, 818)]
+            return sum(abs(a - b) for a, b in zip(pixels, pixels[1:])) / len(pixels)
+        self.assertLess(grain(new), 3)
+        self.assertGreater(grain(old), 3)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_horizon_in_the_window(self):

@@ -900,7 +900,8 @@ the look of the game: brown frames, grey panels, white knobs.
   3 to 16 mm. The table `parts` has their places in the largest art. Edges of
   the art get a thickness; the glare shield goes on along the line of sight.
 * The panel is made anew when the solid part of the picture changes, normally
-  once in a flight. This takes about 45 ms.
+  once in a flight. This takes 50 to 70 ms. It has 57,000 triangles, which take
+  0.6 to 0.7 ms for an eye of 2016x2240 on a Radeon RX 6700.
 * Everything but the picture has the light of the sun and the colours of the
   time of day.
 * The needles are ours. The runner takes the angle that the game has for each
@@ -917,6 +918,12 @@ the look of the game: brown frames, grey panels, white knobs.
   they follow the time of day. Lines were measured in the art; they are regular
   to 0.4°. The radar screen, the tape at the right of the HUD and the names of
   the buttons are not in there.
+* Plates, housings and screws are ours, too (`PLATES`, `HOUSINGS`, `SCREWS`,
+  `add_housing`). Housings stand out by 2 mm, with round edges. They have the
+  greys of the art, brightened and darkened with the white of the palette
+  (vertex colours from 2 on). Of the picture there remain the radar screen, the
+  small screen, the frame of the HUD with both dials, the striped plates, the
+  rim below the glare shield and a few buttons.
 * The game has art of 640, 832, 1024 and 1152 columns. In the smaller ones
   everything is 4 rows lower or 8 higher (`cockpit_art_shift`), and a few knobs
   and labels of the lower panel are some pixels elsewhere, which we do not
