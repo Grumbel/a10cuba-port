@@ -202,6 +202,10 @@ the default on the monitor and in the headset. For the game's own instrument
 panel on the monitor choose **Graphics > Cockpit > original** in the menu
 (**Alt+M**) or start with `--cockpit-2d`.
 
+Aircraft, vehicles, buildings and trees throw true shadows, on the ground and on each other.
+**Graphics > Shadows > flat** or `--flat-shadows` brings back the game's own, which only
+aircraft have: their outline from above, however they roll.
+
 `--opengl` ("OpenGL" in the menu) draws the polygons that the game selects
 instead. All three work in the headset as well.
 

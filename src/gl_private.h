@@ -13,8 +13,20 @@
 /* GLES 2 enums. Desktop GL 3.3 uses the same values for this subset. */
 enum {
     GL_DEPTH_BUFFER_BIT = 0x00000100,
+    GL_STENCIL_BUFFER_BIT = 0x00000400,
     GL_COLOR_BUFFER_BIT = 0x00004000,
+    GL_LESS = 0x0201,
     GL_LEQUAL = 0x0203,
+    GL_NOTEQUAL = 0x0205,
+    GL_ALWAYS = 0x0207,
+    GL_FRONT = 0x0404,
+    GL_BACK = 0x0405,
+    GL_KEEP = 0x1E00,
+    GL_REPLACE = 0x1E01,
+    GL_EQUAL = 0x0202,
+    GL_INCR_WRAP = 0x8507,
+    GL_DECR_WRAP = 0x8508,
+    GL_STENCIL_TEST = 0x0B90,
     GL_POLYGON_OFFSET_FILL = 0x8037,
     GL_SRC_ALPHA = 0x0302,
     GL_ONE_MINUS_SRC_ALPHA = 0x0303,
@@ -43,6 +55,7 @@ enum {
     GL_RGBA16F = 0x881A,
     GL_DEPTH_COMPONENT16 = 0x81A5,
     GL_DEPTH_COMPONENT24 = 0x81A6,
+    GL_DEPTH24_STENCIL8 = 0x88F0,
     GL_ARRAY_BUFFER = 0x8892,
     GL_STATIC_DRAW = 0x88E4,
     GL_STREAM_DRAW = 0x88E0,
@@ -58,6 +71,7 @@ enum {
     GL_RENDERBUFFER = 0x8D41,
     GL_COLOR_ATTACHMENT0 = 0x8CE0,
     GL_DEPTH_ATTACHMENT = 0x8D00,
+    GL_DEPTH_STENCIL_ATTACHMENT = 0x821A,
     GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
     GL_VERSION = 0x1F02,
     GL_RENDERER = 0x1F01,
@@ -78,6 +92,9 @@ typedef struct {
     void (*DepthFunc)(unsigned func);
     void (*ColorMask)(unsigned char r, unsigned char g, unsigned char b, unsigned char a);
     void (*DepthMask)(unsigned char enabled);
+    void (*StencilFunc)(unsigned func, int ref, unsigned mask);
+    void (*StencilMask)(unsigned mask);
+    void (*StencilOpSeparate)(unsigned face, unsigned stencil_fails, unsigned depth_fails, unsigned passes);
     void (*PolygonOffset)(float factor, float units);
     void (*FrontFace)(unsigned mode);
     void (*BlendFunc)(unsigned sfactor, unsigned dfactor);
@@ -179,7 +196,7 @@ struct GlView {
     unsigned smooth_fbo, smooth_colour, smooth_depth;   /* with 4 samples */
     int smooth_w, smooth_h;
     bool no_smooth;
-    bool scene_on;
+    bool scene_on, shadows;     /* thrown by the sun, instead of the game's flat ones */
     Vec3 air;                   /* the colour of the distance */
     unsigned rgb_prog;
     int u_rgb_glass[3];

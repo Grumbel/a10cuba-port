@@ -548,6 +548,34 @@ is the scene manager. It has all objects from before culling:
    canopy and the sky with `FUN_10031270`; one unused scenario class
    (`0x9af68`) has its own function.
 
+### Shadows
+
+The game has one flat polygon for each aircraft and damage state (`CShadow`), which it lays
+on the ground below. The new renderer has shadow volumes instead (setting `shadows`,
+`--flat-shadows` for the old ones). The other two renderers still have the flat ones.
+
+- `src/shadow_volume.c` makes them for all solid objects and billboards, once for each
+  moment that is shown. The meshes are not closed, so each triangle gets a closed
+  prism along the light. Walls between two of them cancel out; about the outline is left.
+  Glowing faces and markings throw none. Billboards turn to the sun for it.
+- `mark_shade` in `src/scene_gl.c` counts in the stencil the walls behind what is seen
+  (depth fail), so the eye may be in a shadow. Then terrain, markings and solid
+  objects are drawn once more where the count is not 0.
+- A face in the shade has `0.5 - 0.15 * min(3 * n . sun, 1)` of its colour instead of
+  `0.5 + 0.5 * n . sun`. Both are the same where the sun only grazes it, so there are no
+  stripes. What is not lit gets as much darker as level ground does.
+- Where there is no terrain the ground is only a band around the eye. It gets a depth
+  only while the volumes are counted. That of markings which go on for miles is
+  not exact, and they would vanish in the ground.
+- In the cockpit the game hides the own aircraft. The runner sends it with `SCENE_UNSEEN`,
+  so that its shadow is there. Its gear and weapons are missing in that one.
+- With the sun lower than 3 degrees, as at night, there are none.
+- Terrain throws no shadow and does not stop one: that of an aircraft over a ridge can also
+  be in the valley behind. Billboards have no shadows on them.
+
+On a Radeon RX 6700 at 1920x1080 they took less than 2 ms for a picture in missions 5, 8 and
+12, and 0.3 to 0.6 ms of the processor. The first varies a lot with the clock of the card.
+
 ### The own aircraft
 
 The game hides the own aircraft in a view from the seat (`FUN_100605c0`), until

@@ -63,11 +63,11 @@ int tv_gl_open(GlView *v)
     v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     v->gl.GenRenderbuffers(1, &t->depth);
     v->gl.BindRenderbuffer(GL_RENDERBUFFER, t->depth);
-    v->gl.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, SIZE, SIZE);
+    v->gl.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, SIZE, SIZE);
     v->gl.GenFramebuffers(1, &t->fbo);
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, t->fbo);
     v->gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->texture, 0);
-    v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->depth);
+    v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->depth);
     bool complete = v->gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (!complete) SDL_SetError("no picture for the small screen");

@@ -160,6 +160,7 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
     static const char *const off_on[] = {"off", "on"};
     static const char *const views[] = {"original", "OpenGL", "new renderer"};
     static const char *const cockpits[] = {"original", "3D"};
+    static const char *const shadows[] = {"flat", "true"};
     static const char *const mirrors[] = {"cockpit", "left eye", "right eye", "both eyes"};
     static const char *const headsets[] = {"off", "on", "auto"};
     char line[128];
@@ -189,7 +190,9 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
             add_setting(m, page, "3D view", SET_POLYGONS, 1, 0, 2, views);
         if (m->has_opengl && m->settings->now[SET_POLYGONS] == 2)
             add_setting(m, page, "Cockpit", SET_COCKPIT, 1, 0, 1, cockpits);
-        else
+        if (m->has_opengl && m->settings->now[SET_POLYGONS] == 2)
+            add_setting(m, page, "Shadows", SET_SHADOWS, 1, 0, 1, shadows);
+        if (!m->has_opengl)
             snprintf(add(page, "3D view")->value, 40, "original (no OpenGL 3.3)");
         add_setting(m, page, "Wait for the monitor (vsync)", SET_VSYNC, 1, 0, 1, off_on);
         break;

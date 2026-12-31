@@ -23,7 +23,10 @@ HEAD, BANDS, MARKS = 46, 21, 33
 LINE, DASHED, GLYPH, MOVES = 0, 1, 2, 0x100
 ON_FACE = 0x8000
 LIT, UNLIT, BOTH_SIDES = 0x80, 0x84, 0x81
+UNSEEN = 0x400
 AHEAD, BEHIND = (1, 0, 0, 0, 1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1)
+# Face up, and the same after a roll of 60 degrees.
+LEVEL, ROLLED = (1, 0, 0, 0, 0, 1, 0, -1, 0), (0.5, 0.866, 0, 0, 0, 1, 0.866, -0.5, 0)
 
 
 def shorts(*values):
@@ -40,7 +43,7 @@ def mesh(slot, flags, colour, normal=(0, 0, -1), size=100):
 
 
 def thing(slot, kind, x, y, z, axes=AHEAD):
-    return (struct.pack("<I", slot | kind << 16) + shorts(*(a * 16384 for a in axes)) +
+    return (struct.pack("<I", slot | kind << 16) + shorts(*(round(a * 16384) for a in axes)) +
             struct.pack("<3iI", x, y, z, 1))
 
 
@@ -49,7 +52,7 @@ def line(kind, x0, y0, x1, y1):
     return struct.pack("<I", kind) + shorts(*(16 * v + 8 for v in (x0, y0, x1, y1)))
 
 
-def scene(meshes, objects, marks=(), clouds=1, tv=(0,) * 7):
+def scene(meshes, objects, marks=(), clouds=1, tv=(0,) * 7, sun=(0, 0, -1)):
     # One colour for the sky, as in a cloud. The ground begins 0.6 below the horizon.
     sky = (struct.pack("<I", 1 | 1 << 16 | clouds << 31) + shorts(3, 0x7fff, 4, -3600) + bytes(4 * 6) +
            struct.pack("<3I", 0xffffffff, 200, 128 | 256 << 16))
@@ -57,7 +60,7 @@ def scene(meshes, objects, marks=(), clouds=1, tv=(0,) * 7):
     hud = struct.pack("<I", len(marks)) + shorts(-50, 20, 100, 60, 160, 120) + struct.pack("<9I", 3, 0, *tv)
     colours = [200 | 100 << 8 | 40 << 16 | 1 << 24, 0 | 80 << 8 | 160 << 16,
                200 | 100 << 8 | 40 << 16 | 2 << 24, 230 << 8, 100 << 16]
-    body = (shorts(*(a * 16384 for a in AHEAD)) + shorts(0, 0, -16384) +
+    body = (shorts(*(a * 16384 for a in AHEAD)) + shorts(*(16384 * a for a in sun)) +
             struct.pack("<3i", 1000, 2000, 3000) +
             struct.pack("<3I", len(colours), len(meshes), len(objects)) +
             struct.pack("<8I", 0, 256, 20 << 16, 128, 0, 128, 0, 64) + sky + hud +
@@ -136,6 +139,13 @@ def send_frames():
     elif bad == "screen":
         at = 12 + 4 * (HEAD - 5)
         second = second[:at] + bytes(4) + second[at + 4:]
+    elif bad in ("level", "rolled"):
+        # A square over a wide one, with the sun straight above.
+        second = scene([mesh(20, LIT, 0, size=1000), mesh(21, LIT, 0), mesh(22, UNLIT, 2)],
+                       [thing(20, TERRAIN, 0, -500, 1500, LEVEL),
+                        thing(21, SOLID | UNSEEN, 0, 0, 1500, ROLLED if bad == "rolled" else LEVEL),
+                        thing(21, SOLID, 400, -200, 1500, LEVEL),
+                        thing(22, SHADOW, -400, -490, 1500, LEVEL)], sun=(0, 1, 0))
     elif bad == "mark":
         second = second[:-12] + struct.pack("<I", 7) + second[-8:]
     with os.fdopen(fd, "wb") as pipe:
@@ -190,6 +200,12 @@ def check(host):
         subprocess.run([*args[:-1], clear], env=dict(env, A10_TEST_SCENE="clear"),
                        capture_output=True, timeout=15, check=True)
         _, outside = picture(clear)
+        shadows = {}
+        for name, options in ("level", ()), ("rolled", ()), ("flat", ("--flat-shadows",)):
+            cast = Path(tmp, f"{name}.bmp")
+            subprocess.run([*args[:-1], cast, *options], capture_output=True, timeout=15, check=True,
+                           env=dict(env, A10_TEST_SCENE="level" if name == "flat" else name))
+            shadows[name] = picture(cast)[1]
         broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE="nothing"), capture_output=True, timeout=15)
         assert broken.returncode > 0 and b"without a picture" in broken.stderr, broken
         whole = Path(tmp, "bare.bmp")
@@ -213,17 +229,28 @@ def check(host):
     assert all(abs(a - b) < 40 for a, b in zip(column[208], column[213])), column[205:216]
     assert greens[-1] < 90, greens
 
-    def expect(x, y, colour):
+    def expect(x, y, colour, pixel=pixel):
         actual = pixel(2 * x, 2 * y)
         assert all(abs(a - b) <= 1 for a, b in zip(actual, colour)), (x, y, colour, actual)
 
     # The game's EXE adds 25 to every channel.
     lit, plain, shade = (225, 125, 65), (25, 105, 185), (125, 75, 45)
     green, blue = (25, 255, 25), (25, 25, 125)
+    # Shadows are as wide as what throws them looks to the sun.
+    dark = (95, 60, 39)
+    for name, half in ("level", 10.7), ("rolled", 5.3), ("flat", 0):
+        for x in range(145, 176):
+            if abs(abs(x + 0.25 - 160) - half) > 1:
+                expect(x, 173, dark if abs(x + 0.25 - 160) < half else lit, shadows[name])
+        expect(160, 163, lit, shadows[name])
+        expect(203, 141, lit, shadows[name])        # it is not in its own shadow
+        expect(203, 173, lit if name == "flat" else dark, shadows[name])
+        # The game's own shadow, instead of ours.
+        expect(117, 172, (125, 75, 45) if name == "flat" else lit, shadows[name])
     expect(50, 200, green)
     expect(50, 5, green)        # not the game's cockpit
-    expect(160, 5, shade)       # but ours over a shadow
-    expect(160, 14, plain)
+    expect(160, 5, shade)       # but ours
+    expect(160, 14, green)      # over the game's own shadow, which is not drawn
     expect(160, 230, blue)      # the ground
     # A little of itself and of the game's haze, the rest is the sky.
     expect(64, 168, (55, 198, 49))
@@ -375,7 +402,7 @@ class SceneTests(unittest.TestCase):
                 [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1", *options,
                  "--screen", "1280x960", "--max-frames", "24", "--snapshot", path],
                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                for options, path in zip((["--opengl"], ["--new-renderer", "--cockpit-2d"]), paths)]
+                for options, path in zip((["--opengl"], ["--new-renderer", "--cockpit-2d", "--flat-shadows"]), paths)]
             for host in hosts:
                 self.assertEqual(host.wait(45), 0)
             (size, old), (new_size, new) = map(picture, paths)

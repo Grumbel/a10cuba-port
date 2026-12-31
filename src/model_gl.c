@@ -175,6 +175,9 @@ static int load_procs(GlView *v, int need_vao)
     LOAD(DepthFunc, "glDepthFunc");
     LOAD(ColorMask, "glColorMask");
     LOAD(DepthMask, "glDepthMask");
+    LOAD(StencilFunc, "glStencilFunc");
+    LOAD(StencilMask, "glStencilMask");
+    LOAD(StencilOpSeparate, "glStencilOpSeparate");
     LOAD(PolygonOffset, "glPolygonOffset");
     LOAD(FrontFace, "glFrontFace");
     LOAD(BlendFunc, "glBlendFunc");
@@ -372,11 +375,13 @@ static int ensure_fbo(GlView *v, int width, int height)
                      GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     tex_params(v);
     v->gl.BindRenderbuffer(GL_RENDERBUFFER, v->depth);
-    v->gl.RenderbufferStorage(GL_RENDERBUFFER, v->depth_format, width, height);
+    /* The scene also needs a stencil. */
+    v->gl.RenderbufferStorage(GL_RENDERBUFFER, v->scene ? GL_DEPTH24_STENCIL8 : v->depth_format,
+                              width, height);
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
     v->gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                                v->color, 0);
-    v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+    v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, v->scene ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
                                   GL_RENDERBUFFER, v->depth);
     status = v->gl.CheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
@@ -404,8 +409,8 @@ static bool bind_smooth(GlView *v, int width, int height)
     v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
                                   v->smooth_colour);
     v->gl.BindRenderbuffer(GL_RENDERBUFFER, v->smooth_depth);
-    v->gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, 4, v->depth_format, width, height);
-    v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+    v->gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_DEPTH24_STENCIL8, width, height);
+    v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
                                   v->smooth_depth);
     v->smooth_w = width;
     v->smooth_h = height;
@@ -1446,6 +1451,11 @@ bool gl_flight_has_cockpit(const GlView *v)
 void gl_flight_window_cockpit(GlView *v, bool on)
 {
     v->window_cockpit = on;
+}
+
+void gl_flight_shadows(GlView *v, bool on)
+{
+    v->shadows = on;
 }
 
 void gl_flight_hud_eye(GlView *v, const float matrix[16], const float glass[3],

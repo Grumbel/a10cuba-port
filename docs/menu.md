@@ -11,7 +11,7 @@ the Tactical Map, or this menu in a network arena, which has no map.
 | Save..., Load... | the [saved states](savestates.md) of this flight; Alt+S and Alt+L for a quick one |
 | Tactical map | the [map of the running mission](tactical-map.md#during-a-mission), also Esc and Alt+T |
 | Return to the cockpit | while watching another unit |
-| Graphics | full screen (also Alt+Enter), 3D view OpenGL or original, cockpit in 3D or original, vsync |
+| Graphics | full screen (also Alt+Enter), 3D view OpenGL or original, cockpit in 3D or original, shadows true or flat, vsync |
 | Sound | volume, mute |
 | Controls | keys, gamepad layout, connected gamepad |
 | Headset | [off, on or auto](renderer-vr.md#switching-while-the-game-runs), what the window shows (Ctrl+M), size of flat screens, recenter (Ctrl+R) |

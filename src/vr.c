@@ -481,9 +481,9 @@ static void attach_depth(int w, int h)
         vr.depth_w = SDL_max(w, vr.depth_w);
         vr.depth_h = SDL_max(h, vr.depth_h);
         glBindRenderbuffer(GL_RENDERBUFFER, vr.depth);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, vr.depth_w, vr.depth_h);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, vr.depth_w, vr.depth_h);
     }
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, vr.depth);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, vr.depth);
 }
 
 /* Draw into a buffer with several samples in each pixel until resolve(). It
@@ -502,8 +502,8 @@ static int bind_smooth(int w, int h, GLenum format)
         for (int i = 0; i < 2; ++i) {
             glBindRenderbuffer(GL_RENDERBUFFER, buffers[i]);
             glRenderbufferStorageMultisample(GL_RENDERBUFFER, vr.samples,
-                                             i ? GL_DEPTH_COMPONENT24 : format, vr.smooth_w, vr.smooth_h);
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, i ? GL_DEPTH_ATTACHMENT : GL_COLOR_ATTACHMENT0,
+                                             i ? GL_DEPTH24_STENCIL8 : format, vr.smooth_w, vr.smooth_h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, i ? GL_DEPTH_STENCIL_ATTACHMENT : GL_COLOR_ATTACHMENT0,
                                       GL_RENDERBUFFER, buffers[i]);
         }
         if (vr.samples < 2 || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -550,7 +550,7 @@ static int draw_world(int index, int scene)
         int ok = gl_flight_eye(
             vr.flight, eye->width, eye->height, vr.box->palette,
             vr.box->world[index].words, words) == 0;
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         return ok;
     }
@@ -757,7 +757,7 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
         glDisable(GL_TEXTURE_2D);
         int ok = draw_scene(i, width);
         if (!smooth)
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
         if (!ok) return 0;
         glEnable(GL_TEXTURE_2D);
     }

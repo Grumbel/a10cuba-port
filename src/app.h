@@ -50,7 +50,7 @@ enum { SAVE_NEW = -1, SAVE_QUICK = -2 };
 extern struct app app;
 
 struct app_options {
-    bool fullscreen, opengl, original, scene, cockpit, flat_cockpit, no_vr;
+    bool fullscreen, opengl, original, scene, cockpit, flat_cockpit, shadows, flat_shadows, no_vr;
     int width, height;          /* window size, 0: from the settings */
     int fallback_width, fallback_height;
     const char *script;

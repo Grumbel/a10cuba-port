@@ -52,6 +52,8 @@ static int usage(const char *program, int status)
             "                     where available)\n"
             "  --cockpit-3d       the cockpit in 3D, with the new renderer (default)\n"
             "  --cockpit-2d       the game's own cockpit in the window\n"
+            "  --shadows          true shadows, with the new renderer (default)\n"
+            "  --flat-shadows     the game's own, the outline of an aircraft from above\n"
             "  --opengl           draw the polygons that the game selects in OpenGL\n"
             "  --original         the game's own 3D view\n"
             "  --stereo           side-by-side views (default 1280x480, scale 1)\n"
@@ -462,6 +464,8 @@ int main(int argc, char **argv)
             else if (!strcmp(a, "--new-renderer")) options.scene = options.opengl = true;
             else if (!strcmp(a, "--cockpit-3d")) options.cockpit = true;
             else if (!strcmp(a, "--cockpit-2d")) options.flat_cockpit = true;
+            else if (!strcmp(a, "--shadows")) options.shadows = true;
+            else if (!strcmp(a, "--flat-shadows")) options.flat_shadows = true;
             else if (!strcmp(a, "--stereo")) stereo = true;
             else if (!strcmp(a, "--fullscreen")) options.fullscreen = true;
             else if (!strcmp(a, "--plan")) game.plan = true;

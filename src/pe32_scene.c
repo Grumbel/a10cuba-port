@@ -363,11 +363,17 @@ static void read_tv(const u8 *image, const u8 *view, const u8 *tv, const u8 *pix
     head[SCENE_TV_SLEW] = load(aircraft + TV_SLEW);
 }
 
-/* The aircraft with the camera at the pilot's eye (FUN_1000e8c0), or 0. */
-static const u8 *from_seat(const u8 *image, const u8 *view)
+/* The aircraft that is seen from its cockpit, or 0. */
+static const u8 *seat_aircraft(const u8 *view)
 {
     const u8 *seat = pointer(view + VIEW_PANEL) ? pointer(view + VIEW_SEAT) : 0;
-    const u8 *aircraft = seat ? pointer(seat + SEAT_AIRCRAFT) : 0, *pose = aircraft + OBJECT_POSE;
+    return seat ? pointer(seat + SEAT_AIRCRAFT) : 0;
+}
+
+/* The same if the camera is at the pilot's eye (FUN_1000e8c0). */
+static const u8 *from_seat(const u8 *image, const u8 *view)
+{
+    const u8 *aircraft = seat_aircraft(view), *pose = aircraft + OBJECT_POSE;
     if (!aircraft) return 0;
     for (u32 i = 0; i < 3; ++i) {
         s32 sum = 0x2000;
@@ -417,7 +423,8 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, 
                      (colour[3] & 1 ? SCENE_GLOW : 0) | ((colour[3] & 3) == 1 ? SCENE_LAMP : 0);
     }
     read_sky(image, scenario, head);
-    const u8 *own_aircraft = from_seat(image, view);
+    const u8 *own_aircraft = from_seat(image, view), *seat = seat_aircraft(view);
+    int seen = 0;
     for (u32 flat = 0; flat < 2; ++flat) {
         u32 left = load16(camera + (flat ? FLAT_COUNT : SOLID_COUNT));
         const u8 *list = pointer(camera + (flat ? FLAT_LIST : SOLID_LIST));
@@ -434,10 +441,15 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, 
                                   class == TERRAIN_CLASS ? SCENE_TERRAIN : SCENE_SOLID);
             if (!out) continue;
             read_pose(image, object, out);
+            seen |= object == seat;
             if (flat || !own_aircraft) continue;
             if (object == own_aircraft) out[0] |= SCENE_OWN << 16;
             else if (joint && pointer(joint + JOINT_WHOLE) == own_aircraft) out[0] |= SCENE_OWN_LOAD << 16;
         }
+    }
+    if (seat && !seen) {
+        u32 *out = add_object(image, seat, SCENE_SOLID | SCENE_UNSEEN);
+        if (out) read_pose(image, seat, out);
     }
     for (u32 k = 0; k < 2; ++k) {
         u32 *out = cockpits[k] ? add_object(image, cockpits[k], k ? SCENE_CANOPY : SCENE_SHELL) : 0;

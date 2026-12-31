@@ -80,6 +80,8 @@ bool gl_flight_infrared(const GlView *view);
 bool gl_flight_has_cockpit(const GlView *view);
 /* The same in the window, which has a panel of its own. */
 void gl_flight_window_cockpit(GlView *view, bool on);
+/* Whether the scene has shadows of everything instead of the game's flat ones. */
+void gl_flight_shadows(GlView *view, bool on);
 /* Draw the picture of the small screen for the present time, before the eyes.
  * True if it belongs over the game's panel, which has nothing there: left from
  * the middle, top, width and height in its pixels, and what is cut off the

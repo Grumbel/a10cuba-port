@@ -5,6 +5,7 @@
 #include "live_frame.h"
 #include "scene_frame.h"
 #include "scene_motion.h"
+#include "shadow_volume.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -20,6 +21,7 @@ typedef struct {
     unsigned vbo;
     int triangle_verts, points;
     float radius;               /* around the origin of the model */
+    struct shadow_mesh shadow;  /* what the sun does not go through */
 } SceneMesh;
 
 typedef struct {
@@ -28,11 +30,19 @@ typedef struct {
     float axes[9], place[3];    /* the position relative to the last camera */
     float old_axes[9], old_place[3];    /* a step before, also to the last camera */
     int own;                    /* SCENE_OWN or SCENE_OWN_LOAD */
+    bool unseen;                /* only its shadow is to be drawn */
     struct scene_rigid rigid;   /* of those, from the eye in the space of the aircraft */
 } SceneObject;
 
 struct SceneGl {
     unsigned prog, colour_tex;
+    /* The volumes of all shadows at TIME, from the camera in the axes of the world. */
+    unsigned shadow_prog, shadow_vbo;
+    int u_shadow_model, u_shadow_focal, u_shadow_origin, u_shadow_scale, u_shade;
+    struct shadow_volume shadow;
+    bool shadow_ready;
+    Vec3 lens[3];               /* the uniforms origin, focal and scale */
+    const uint32_t *colour_words;       /* while reading a message */
     int u_model, u_hull, u_haze, u_height, u_mark, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points,
         u_world, u_place, u_blue, u_sky_top, u_glow, u_day_sun, u_through[3], u_glass, u_glass2;
     SceneMesh meshes[SCENE_SLOTS];
@@ -68,8 +78,8 @@ static const char *SCENE_VS =
     "layout(location=1) in vec3 a_normal;\n"
     "layout(location=2) in vec2 a_face;\n"
     "uniform mat4 model;\n"
-    "uniform vec3 focal, origin, scale, sun, gain, shift, glow_gain, glow_shift;\n"
-    "uniform float points;\n"
+    "uniform vec3 focal, origin, scale, sun, day_sun, gain, shift, glow_gain, glow_shift;\n"
+    "uniform float points, shade;\n"
     "uniform sampler2D colours;\n"
     "uniform mat4 world;\n"          /* from the eye, only turned */
     "out vec3 ray;\n"
@@ -90,8 +100,12 @@ static const char *SCENE_VS =
     "  vec4 base = texelFetch(colours, ivec2(int(a_face.x), 0), 0);\n"
     "  bool glows = base.a < 0.2;\n"
     "  glow = !glows ? 0.0 : base.a > 0.0 ? 2.0 : 1.0;\n"
-    "  if ((flags & 1) != 0 && base.a > 0.9)\n"
-    "    base.rgb *= 0.5 + 0.5 * max(dot(a_normal, sun), 0.0);\n"
+    "  bool lit = (flags & 1) != 0 && base.a > 0.9;\n"
+    "  float light = max(lit ? dot(a_normal, sun) : day_sun.y, 0.0);\n"
+    "  if (lit) base.rgb *= 0.5 + 0.5 * light;\n"
+    /* What faces away from the sun looks alike in a shadow, so that a volume may
+     * begin anywhere on it. Where the sun was missing the shade is deeper. */
+    "  if (shade > 0.5 && !glows) base.rgb *= (0.5 - 0.15 * min(3.0 * light, 1.0)) / (0.5 + 0.5 * light);\n"
     "  colour = base.rgb * (glows ? glow_gain : gain) + (glows ? glow_shift : shift);\n"
     "  vec2 xy = eye.xy * focal.xy + origin.xy * eye.z;\n"
     "  gl_Position = vec4(xy * scale.xy + vec2(-eye.z, eye.z), eye.z - 2.0 * focal.z, eye.z);\n"
@@ -157,7 +171,30 @@ static const char *SCENE_FS =
     "  if (all(greaterThan(eye * mat3(glass), vec3(0.0))) && all(greaterThan(eye * mat3(glass2), vec3(0.0))))\n"
     "    c = ((glow > 1.5 ? through_lamp : glow > 0.5 ? through_glow : through) * vec4(c, 1.0)).rgb;\n"
     "  frag_color = vec4(c, 1.0 - mark * glow);\n"
-    "  gl_FragDepth = log2(1.0 + eye.z * bias * above) / 24.0;\n"
+    /* The ground is a band around the eye: find where it really is. */
+    "  float far = height > 0.0 ? eye.z * height / max(-ray.y, 1e-6) : eye.z;\n"
+    "  gl_FragDepth = log2(1.0 + far * bias * above) / 24.0;\n"
+    "}\n";
+
+/* The volumes end up only in the stencil. A little too far, so that they begin
+ * behind the faces that throw the shadows. */
+static const char *SHADOW_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 a_pos;\n"
+    "uniform mat4 model;\n"
+    "uniform vec3 focal, origin, scale;\n"
+    "out float depth;\n"
+    "void main() {\n"
+    "  vec3 eye = (model * vec4(a_pos, 1.0)).xyz;\n"
+    "  vec2 xy = eye.xy * focal.xy + origin.xy * eye.z;\n"
+    "  depth = eye.z;\n"
+    "  gl_Position = vec4(xy * scale.xy + vec2(-eye.z, eye.z), eye.z - 2.0 * focal.z, eye.z);\n"
+    "}\n";
+static const char *SHADOW_FS =
+    "#version 330 core\n"
+    "in float depth;\n"
+    "void main() {\n"
+    "  gl_FragDepth = log2(1.0 + depth * 1.0004) / 24.0;\n"
     "}\n";
 
 int scene_gl_open(GlView *v)
@@ -195,6 +232,13 @@ int scene_gl_open(GlView *v)
     s->u_through[SCENE_SHINING] = gl_uniform(v, s->prog, "through_lamp");
     s->u_glass = gl_uniform(v, s->prog, "glass");
     s->u_glass2 = gl_uniform(v, s->prog, "glass2");
+    s->u_shade = gl_uniform(v, s->prog, "shade");
+    if (gl_link(v, SHADOW_VS, SHADOW_FS, NULL, 0, &s->shadow_prog) != 0) return -1;
+    s->u_shadow_model = gl_uniform(v, s->shadow_prog, "model");
+    s->u_shadow_focal = gl_uniform(v, s->shadow_prog, "focal");
+    s->u_shadow_origin = gl_uniform(v, s->shadow_prog, "origin");
+    s->u_shadow_scale = gl_uniform(v, s->shadow_prog, "scale");
+    v->gl.GenBuffers(1, &s->shadow_vbo);
     v->gl.GenTextures(1, &s->colour_tex);
     v->gl.GenBuffers(1, &s->sky_vbo);
     return gl_ok(v, "scene setup");
@@ -204,8 +248,13 @@ void scene_gl_close(GlView *v)
 {
     struct SceneGl *s = v->scene;
     if (!s) return;
-    for (int i = 0; i < SCENE_SLOTS; ++i)
+    for (int i = 0; i < SCENE_SLOTS; ++i) {
         if (s->meshes[i].vbo) v->gl.DeleteBuffers(1, &s->meshes[i].vbo);
+        shadow_mesh_free(&s->meshes[i].shadow);
+    }
+    if (s->shadow_vbo) v->gl.DeleteBuffers(1, &s->shadow_vbo);
+    if (s->shadow_prog) v->gl.DeleteProgram(s->shadow_prog);
+    shadow_volume_free(&s->shadow);
     if (s->sky_vbo) v->gl.DeleteBuffers(1, &s->sky_vbo);
     if (s->prog) v->gl.DeleteProgram(s->prog);
     if (s->colour_tex) v->gl.DeleteTextures(1, &s->colour_tex);
@@ -296,7 +345,9 @@ static unsigned read_mesh(GlView *v, const uint32_t *words, unsigned left)
         }
     }
     SceneVert *data = ok ? malloc((size_t)(3 * made->ntris + ndots + 1) * sizeof *data) : NULL;
-    if (data) {
+    Vec3 *casters = ok ? malloc((size_t)(3 * made->ntris + 1) * sizeof *casters) : NULL;
+    int ncasters = 0;
+    if (data && casters) {
         for (int t = 0; t < made->ntris; ++t) {
             const Tri *tri = &made->tris[t];
             unsigned f = (unsigned)tri->color.r, flags = records[2 * f] & 0xffff;
@@ -306,6 +357,10 @@ static unsigned read_mesh(GlView *v, const uint32_t *words, unsigned left)
             for (int k = 0; k < 3; ++k)
                 data[3 * t + k] = make_vert(made->verts[corner[k]], normals, f,
                                             records[2 * f + 1] & 0xffff, ours);
+            /* Fire throws none, and markings none besides that of their face. */
+            const unsigned colour = records[2 * f + 1] & 0xffff;
+            if ((flags & SCENE_ON_FACE) || (s->colour_words[colour] & SCENE_GLOW)) continue;
+            for (int k = 0; k < 3; ++k) casters[ncasters++] = made->verts[corner[k]];
         }
         memcpy(data + 3 * made->ntris, dots, (size_t)ndots * sizeof *dots);
         if (!mesh->vbo) v->gl.GenBuffers(1, &mesh->vbo);
@@ -315,10 +370,12 @@ static unsigned read_mesh(GlView *v, const uint32_t *words, unsigned left)
         mesh->triangle_verts = 3 * made->ntris;
         mesh->points = ndots;
         mesh->radius = sqrtf(reach);
+        if (!shadow_mesh_make(&mesh->shadow, casters, ncasters / 3)) ok = bad("out of memory");
     } else if (ok) {
         ok = bad("out of memory");
     }
     free(data);
+    free(casters);
     free(dots);
     free(corners);
     return ok ? total : 0;
@@ -552,6 +609,7 @@ static void read_motion(struct SceneGl *s, const uint32_t *words)
 
 static void set_time(struct SceneGl *s, float time)
 {
+    s->shadow_ready &= time == s->time;
     s->time = time;
     if (time == 1) memcpy(s->eye_camera, s->camera, sizeof s->camera);
     else scene_mix_axes(s->old_camera, s->camera, time, s->eye_camera);
@@ -571,6 +629,7 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
     s->count_before = s->count;
     s->objects = spare;
     s->count = 0;
+    s->shadow_ready = false;
     if (count < SCENE_HEAD || words[SCENE_COLOURS] > SCENE_COLOUR_LIMIT ||
         words[SCENE_MESHES] > SCENE_SLOTS || words[SCENE_OBJECTS] > SCENE_WORD_LIMIT ||
         words[SCENE_COLOURS] > count - SCENE_HEAD) {
@@ -591,6 +650,11 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
     /* Alpha: 255 if the sun lights it, 0 if it glows, a little more if that is a lamp. */
     unsigned char texels[SCENE_COLOUR_LIMIT * 4] = {0};
     unsigned colours = words[SCENE_COLOURS], at = SCENE_HEAD;
+    /* Faces with a colour beyond them are black. */
+    static uint32_t colour_words[1 << 16];
+    memset(colour_words, 0, sizeof colour_words);
+    memcpy(colour_words, words + at, colours * sizeof *words);
+    s->colour_words = colour_words;
     for (unsigned i = 0; i < colours; ++i, ++at) {
         for (int k = 0; k < 3; ++k) texels[4 * i + k] = (unsigned char)(words[at] >> 8 * k);
         texels[4 * i + 3] = words[at] & SCENE_LIT ? 255 : words[at] & SCENE_LAMP ? 20 :
@@ -625,6 +689,7 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
         o->mesh = words[at] & 0xffff;
         o->kind = words[at] >> 16 & 0xff;
         o->own = words[at] >> 16 & (SCENE_OWN | SCENE_OWN_LOAD);
+        o->unseen = words[at] >> 16 & SCENE_UNSEEN;
         o->rigid = (struct scene_rigid){0};
         if (o->mesh >= SCENE_SLOTS || o->kind >= SCENE_KINDS) {
             bad("object");
@@ -654,14 +719,10 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
  * vr.c draws 75 cm ahead. */
 static const float SHELL_SIZE = 1 / 3.0f;
 
-/* From the model to the eye, in columns. */
-static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[16])
+/* The axes and the position relative to the camera, at the time that is shown. */
+static void object_pose(const struct SceneGl *s, const SceneObject *o, float turned[9], float p[3])
 {
-    static const float upright[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-    /* These have a camera, no axes. */
-    int shell = o->kind == SCENE_SHELL || o->kind == SCENE_CANOPY;
-    float turned[9], p[3];
-    if (s->time == 1) memcpy(turned, o->axes, sizeof turned);
+    if (s->time == 1) memcpy(turned, o->axes, sizeof o->axes);
     else scene_mix_axes(o->old_axes, o->axes, s->time, turned);
     for (int i = 0; i < 3; ++i) {
         p[i] = o->old_place[i] + s->time * (o->place[i] - o->old_place[i]);
@@ -681,8 +742,18 @@ static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[
     }
     if (o->kind == SCENE_HILL) {
         float far = fmaxf(hypotf(p[0], p[2]), 1), x = p[0] / far, z = p[2] / far;
-        memcpy(turned, (float[9]){z, 0, -x, 0, 1, 0, x, 0, z}, sizeof turned);
+        memcpy(turned, (float[9]){z, 0, -x, 0, 1, 0, x, 0, z}, sizeof o->axes);
     }
+}
+
+/* From the model to the eye, in columns. */
+static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[16])
+{
+    static const float upright[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    /* These have a camera, no axes. */
+    int shell = o->kind == SCENE_SHELL || o->kind == SCENE_CANOPY;
+    float turned[9], p[3];
+    object_pose(s, o, turned, p);
     const float *c = shell ? turned : s->eye_camera, *axes = shell ? upright : turned;
     memset(m, 0, 16 * sizeof *m);
     for (int row = 0; row < 3; ++row, c += 3) {
@@ -717,7 +788,7 @@ static void draw_kinds(GlView *v, unsigned kinds, float bias)
     for (int i = 0; i < s->count; ++i) {
         const SceneObject *o = &s->objects[i];
         const SceneMesh *mesh = &s->meshes[o->mesh];
-        if (!(kinds >> o->kind & 1) || !mesh->vbo) continue;
+        if (!(kinds >> o->kind & 1) || !mesh->vbo || o->unseen) continue;
         float m[16];
         model_matrix(s, o, m);
         if (m[14] + mesh->radius <= 0) continue;    /* behind the eye */
@@ -761,6 +832,14 @@ static void draw_sky_part(GlView *v, int first, int count)
     if (count) v->gl.DrawArrays(GL_TRIANGLES, first, count);
 }
 
+static void draw_ground(GlView *v)
+{
+    const struct SceneGl *s = v->scene;
+    v->gl.Uniform1f(s->u_height, fmaxf(s->place[1] + s->eye_moved[1], 1));
+    draw_sky_part(v, s->sky_verts + s->sun_verts, s->ground_verts);
+    v->gl.Uniform1f(s->u_height, 0);
+}
+
 /* In the order of the game, but the ground covers the feet of the hills. */
 static void draw_sky(GlView *v)
 {
@@ -777,9 +856,7 @@ static void draw_sky(GlView *v)
     draw_kinds(v, 1u << SCENE_HILL, 1);
     v->gl.Uniform1f(s->u_haze, -1);
     v->gl.Uniform3f(s->u_air, s->air.x, s->air.y, s->air.z);
-    v->gl.Uniform1f(s->u_height, fmaxf(s->place[1] + s->eye_moved[1], 1));
-    draw_sky_part(v, s->sky_verts + s->sun_verts, s->ground_verts);
-    v->gl.Uniform1f(s->u_height, 0);
+    draw_ground(v);
 }
 
 /* The place and the light of the air. */
@@ -839,10 +916,118 @@ static void use_glass(GlView *v, const float planes[6][3])
     }
 }
 
+static const float GROUND_BIAS = 1.0006f;
+
+/* The volumes of all shadows. Terrain throws none. */
+static void make_shadows(GlView *v)
+{
+    struct SceneGl *s = v->scene;
+    const Vec3 sun = {s->sun[0], s->sun[1], s->sun[2]};
+    const float height = (float)s->place[1] + s->eye_moved[1];
+    /* No terrain is below 0, but the depth of the ground is a little. */
+    const float bottom = -height - 100 - 2 * (GROUND_BIAS - 1) * fmaxf(height, 0);
+    /* In a wood all trees turn to the camera. The sun sees them just as wide. */
+    const float side = fmaxf(hypotf(sun.x, sun.z), 1e-3f), x = -sun.x / side, z = -sun.z / side;
+    const float to_sun[9] = {z, 0, -x, 0, 1, 0, x, 0, z};
+    if (s->shadow_ready) return;
+    s->shadow_ready = true;
+    s->shadow.count = 0;
+    for (int i = 0; i < s->count; ++i) {
+        const SceneObject *o = &s->objects[i];
+        const SceneMesh *mesh = &s->meshes[o->mesh];
+        if ((o->kind != SCENE_SOLID && o->kind != SCENE_BILLBOARD) || !mesh->shadow.ntris) continue;
+        float axes[9], p[3];
+        object_pose(s, o, axes, p);
+        /* Not even a dot of the headset or a small screen that is enlarged. */
+        if (mesh->radius < 2e-4f * hypotf(hypotf(p[0], p[1]), p[2])) continue;
+        if (!shadow_volume_add(&s->shadow, &mesh->shadow, o->kind == SCENE_BILLBOARD ? to_sun : axes, p,
+                               sun, 2, bottom)) {
+            s->shadow.count = 0;
+            break;
+        }
+    }
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, s->shadow_vbo);
+    v->gl.BufferData(GL_ARRAY_BUFFER, s->shadow.count * (ptrdiff_t)sizeof *s->shadow.verts,
+                     s->shadow.verts, GL_STREAM_DRAW);
+}
+
+static void stencil_ops(GlView *v, unsigned front, unsigned back, unsigned passes)
+{
+    v->gl.StencilOpSeparate(GL_FRONT, GL_KEEP, front, passes);
+    v->gl.StencilOpSeparate(GL_BACK, GL_KEEP, back, passes);
+}
+
+/* In the stencil: how many volumes a pixel is in, and whether only the ground is there. */
+enum { SHADE_BITS = 0x7f, GROUND_BIT = 0x80 };
+
+static void draw_volumes(GlView *v)
+{
+    const struct SceneGl *s = v->scene;
+    SceneObject world = {.kind = SCENE_SOLID, .axes = {1, 0, 0, 0, 1, 0, 0, 0, 1},
+                         .old_axes = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
+    float m[16];
+    /* Where the camera is at this time. */
+    memcpy(world.place, s->eye_moved, sizeof world.place);
+    memcpy(world.old_place, s->eye_moved, sizeof world.old_place);
+    model_matrix(s, &world, m);
+    v->gl.UseProgram(s->shadow_prog);
+    v->gl.Uniform3f(s->u_shadow_origin, s->lens[0].x, s->lens[0].y, s->lens[0].z);
+    v->gl.Uniform3f(s->u_shadow_focal, s->lens[1].x, s->lens[1].y, s->lens[1].z);
+    v->gl.Uniform3f(s->u_shadow_scale, s->lens[2].x, s->lens[2].y, s->lens[2].z);
+    v->gl.UniformMatrix4fv(s->u_shadow_model, 1, 0, m);
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, s->shadow_vbo);
+    v->gl.VertexAttribPointer(0, 3, GL_FLOAT, 0, (int)sizeof(Vec3), (const void *)0);
+    v->gl.DisableVertexAttribArray(1);
+    v->gl.DisableVertexAttribArray(2);
+    v->gl.DrawArrays(GL_TRIANGLES, 0, s->shadow.count);
+    v->gl.EnableVertexAttribArray(1);
+    v->gl.EnableVertexAttribArray(2);
+    v->gl.UseProgram(s->prog);
+}
+
+/* Mark in the stencil what is in the shade, if anything throws one. The depth of terrain
+ * and solid objects is there already, and no colours are written. What is behind a
+ * face counts, so that the eye may be in a shadow, too. */
+static bool mark_shade(GlView *v)
+{
+    const struct SceneGl *s = v->scene;
+    if (s->sun[1] < 0.05f) return false;
+    make_shadows(v);
+    if (!s->shadow.count) return false;
+    v->gl.Clear(GL_STENCIL_BUFFER_BIT);
+    v->gl.Enable(GL_STENCIL_TEST);
+    /* Without terrain only the ground can show a shadow. It has a depth just for this:
+     * that of markings that go on for miles is not exact, and they would vanish in it. */
+    v->gl.StencilFunc(GL_ALWAYS, GROUND_BIT, 0xff);
+    stencil_ops(v, GL_KEEP, GL_KEEP, GL_REPLACE);
+    v->gl.Uniform1f(s->u_bias, GROUND_BIAS);
+    draw_ground(v);
+
+    v->gl.DepthMask(0);
+    v->gl.DepthFunc(GL_LESS);
+    v->gl.StencilMask(SHADE_BITS);
+    stencil_ops(v, GL_DECR_WRAP, GL_INCR_WRAP, GL_KEEP);
+    draw_volumes(v);
+
+    v->gl.DepthMask(1);
+    v->gl.DepthFunc(GL_ALWAYS);
+    v->gl.StencilFunc(GL_EQUAL, GROUND_BIT, GROUND_BIT);
+    stencil_ops(v, GL_KEEP, GL_KEEP, GL_KEEP);
+    v->gl.Uniform1f(s->u_bias, 1e10f);      /* as far as the empty buffer */
+    draw_ground(v);
+    v->gl.StencilMask(0xff);
+    v->gl.DepthFunc(GL_LEQUAL);
+    v->gl.Disable(GL_STENCIL_TEST);
+    return true;
+}
+
 /* The colours for what use_view has set up. */
 static void draw_scene(GlView *v, float points)
 {
     struct SceneGl *s = v->scene;
+    v->gl.Uniform3f(s->u_origin, s->lens[0].x, s->lens[0].y, s->lens[0].z);
+    v->gl.Uniform3f(s->u_focal, s->lens[1].x, s->lens[1].y, s->lens[1].z);
+    v->gl.Uniform3f(s->u_scale, s->lens[2].x, s->lens[2].y, s->lens[2].z);
     v->gl.Uniform1f(s->u_mark, s->eye ? 0 : 0.25f);
     v->gl.Uniform3f(s->u_gain, s->gain[0].x, s->gain[0].y, s->gain[0].z);
     v->gl.Uniform3f(s->u_shift, s->shift[0].x, s->shift[0].y, s->shift[0].z);
@@ -864,12 +1049,27 @@ static void draw_scene(GlView *v, float points)
     const unsigned solids = 1u << SCENE_SOLID | 1u << SCENE_BILLBOARD;
     v->gl.ColorMask(0, 0, 0, 0);
     draw_kinds(v, solids | 1u << SCENE_TERRAIN, 1.0002f);
-    v->gl.ColorMask(1, 1, 1, 1);
+    const bool shade = v->shadows && mark_shade(v);
     v->gl.DepthMask(0);
+    v->gl.ColorMask(1, 1, 1, 1);
     draw_kinds(v, 1u << SCENE_TERRAIN, 1.0f);
     draw_kinds(v, 1u << SCENE_FLAT, 0.9998f);
-    draw_kinds(v, 1u << SCENE_SHADOW, 0.9996f);
+    if (!v->shadows) draw_kinds(v, 1u << SCENE_SHADOW, 0.9996f);
     draw_kinds(v, solids, 1.0f);
+    if (shade) {
+        /* The same again, darker. Smoke and trees stay as they are: they turn
+         * to the eye, so that the place of a shadow on them is wrong. */
+        v->gl.Enable(GL_STENCIL_TEST);
+        v->gl.StencilFunc(GL_NOTEQUAL, 0, SHADE_BITS);
+        v->gl.Uniform1f(s->u_shade, 1);
+        v->gl.Uniform1f(s->u_bias, 1);
+        draw_ground(v);
+        draw_kinds(v, 1u << SCENE_TERRAIN, 1.0f);
+        draw_kinds(v, 1u << SCENE_FLAT, 0.9998f);
+        draw_kinds(v, 1u << SCENE_SOLID, 1.0f);
+        v->gl.Uniform1f(s->u_shade, 0);
+        v->gl.Disable(GL_STENCIL_TEST);
+    }
     v->gl.DepthMask(1);
 }
 
@@ -943,10 +1143,10 @@ int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view)
     v->gl.UseProgram(s->prog);
     use_cockpit_glass(v, &eye, cockpit ? find_kind(s, SCENE_CANOPY) : NULL, false);
     /* As in flight_scene. */
-    v->gl.Uniform3f(s->u_origin, left, top, 0);
+    s->lens[0] = (Vec3){left, top, 0};
     /* Things come closer than the game's near plane, such as the runway. */
-    v->gl.Uniform3f(s->u_focal, fx, fy, near_z * 0.25f);
-    v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
+    s->lens[1] = (Vec3){fx, fy, near_z * 0.25f};
+    s->lens[2] = (Vec3){2.0f / (float)width, -2.0f / (float)height, 0};
     draw_scene(v, v->fbo_h / 480.0f);
     if (cockpit) {
         /* The world shakes, the panel stays where the mouse finds it. */
@@ -965,9 +1165,9 @@ static void use_eye(GlView *v, const GlEye *eye)
 {
     struct SceneGl *s = v->scene;
     v->gl.UseProgram(s->prog);
-    v->gl.Uniform3f(s->u_origin, -eye->left, eye->up, 0);
-    v->gl.Uniform3f(s->u_focal, 1, -1, 0.25f);
-    v->gl.Uniform3f(s->u_scale, 2 / (eye->right - eye->left), -2 / (eye->up - eye->down), 0);
+    s->lens[0] = (Vec3){-eye->left, eye->up, 0};
+    s->lens[1] = (Vec3){1, -1, 0.25f};
+    s->lens[2] = (Vec3){2 / (eye->right - eye->left), -2 / (eye->up - eye->down), 0};
     s->eye = eye;
 }
 

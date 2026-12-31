@@ -208,6 +208,9 @@ static void apply_setting(enum setting key)
         if (app.audio) SDL_SetAudioStreamGain(app.audio, app.settings.now[SET_MUTE] ? 0 : level * level);
         break;
     }
+    case SET_SHADOWS:
+        if (app.gl) gl_flight_shadows(app.gl, value != 0);
+        break;
     case SET_VR_MIRROR:
         vr_set_mirror((enum vr_mirror)value);
         break;
@@ -263,6 +266,8 @@ bool app_open(const struct app_options *o)
     if (o->scene) settings_override(&app.settings, SET_POLYGONS, 2);
     if (o->cockpit) settings_override(&app.settings, SET_COCKPIT, 1);
     if (o->flat_cockpit) settings_override(&app.settings, SET_COCKPIT, 0);
+    if (o->shadows) settings_override(&app.settings, SET_SHADOWS, 1);
+    if (o->flat_shadows) settings_override(&app.settings, SET_SHADOWS, 0);
     int w = o->width ? o->width : set[SET_WINDOW_WIDTH] ? set[SET_WINDOW_WIDTH] : o->fallback_width;
     int h = o->width ? o->height : set[SET_WINDOW_HEIGHT] ? set[SET_WINDOW_HEIGHT] : o->fallback_height;
     if (set[SET_FULLSCREEN]) flags |= SDL_WINDOW_FULLSCREEN;
@@ -272,6 +277,7 @@ bool app_open(const struct app_options *o)
     app.window = SDL_CreateWindow("A-10 Cuba!", w, h, flags | SDL_WINDOW_OPENGL);
     app.renderer = app.window ? SDL_CreateRenderer(app.window, "opengl") : NULL;
     app.gl = app.renderer ? gl_flight_open(app.window, true) : NULL;
+    apply_setting(SET_SHADOWS);
     if (app.gl) {
         fprintf(stderr, "OpenGL flight: %s\n", gl_view_detail(app.gl));
     } else {

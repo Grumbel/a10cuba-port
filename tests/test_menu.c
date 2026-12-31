@@ -22,6 +22,7 @@ int main(void)
     settings_load(&settings, NULL);
     /* The new renderer with the cockpit in 3D. */
     assert(settings.now[SET_POLYGONS] == 2 && settings.now[SET_COCKPIT] == 1);
+    assert(settings.now[SET_SHADOWS] == 1);
     menu_open(&menu);
     menu_draw(&menu);
     assert(menu.pixels[sizeof menu.pixels / sizeof *menu.pixels / 2 +
