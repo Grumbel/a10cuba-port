@@ -32,6 +32,7 @@ enum {
     GL_R8 = 0x8229,
     GL_RGBA = 0x1908,
     GL_NEAREST = 0x2600,
+    GL_LINEAR = 0x2601,
     GL_TEXTURE_MAG_FILTER = 0x2800,
     GL_TEXTURE_MIN_FILTER = 0x2801,
     GL_TEXTURE_WRAP_S = 0x2802,
@@ -160,6 +161,7 @@ struct GlView {
     Vec3 ground;
     GlMesh stream;
     struct SceneGl *scene;      /* scene_gl.c */
+    struct HudGl *hud;
     bool scene_on;
     Vec3 air;                   /* the colour of the distance */
     unsigned rgb_prog;
@@ -219,5 +221,21 @@ void scene_gl_time(GlView *v, double now);
 /* From a colour in the open to the same behind the HUD's glass. In what
  * scene_gl_draw has drawn, glowing colours have an alpha of 0.75. */
 void scene_gl_glass(const GlView *v, bool glow, float *gain, float shift[3]);
+/* In columns of a 4x4 matrix, from what the camera of the last message sees to
+ * what it sees at the time that is shown. */
+void scene_gl_turn(const GlView *v, float turn[16]);
+
+/* The head-up display of the same message (hud_gl.c). */
+int hud_gl_open(GlView *v);
+void hud_gl_close(GlView *v);
+/* Returns how many of the words the marks had, or -1. */
+int hud_gl_read(GlView *v, const uint32_t *head, const uint32_t *words, unsigned count);
+/* Draw it over a picture of the game's size. */
+void hud_gl_draw(GlView *v, int width, int height, const unsigned char *palette);
+/* The same for the headset. The matrix, in columns, takes a direction (right,
+ * up, 1) of the seat. GLASS is how far the display is from its place for an
+ * eye in the middle, in distances of the glass. */
+void hud_gl_draw_eye(GlView *v, const float matrix[16], const float glass[3],
+                     const unsigned char *palette);
 
 #endif

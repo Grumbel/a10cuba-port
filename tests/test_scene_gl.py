@@ -19,7 +19,8 @@ os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
 
 LIVE, SCENE = 0xa10f0005, 0xa10f0007
 TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, SHELL, CANOPY, HILL, STARS = range(9)
-HEAD, BANDS = 33, 21
+HEAD, BANDS, MARKS = 38, 21, 33
+LINE, DASHED, GLYPH, MOVES = 0, 1, 2, 0x100
 ON_FACE = 0x8000
 LIT, UNLIT, BOTH_SIDES = 0x80, 0x84, 0x81
 AHEAD, BEHIND = (1, 0, 0, 0, 1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1)
@@ -43,17 +44,25 @@ def thing(slot, kind, x, y, z, axes=AHEAD):
             struct.pack("<3iI", x, y, z, 1))
 
 
-def scene(meshes, objects):
+def line(kind, x0, y0, x1, y1):
+    """Between two pixels of the display."""
+    return struct.pack("<I", kind) + shorts(*(16 * v + 8 for v in (x0, y0, x1, y1)))
+
+
+def scene(meshes, objects, marks=()):
     # One colour for the sky. The ground begins 0.6 below the horizon.
     sky = (struct.pack("<I", 1 | 1 << 16) + shorts(3, 0x7fff, 4, -3600) + bytes(4 * 6) +
            struct.pack("<3I", 0xffffffff, 200, 128 | 256 << 16))
+    # The display begins at (110, 20), in the third colour of the frame.
+    hud = struct.pack("<I", len(marks)) + shorts(-50, 20, 100, 60, 160, 120) + struct.pack("<I", 3)
     colours = [200 | 100 << 8 | 40 << 16 | 1 << 24, 0 | 80 << 8 | 160 << 16,
                200 | 100 << 8 | 40 << 16 | 2 << 24, 230 << 8, 100 << 16]
     body = (shorts(*(a * 16384 for a in AHEAD)) + shorts(0, 0, -16384) +
             struct.pack("<3i", 1000, 2000, 3000) +
             struct.pack("<3I", len(colours), len(meshes), len(objects)) +
-            struct.pack("<8I", 0, 256, 20 << 16, 128, 0, 128, 0, 64) + sky +
-            struct.pack(f"<{len(colours)}I", *colours) + b"".join(meshes) + b"".join(objects))
+            struct.pack("<8I", 0, 256, 20 << 16, 128, 0, 128, 0, 64) + sky + hud +
+            struct.pack(f"<{len(colours)}I", *colours) + b"".join(meshes) + b"".join(objects) +
+            b"".join(marks))
     return struct.pack("<3I", SCENE, len(body) // 4, len(objects)) + body
 
 
@@ -98,7 +107,10 @@ def send_frames():
          thing(11, CANOPY, 0, 800, 1000),
          thing(8, SHELL, 0, 0, 1000),           # only for a headset
          thing(8, SOLID, 0, 0, -1000),          # behind the eye
-         thing(8, SHADOW, 0, 700, 1000)])       # under the cockpit
+         thing(8, SHADOW, 0, 700, 1000)],       # under the cockpit
+        [line(LINE, 10, 5, 40, 5), line(DASHED | MOVES, 10, 10, 40, 10),
+         struct.pack("<I", GLYPH) + shorts(60, 5, 1, 2) + bytes([0x81, 0x40, 0, 0]),
+         line(LINE, 95, 40, 120, 40)])          # leaves the display
     bad = os.environ["A10_TEST_SCENE"]
     if bad == "short":
         second = struct.pack("<3I", SCENE, 27, 0) + second[12:120]
@@ -110,7 +122,10 @@ def send_frames():
         at = 12 + 4 * BANDS
         second = second[:at] + struct.pack("<I", 9) + second[at + 4:]
     elif bad == "slot":
-        second = second[:-40] + struct.pack("<I", 5000) + second[-36:]
+        at = second.index(thing(8, SHADOW, 0, 700, 1000))
+        second = second[:at] + struct.pack("<I", 5000) + second[at + 4:]
+    elif bad == "mark":
+        second = second[:-12] + struct.pack("<I", 7) + second[-8:]
     with os.fdopen(fd, "wb") as pipe:
         for tag, message in (0xa10f0001, b""), (LIVE, first), (LIVE, second):
             pipe.write(message + struct.pack("<III", tag, width, height))
@@ -150,7 +165,7 @@ def check(host):
             return 77
         assert result.returncode == 0, result.stderr
         size, pixel = picture(path)
-        for bad in "short", "corner", "bands", "slot":
+        for bad in "short", "corner", "bands", "slot", "mark":
             broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE=bad),
                                     capture_output=True, timeout=15)
             assert broken.returncode > 0 and b"bad scene" in broken.stderr, (bad, broken)
@@ -182,6 +197,13 @@ def check(host):
     expect(64, 72, (125, 75, 45))       # by its own table
     expect(98, 120, lit)
     expect(101, 120, (125, 75, 65))     # c / 2 and a little blue, through the glass
+    ink = (255, 0, 0)          # as it is in the palette
+    for x, y, there in [(120, 25, 1), (150, 25, 1), (118, 25, 0), (152, 25, 0), (130, 27, 0),
+                        (121, 30, 1), (123, 30, 0), (125, 30, 1), (170, 25, 1), (171, 25, 0),
+                        (177, 25, 1), (171, 26, 1), (170, 26, 0), (209, 60, 1), (212, 60, 0)]:
+        # Nothing red is there otherwise.
+        assert (max(abs(a - b) for a, b in zip(pixel(2 * x, 2 * y), ink)) <= 1) == bool(there), (
+            x, y, there, pixel(2 * x, 2 * y))
     return 0
 
 

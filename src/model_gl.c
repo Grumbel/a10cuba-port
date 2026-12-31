@@ -806,6 +806,7 @@ void gl_view_destroy(GlView *view)
     if (view->flight_prog) view->gl.DeleteProgram(view->flight_prog);
     if (view->rgb_prog) view->gl.DeleteProgram(view->rgb_prog);
     scene_gl_close(view);
+    hud_gl_close(view);
     if (view->flight_tex[0]) view->gl.DeleteTextures(3, view->flight_tex);
     if (view->stream.vbo) view->gl.DeleteBuffers(1, &view->stream.vbo);
     mesh_free(&view->frame);
@@ -1159,7 +1160,7 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     if (gl_link(v, SCENE_VS, SCENE_FS, NULL, 0, &v->scene_prog) != 0 ||
         gl_link(v, TEX_VS_GL, FLIGHT_FS, attrib, 2, &v->flight_prog) != 0 ||
         gl_link(v, TEX_VS_GL, RGB_FS, attrib, 2, &v->rgb_prog) != 0 ||
-        scene_gl_open(v) != 0) {
+        scene_gl_open(v) != 0 || hud_gl_open(v) != 0) {
         fail_view(v);
         return NULL;
     }
@@ -1367,6 +1368,14 @@ int gl_flight_scene_eye(GlView *v, int width, const GlEye *eye)
     return result;
 }
 
+void gl_flight_hud_eye(GlView *v, const float matrix[16], const float glass[3],
+                       const unsigned char *palette)
+{
+    gl_bind_vao(v);
+    hud_gl_draw_eye(v, matrix, glass, palette);
+    flight_end(v);
+}
+
 void gl_flight_overlay(GlView *v, const GlOverlay *overlays, int count)
 {
     v->noverlays = SDL_min(count, (int)SDL_arraysize(v->overlays));
@@ -1492,6 +1501,7 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
                          GL_UNSIGNED_BYTE, i == 0 ? pixels : mask);
     }
     draw_quad(v, -1, -1, 1, 1, 0, 0, 1, 1);
+    if (v->scene_on) hud_gl_draw(v, width, height, palette);
     flight_end(v);
     gl_flight_draw_overlay(v);
     if (gl_ok(v, "flight composite") != 0 ||

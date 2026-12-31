@@ -641,12 +641,24 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
     }
     glLoadMatrixf(camera);
     glEnable(GL_BLEND);
+    const float unit = -.3048f / 2560;
     if (!dialog && vr.ready && vr.panel_focal) {
         /* Collimate markings drawn over the forward view. */
         float scale = 1.f / vr.panel_focal;
         quad(vr.overlay, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, 1);
+        if (scene) {
+            float projection[16], matrix[16];
+            glGetFloatv(GL_PROJECTION_MATRIX, projection);
+            for (int k = 0; k < 16; ++k) {
+                matrix[k] = 0;
+                for (int m = 0; m < 4; ++m) matrix[k] += projection[4*m + k%4] * camera[k/4*4 + m];
+            }
+            float glass[3];
+            for (int k = 0; k < 3; ++k) glass[k] = now->offset[k] * unit / .75f;
+            gl_flight_hud_eye(vr.flight, matrix, glass, vr.box->palette);
+            glEnable(GL_TEXTURE_2D);
+        }
     }
-    float unit = -.3048f / 2560;
     glTranslatef(now->offset[0]*unit, now->offset[1]*unit, now->offset[2]*unit);
     if (dialog) {
         /* A screen in the room, 2 m away. */

@@ -20,6 +20,7 @@
 #include "pe32_winmm.h"
 #include "pe32_io.h"
 #include "pe32_stubs.h"
+#include "pe32_hud.h"
 #include "pe32_scene.h"
 #include "pe32_theater.h"
 #include "pe32_user.h"
@@ -1394,6 +1395,8 @@ static void __attribute__((fastcall)) stereo_gear(u8 *aircraft)
     ((sim_method)(stereo.image + 0x60db0))(aircraft);
 }
 
+static int scene_wanted(void);
+
 /* Both eyes need the panel mask polygons, but the instrument update at
  * vtable +0x10 must only run once. Its pixels persist across span fills. */
 static void __attribute__((fastcall)) stereo_instruments(u8 *panel)
@@ -1401,7 +1404,17 @@ static void __attribute__((fastcall)) stereo_instruments(u8 *panel)
     if (!stereo.second_pass) {
         sim_method update = (sim_method)read32((u8 *)read32(panel) + 0x10);
         update(panel);
+        if (scene_wanted()) pe32_hud_read();
     }
+}
+
+static void hook_instruments(u8 *image)
+{
+    /* mov ecx,esi; call stereo_instruments */
+    image[0x7cecc] = 0x8b;
+    image[0x7cecd] = 0xce;
+    image[0x7cece] = 0xe8;
+    write32(image + 0x7cecf, (u32)stereo_instruments - (u32)(image + 0x7ced3));
 }
 
 /* The shell draw replaces the world transform with its own local camera.
@@ -1769,9 +1782,14 @@ static void live_desktop(u8 *view, u8 *p)
 }
 
 /* After the desktop picture, while everything is where it was drawn. */
-static void live_scene(const u8 *camera)
+static int scene_wanted(void)
 {
-    if (live.scene && live.target) pe32_scene_read(live.image, camera, live.target);
+    return live.scene;
+}
+
+static void live_scene(const u8 *view, const u8 *camera)
+{
+    if (live.scene && live.target) pe32_scene_read(live.image, view, camera, live.target);
 }
 
 static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *camera)
@@ -1781,7 +1799,7 @@ static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *cam
     u8 *p = (u8 *)read32(view + 0x18);
     if (p && registry && p == (u8 *)read32(registry)) live_desktop(view, p);
     ((sim_draw_view)(live.image + 0x39b90))(view, unused, camera);
-    live_scene(camera);
+    live_scene(view, camera);
 }
 
 static u16 panel_key(const u8 *image, const u8 *p)
@@ -1857,6 +1875,14 @@ static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, 
         if (*site != 0xe8 || read32(site + 1) != calls[i].original - calls[i].site - 5)
             return -1;
     }
+    if (opengl) {
+        const u8 *update = dll->image + 0x7cecc;
+        if (!vr && (read32(update) != 0xce8b068b || read32(update + 3) != 0x1050ffce)) return -1;
+        void *code = map_memory(0, PE32_HUD_CODE, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1);
+        if ((u32)code > 0xfffff000u || pe32_hud_install(dll->image, code) != 0) return -1;
+        if (!vr) hook_instruments(dll->image);
+    }
     live.image = dll->image;
     live.width = opengl ? (width ? width : 640) : 0;
     live.height = height ? height : 480;
@@ -1876,6 +1902,7 @@ static void capture_mask(u8 *image, u8 *p, const u8 *pixels, u32 pitch,
     u32 *span = (u32 *)read32(p + 0x1c);
     u32 rows = read16(p + 0xe);
     u32 key = panel_key(image, p);
+    int hud = pe32_scene_has_hud();
     for (u32 y = 0; y < height; ++y) {
         u32 x = 0;
         if (y < rows) {
@@ -1888,6 +1915,9 @@ static void capture_mask(u8 *image, u8 *p, const u8 *pixels, u32 pitch,
                     if ((u16)run == key) mask[pos] = LIVE_PANEL;
                     else if (pixel == (u8)run) mask[pos] = LIVE_WORLD;
                     else if (pixel == ((u8)run | p[0x92])) mask[pos] = LIVE_GLASS;
+                    /* The host draws the marks on the glass by itself. */
+                    else if (hud && pixel == (((u8)run | p[0x92]) ^ 0xc0)) mask[pos] = LIVE_GLASS;
+                    else if (hud && pixel == ((u8)run ^ 0xc0)) mask[pos] = LIVE_WORLD;
                     else mask[pos] = LIVE_OVERLAY;
                 }
             }
@@ -1943,7 +1973,7 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
             vr_draw(view, camera, pixmap);
         live_desktop(view, pixmap);
         stereo.draw(view, 0, camera);
-        live_scene(camera);
+        live_scene(view, camera);
         return;
     }
     /* FUN_1004b630 caches the interpolated transform at camera +0x52. */
@@ -2002,11 +2032,7 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
     write32(image + 0x607e1, (u32)stereo_gear - (u32)(image + 0x607e5));
     write32(image + 0x4a504, (u32)stereo_view - (u32)(image + 0x4a508));
     write32(image + 0x39d55, (u32)stereo_prepare - (u32)(image + 0x39d59));
-    /* mov ecx,esi; call stereo_instruments */
-    image[0x7cecc] = 0x8b;
-    image[0x7cecd] = 0xce;
-    image[0x7cece] = 0xe8;
-    write32(image + 0x7cecf, (u32)stereo_instruments - (u32)(image + 0x7ced3));
+    hook_instruments(image);
     return 0;
 }
 

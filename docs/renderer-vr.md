@@ -521,7 +521,8 @@ is the scene manager. It has all objects from before culling:
    depth, slightly too far. The second one paints in the order of the lists,
    so that of faces in one plane the last one wins, as in the game.
 3. The canopy, with the camera that the game sets for it at `0x10031351`,
-   then the instruments and the HUD as before. All 16 missions draw the
+   then the instruments from the game's picture and the marks of the
+   [HUD](#head-up-display). All 16 missions draw the
    canopy and the sky with `FUN_10031270`; one unused scenario class
    (`0x9af68`) has its own function.
 
@@ -567,6 +568,29 @@ mission 1. These were also compared by eye:
 
 All three views keep the simulator's 20 frames per second at 1920x1080,
 measured without a window.
+
+### Head-up display
+
+The object at `0xb1974` has a list of parts for the present mode (`+0x8a`,
+count at `+0x152`) and eleven places for tapes or numbers (`+0x158`). Each
+part draws its marks with XOR `0xc0` into the picture, and again to erase
+them (method `+0x10`; `+4` enabled, `+6` shown). The gun cross (class
+`0x9a070`) does not set `+6`.
+
+* After the instruments are updated, `src/pe32_hud.c` has all shown parts
+  draw twice while its hooks note the lines and glyphs instead. The second
+  time is for the scales of the tapes (`0x99d98`, `0x99dc8`), which write
+  pixels without a function, so it reads those from the part. Then it restores
+  the parts, and the game does not notice.
+* Pixels of the original marks are what the glass has, XOR `0xc0`. The mask
+  calls them glass, so the host never shows them.
+* `src/hud_gl.c` draws the marks with smooth edges at the size of the window.
+  The pitch ladder comes in 16ths of a pixel.
+* Pitch ladder, waypoint, flight path, bomb sight and target boxes belong to
+  the world. Between two steps they turn with the camera; those that wait at
+  the edge for something outside stay there. All else is up to a step ahead.
+* In the headset the marks are far away, as before, and only seen through the
+  glass. The older path also shows a faint copy on the glass itself.
 
 ## Side-by-side prototype
 
@@ -784,11 +808,13 @@ image to the requested output while preserving the field of view.
   is 20). It can blend poses itself between two steps (`+0x48` of 256), but
   never does here (`+0x198` is 0), and would have to draw everything again
   each time. Instead the host keeps the last two steps of the scene and shows
-  the headset a time between them (`src/scene_motion.h`), so the world moves
-  in every headset frame. It is up to a step behind the instruments for that.
+  a time between them (`src/scene_motion.h`), so the world moves in every
+  picture of the headset or window. It is up to a step behind the instruments
+  for that. With `--script` or `--max-frames` the window has exact steps.
   Objects carry their address as an identity. Another view, very fast things
   and large turns are not blended. In mission 2 the way between two pictures
-  11 ms apart differs by 1.3% (rms) from an even speed.
+  11 ms apart differs by 1.3% (rms) from an even speed, and by 0.8% on the
+  desktop.
 * The shell `a10cpito4` spans 2293 units, the A-10 seen from outside 574,
   which is 17.5 m and right. So the game's cockpit is four times too large,
   which only two eyes can see. At a quarter of its size the dashboard would
@@ -873,9 +899,8 @@ effects need more flight testing.
   aircraft record (position, velocity, which damage mesh is installed) and
   the 2D cockpit resources.
 - [ ] Rebuild the entire renderer in OpenGL. The [scene
-  renderer](#scene-renderer) draws the world from sky to ground and the
-  canopy. Still to do:
-  - [ ] Blending between steps on the desktop. The HUD has to move along.
-  - [ ] Cockpit instruments and HUD.
+  renderer](#scene-renderer) draws the world from sky to ground, the
+  canopy and the HUD. Still to do:
+  - [ ] Cockpit instruments.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour.

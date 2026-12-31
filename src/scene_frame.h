@@ -7,7 +7,7 @@
 /* What there is in the world, for a host that draws it by itself. With
  * OPTION_POLYGONS 2 the runner sends {SCENE_FRAME, words, objects} and that
  * many 32-bit words before each frame: the head, the colours, the new meshes
- * and the objects. Shorts are packed in pairs, the first one low.
+ * the objects, and the marks of the head-up display. Shorts are packed in pairs, the first one low.
  *
  * Objects outside of the view are included, and always with their most
  * detailed mesh. Only billboards are turned for the present camera.
@@ -34,7 +34,13 @@
  * Sky and ground are bands around the camera. Each begins at a height, the
  * tangent of the angle above the horizon times SCENE_LEVEL, and goes down to
  * the next one. The first one of the sky begins straight above, the last one
- * of the ground ends straight below. */
+ * of the ground ends straight below.
+ *
+ * Mark: {kind | SCENE_MARK_MOVES, x | y << 16, ...}, from the top left corner of
+ * the display in the game's pixels. Lines have both ends in 16ths of a pixel.
+ * Glyphs have {bytes | rows << 16} and the bits, padded to whole words, the
+ * highest one of each byte at the left. Marks that move belong to something in
+ * the world, which the camera sees at x / focal, (top - y) / focal. */
 #define SCENE_FRAME 0xa10f0007u
 
 enum {
@@ -57,6 +63,11 @@ enum {
     SCENE_HAZE,                     /* of the game, r | g << 8 | b << 16 */
     /* How much of it the hills have | daylight << 16, 256 is all. */
     SCENE_LIGHT,
+    SCENE_MARKS,                    /* how many, 0 without a display */
+    SCENE_HUD_PLACE,                /* x from the middle of the picture | y << 16 */
+    SCENE_HUD_SIZE,
+    SCENE_HUD_VIEW,                 /* focal | top << 16, both in pixels */
+    SCENE_HUD_INK,                  /* in the frame's palette */
     SCENE_HEAD
 };
 /* Of a colour, r | g << 8 | b << 16. The sun lights faces with it. */
@@ -69,6 +80,9 @@ enum {
 enum { SCENE_TERRAIN, SCENE_FLAT, SCENE_SHADOW, SCENE_SOLID,
        SCENE_BILLBOARD /* turned to the camera */, SCENE_SHELL,
        SCENE_CANOPY, SCENE_HILL, SCENE_STARS, SCENE_KINDS };
+enum { SCENE_MARK_LINE, SCENE_MARK_DASHED /* 2 pixels of 4 */, SCENE_MARK_GLYPH,
+       SCENE_MARK_KINDS, SCENE_MARK_MOVES = 0x100 };
+enum { SCENE_MARK_WORDS = 3, SCENE_GLYPH_BYTES = 3, SCENE_GLYPH_ROWS = 24, SCENE_HUD_WORDS = 8192 };
 enum { SCENE_BAND_LIMIT = 8, SCENE_LEVEL = 6000 };
 enum { SCENE_OBJECT_WORDS = 10, SCENE_MESH_WORDS = 4 };
 enum { SCENE_SLOTS = 4096, SCENE_COLOUR_LIMIT = 2048, SCENE_WORD_LIMIT = 1 << 20,

@@ -1113,9 +1113,18 @@ static bool save_last(const char *path)
     return ok;
 }
 
+/* Whether the window shows the world between the simulator's steps, as the
+ * headset does. Recordings have exactly one picture for each step. */
+static bool between_steps(void)
+{
+    return run.live && app.gl && gl_flight_has_scene(app.gl) && !app_headset_on() &&
+           !run.o->max_frames && !app_has_script();
+}
+
 static bool loop(void)
 {
     const struct flight_options *o = run.o;
+    Uint64 shown = 0;
     for (;;) {
         SDL_Event event;
         while (app_hooks.poll(&event)) handle_event(&event);
@@ -1129,14 +1138,28 @@ static bool loop(void)
         sync_options();
         move_audio();
         app_headset_frame(NULL);
-        enum received got = run.screen[0] ? GOT_SCREEN : receive_within(app_headset_on() ? 1 : 10);
+        /* Swapping waits for the monitor. Without that, 250 pictures in a
+         * second are enough. */
+        bool smooth = between_steps();
+        Uint64 since = SDL_GetTicks() - shown;
+        int wait = app_headset_on() ? 1 : !smooth ? 10 : since < 3 ? 4 - (int)since : 1;
+        enum received got = run.screen[0] ? GOT_SCREEN : receive_within(wait);
         if (got == GOT_END) {
             if (*SDL_GetError()) return false;
             if (run.count && !o->max_frames) return true;
             return SDL_SetError("The game did not start. The terminal has more about it.");
         }
         if (got == GOT_SCREEN && !native_screen() && app.request != APP_LOAD) return true;
-        if (got != GOT_FRAME) continue;
+        if (got != GOT_FRAME) {
+            /* The picture that belongs to a new scene is about to come. */
+            if (got != GOT_NOTHING || !smooth || run.scene_new) continue;
+            gl_flight_scene_now(app.gl);
+            if (!show_frame()) return false;
+            shown = SDL_GetTicks();
+            continue;
+        }
+        if (between_steps()) gl_flight_scene_now(app.gl);
+        shown = SDL_GetTicks();
         ++run.count;
         bool final = o->max_frames && run.count >= o->max_frames;
         if (final && o->snapshot && run.live && !app_headset_on()) app.snapshot = o->snapshot;

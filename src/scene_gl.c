@@ -515,6 +515,10 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
         o->identity = words[at + 9];
     }
     s->count = (int)objects;
+    if (hud_gl_read(v, words, words + at, count - at) < 0) {
+        bad("head-up display");
+        return -1;
+    }
     read_motion(s, words);
     scene_clock_step(&s->clock, SDL_GetTicksNS() / 1e6);
     set_time(s, 1);
@@ -729,4 +733,15 @@ void scene_gl_glass(const GlView *v, bool glow, float *gain, float shift[3])
     shift[0] = s->shift[i + 1].x - g * s->shift[i].x;
     shift[1] = s->shift[i + 1].y - g * s->shift[i].y;
     shift[2] = s->shift[i + 1].z - g * s->shift[i].z;
+}
+
+void scene_gl_turn(const GlView *v, float turn[16])
+{
+    const struct SceneGl *s = v->scene;
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col) {
+            float sum = 0;
+            for (int k = 0; k < 3; ++k) sum += s->eye_camera[3 * row + k] * s->camera[3 * col + k];
+            turn[4 * col + row] = sum;
+        }
 }

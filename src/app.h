@@ -70,6 +70,8 @@ bool app_headset_on(void);
 void app_headset_frame(SDL_Renderer *dialog);
 /* Whether the window shows an eye instead of the ordinary picture. */
 bool app_window_mirrors(void);
+/* Whether a script presses the keys, for pictures that are always the same. */
+bool app_has_script(void);
 
 /* Show a line of text for a moment, over the flight. */
 void app_notice(const char *text);

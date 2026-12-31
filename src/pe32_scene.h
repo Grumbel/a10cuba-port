@@ -16,8 +16,11 @@ void pe32_scene_reset(void);
  * The next pe32_scene_read adds it. One is for the DESKTOP, one for a headset. */
 void pe32_scene_shell(const uint8_t *object, const uint8_t *axes, int desktop);
 /* Read the world of A10Sim.dll at IMAGE as CAMERA has just drawn it into
- * PIXMAP. */
-void pe32_scene_read(uint8_t *image, const uint8_t *camera, const uint8_t *pixmap);
+ * PIXMAP for the cockpit VIEW. */
+void pe32_scene_read(uint8_t *image, const uint8_t *view, const uint8_t *camera,
+                     const uint8_t *pixmap);
+/* Whether the next message has the marks of the head-up display. */
+int pe32_scene_has_hud(void);
 /* The message with what was read, or null if there is none. Only once. */
 const uint32_t *pe32_scene_message(uint32_t *size);
 

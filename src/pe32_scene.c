@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
+#include "pe32_hud.h"
 #include "pe32_scene.h"
 
 typedef uint8_t u8;
@@ -316,7 +317,7 @@ static void read_sky(u8 *image, const u8 *scenario, u32 *head)
     }
 }
 
-void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
+void pe32_scene_read(u8 *image, const u8 *view, const u8 *camera, const u8 *pixmap)
 {
     const u8 *database = pointer(image + DATABASE), *scenario = pointer(image + SCENARIO);
     /* The host never got the meshes of an unsent message. */
@@ -378,6 +379,7 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
     }
     for (u32 i = 0; i < count; ++i)
         for (u32 k = 0; k < SCENE_OBJECT_WORDS; ++k) head[end++] = objects[i][k];
+    end += pe32_hud_write(head, head + end, SCENE_WORD_LIMIT - end, view, pixmap);
     head[SCENE_COLOURS] = colours;
     head[SCENE_MESHES] = meshes;
     head[SCENE_OBJECTS] = count;
@@ -385,6 +387,11 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
     message[1] = end;
     message[2] = count;
     size = 3 + end;
+}
+
+int pe32_scene_has_hud(void)
+{
+    return size && message[3 + SCENE_MARKS];
 }
 
 const u32 *pe32_scene_message(u32 *words)

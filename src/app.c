@@ -142,6 +142,11 @@ static void run_script(void)
     }
 }
 
+bool app_has_script(void)
+{
+    return script.text != NULL;
+}
+
 void app_shown(void)
 {
     run_script();
