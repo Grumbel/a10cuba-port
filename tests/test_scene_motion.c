@@ -7,6 +7,44 @@
 #include <assert.h>
 #include <stdio.h>
 
+/* A bomb under a turning aircraft. The game rounds both places and the axes. */
+static void check_rigid(void)
+{
+    const float bomb[3] = {190, -26, 16};
+    struct scene_rigid rigid = {0};
+    float worst_raw = 0, worst = 0;
+    for (int step = 0; step < 400; ++step) {
+        float a = 0.021f * step, b = 0.5f * sinf(0.013f * step), axes[9], place[3], local[3], same[9];
+        float turn[9] = {cosf(a), sinf(a) * cosf(b), sinf(a) * sinf(b),
+                         -sinf(a), cosf(a) * cosf(b), cosf(a) * sinf(b), 0, -sinf(b), cosf(b)};
+        for (int i = 0; i < 9; ++i) axes[i] = roundf(turn[i] * 16384) / 16384;
+        for (int i = 0; i < 3; ++i) {
+            place[i] = truncf(axes[i] * bomb[0] + axes[3 + i] * bomb[1] + axes[6 + i] * bomb[2]);
+            place[i] += place[i] > 0 ? 0.5f : place[i] < 0 ? -0.5f : 0;
+        }
+        for (int i = 0; i < 3; ++i)
+            local[i] = axes[3 * i] * place[0] + axes[3 * i + 1] * place[1] + axes[3 * i + 2] * place[2];
+        scene_axes_in(axes, axes, same);
+        scene_rigid_add(&rigid, local, same);
+        for (int i = 0; i < 3 && step > 100; ++i) {
+            worst_raw = fmaxf(worst_raw, fabsf(local[i] - bomb[i]));
+            worst = fmaxf(worst, fabsf(rigid.place[i] - bomb[i]));
+        }
+    }
+    printf("rounding moves it by up to %.2f units, %.2f are left\n", worst_raw, worst);
+    assert(worst_raw > 0.4f && worst < 0.1f && rigid.steps == 400);
+    for (int i = 0; i < 9; ++i) assert(fabsf(rigid.axes[i] - (i % 4 == 0)) < 1e-3f);
+    /* There and back. */
+    const float space[9] = {0.8f, 0.6f, 0, -0.6f, 0.8f, 0, 0, 0, 1}, part[9] = {0, 1, 0, -1, 0, 0, 0, 0, 1};
+    float in[9], out[9];
+    scene_axes_in(space, part, in);
+    scene_axes_out(space, in, out);
+    for (int i = 0; i < 9; ++i) assert(fabsf(out[i] - part[i]) < 1e-6f);
+    /* It really moves. */
+    scene_rigid_add(&rigid, (float[3]){190, -40, 16}, rigid.axes);
+    assert(rigid.place[1] == -40 && rigid.steps == 1);
+}
+
 int main(void)
 {
     struct scene_clock clock = {0};
@@ -51,5 +89,6 @@ int main(void)
     scene_mix_axes(flat, flat, 0.5f, mixed);
     assert(mixed[0] == 1 && mixed[4] == 0);
     assert(!scene_turned_far(upright, turned, 0.5f) && scene_turned_far(upright, turned, 0.9f));
+    check_rigid();
     return 0;
 }

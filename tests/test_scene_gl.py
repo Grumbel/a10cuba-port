@@ -460,6 +460,38 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(seen, {False, True})
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_low_head(self):
+        """The canopy of the game's A-10 is in the way of the eyes there."""
+        with tempfile.TemporaryDirectory() as directory:
+            path, script = Path(directory, "eyes.bmp"), Path(directory, "script")
+            script.write_text(f"wait 20\nsnapshot {path}\nquit\n")
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                 "--vr-sim", "-20,5,0,700x700@0,-20,0", "--screen", "1400x700", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            get = picture(path)[1]
+        # Between the dashboard and the canopy's frame there is only sky.
+        for x, y in ((620, 312), (640, 310), (660, 312)):
+            self.assertGreater(min(get(x, y)[1:]), 120, (x, y, get(x, y)))
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_ground_around_the_map(self):
+        """Training has one piece of terrain, in a desert."""
+        with tempfile.TemporaryDirectory() as directory:
+            path, script = Path(directory, "map.bmp"), Path(directory, "script")
+            script.write_text(f"wait 20\nkey Escape\nwait 10\nsnapshot {path}\nwait 2\nquit\n")
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1", "--new-renderer",
+                 "--screen", "960x600", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            get = picture(path)[1]
+        self.assertEqual(get(6, 6), (0x9e, 0x9e, 0x70))
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_throttles_in_the_headset(self):
         """They go forward and back with the keys of the game."""
         with tempfile.TemporaryDirectory() as directory:

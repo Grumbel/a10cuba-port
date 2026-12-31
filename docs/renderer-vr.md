@@ -548,6 +548,23 @@ is the scene manager. It has all objects from before culling:
    canopy and the sky with `FUN_10031270`; one unused scenario class
    (`0x9af68`) has its own function.
 
+### The own aircraft
+
+The game hides the own aircraft in a view from the seat (`FUN_100605c0`), until
+something puts it into another place or on something, as at the start of
+missions 2 and 9. Then wings and weapons can be seen. The runner marks it with
+`SCENE_OWN` if the camera is at the pilot's eye, (0, 44, 169) from `0xa4408`, and
+what hangs on it with `SCENE_OWN_LOAD`.
+
+- All places are whole units of 3 cm in the space of the world, so the wing
+  jumped by 3 pixels against our cockpit in a roll. But seen from the seat none
+  of this moves. The host takes the mean of up to 400 steps in that space
+  (`scene_rigid` in `src/scene_motion.h`) and turns the result with the camera:
+  0.07 pixels are left. What moves by more than 2 units starts again.
+- The pilot's head is above the canopy of this model. A little lower the eyes
+  were inside of it, and dark green faces covered the view. The host
+  leaves out the upper part of the fuselage from the nose to behind the seat.
+
 ### Sky and ground
 
 `FUN_10031270` draws them for the scenario (`0xbe5f8`). The message has the
@@ -1072,8 +1089,9 @@ instead of 1.9 ms on the same card.
 
 ### Verification and limits
 
-Preview a fixed pose without a runtime using `--vr-sim yaw,pitch,roll[,WxH]` in
-degrees. Positive angles turn right, look up and tilt clockwise respectively.
+Preview a fixed pose without a runtime using
+`--vr-sim yaw,pitch,roll[,WxH][@right,up,back]` in degrees and, for the place of the
+head, cm. Positive angles turn right, look up and tilt clockwise respectively.
 The simulation uses 64 mm eye spacing, a 90° horizontal field of view
 and square pixels. The optional size defaults to 864×864 per eye and
 accepts up to 4096×4096. Both VR modes can save a side-by-side pair

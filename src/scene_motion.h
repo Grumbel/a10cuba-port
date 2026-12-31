@@ -61,4 +61,40 @@ static inline void scene_mix_axes(const float a[9], const float b[9], float t, f
     }
 }
 
+/* Something that does not move in the space of the own aircraft. The game rounds its
+ * place to 3 cm in the space of the world, and so differently as the aircraft turns.
+ * The mean of many steps is far better than that. */
+struct scene_rigid {
+    float place[3], axes[9], steps;
+};
+
+/* Axes A in the space with the axes SPACE. */
+static inline void scene_axes_in(const float space[9], const float a[9], float out[9])
+{
+    for (int i = 0; i < 9; ++i) {
+        const float *to = space + i % 3 * 3, *from = a + i / 3 * 3;
+        out[i] = from[0] * to[0] + from[1] * to[1] + from[2] * to[2];
+    }
+}
+
+/* And back. */
+static inline void scene_axes_out(const float space[9], const float a[9], float out[9])
+{
+    for (int i = 0; i < 9; ++i) {
+        const float *from = a + i / 3 * 3;
+        out[i] = from[0] * space[i % 3] + from[1] * space[3 + i % 3] + from[2] * space[6 + i % 3];
+    }
+}
+
+static inline void scene_rigid_add(struct scene_rigid *r, const float place[3], const float axes[9])
+{
+    float far = 0;
+    for (int i = 0; i < 3; ++i) far = fmaxf(far, fabsf(place[i] - r->place[i]));
+    /* More than rounding explains: it moves after all. */
+    if (far > 2 || scene_turned_far(r->axes, axes, 0.9998f)) r->steps = 0;
+    r->steps = fminf(r->steps + 1, 400);
+    for (int i = 0; i < 3; ++i) r->place[i] += (place[i] - r->place[i]) / r->steps;
+    for (int i = 0; i < 9; ++i) r->axes[i] += (axes[i] - r->axes[i]) / r->steps;
+}
+
 #endif

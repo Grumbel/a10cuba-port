@@ -27,15 +27,18 @@ typedef struct {
     uint32_t identity;
     float axes[9], place[3];    /* the position relative to the last camera */
     float old_axes[9], old_place[3];    /* a step before, also to the last camera */
+    int own;                    /* SCENE_OWN or SCENE_OWN_LOAD */
+    struct scene_rigid rigid;   /* of those, from the eye in the space of the aircraft */
 } SceneObject;
 
 struct SceneGl {
     unsigned prog, colour_tex;
-    int u_model, u_haze, u_height, u_mark, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points,
+    int u_model, u_hull, u_haze, u_height, u_mark, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points,
         u_world, u_place, u_blue, u_sky_top, u_glow, u_day_sun, u_through[3], u_glass, u_glass2;
     SceneMesh meshes[SCENE_SLOTS];
     SceneObject *objects, *before;      /* of the last two messages */
     int count, count_before;
+    int hull;                   /* the object with SCENE_OWN, or -1 */
     unsigned sky_vbo;
     int sky_verts, sun_verts, ground_verts;     /* one after the other */
     Vec3 air, blue, hill_air;   /* what distant things fade to, and near ones */
@@ -111,6 +114,7 @@ static const char *SCENE_FS =
     "uniform vec3 air, blue, sky_top, sunshine, day_sun;\n"
     "uniform float bias, haze, place;\n" /* PLACE: height of the eye */
     "uniform float height;\n"         /* over the ground, for its bands */
+    "uniform float hull;\n"           /* 1: the own aircraft from its seat */
     "uniform float mark;\n"           /* taken from the alpha of glowing colours */
     "uniform mat4 through, through_glow, through_lamp;\n"     /* to a colour behind glass */
     /* That is where a way from the eye is inside of all planes: rows. */
@@ -143,6 +147,9 @@ static const char *SCENE_FS =
     "}\n"
     "void main() {\n"
     "  if (both_sides == 0 && side >= 0.0) discard;\n"
+    /* The game's A-10 has the pilot's head above its canopy. Leave out canopy, pilot and
+     * the edge around them: the cockpit is there instead. */
+    "  if (hull > 0.5 && local.y > 9.0 && abs(local.z - 170.0) < 52.0) discard;\n"
     "  vec3 way = normalize(ray), c = colour;\n"
     "  if (haze < -1.5) c = sky(way);\n"
     "  else if (haze >= 0.0) c = mix(c, air, haze);\n"
@@ -163,6 +170,7 @@ int scene_gl_open(GlView *v)
     v->gl.Uniform1i(gl_uniform(v, s->prog, "colours"), 0);
     s->u_model = gl_uniform(v, s->prog, "model");
     s->u_haze = gl_uniform(v, s->prog, "haze");
+    s->u_hull = gl_uniform(v, s->prog, "hull");
     s->u_height = gl_uniform(v, s->prog, "height");
     s->u_mark = gl_uniform(v, s->prog, "mark");
     s->u_focal = gl_uniform(v, s->prog, "focal");
@@ -451,6 +459,40 @@ static bool read_sky(GlView *v, const uint32_t *words)
     return true;
 }
 
+/* The own aircraft and its load, from the axes and rounded places of this step. */
+static void read_own(struct SceneGl *s, bool jump)
+{
+    static const float upright[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    s->hull = -1;
+    for (int i = 0; i < s->count; ++i) if (s->objects[i].own == SCENE_OWN) s->hull = i;
+    if (s->hull < 0) return;
+    SceneObject *hull = &s->objects[s->hull];
+    if (jump) memcpy(hull->old_axes, hull->axes, sizeof hull->axes);
+    for (int i = 0; i < s->count; ++i) {
+        SceneObject *o = &s->objects[i];
+        if (!o->own) continue;
+        for (int k = 0; k < s->count_before; ++k) {
+            const SceneObject *old = &s->before[k];
+            if (old->own == o->own && old->identity == o->identity) o->rigid = old->rigid;
+        }
+        float to[3], place[3], axes[9];
+        for (int k = 0; k < 3; ++k) {
+            to[k] = o->place[k];
+            if (o == hull) continue;
+            /* FUN_100446b0 cuts off what is behind the point. */
+            to[k] -= hull->place[k];
+            to[k] += to[k] > 0 ? 0.5f : to[k] < 0 ? -0.5f : 0;
+        }
+        for (int k = 0; k < 3; ++k) {
+            const float *a = hull->axes + 3 * k;
+            place[k] = a[0] * to[0] + a[1] * to[1] + a[2] * to[2];
+        }
+        if (o == hull) memcpy(axes, upright, sizeof axes);
+        else scene_axes_in(hull->axes, o->axes, axes);
+        scene_rigid_add(&o->rigid, place, axes);
+    }
+}
+
 /* The camera and what it saw a step before. */
 static void read_motion(struct SceneGl *s, const uint32_t *words)
 {
@@ -505,6 +547,7 @@ static void read_motion(struct SceneGl *s, const uint32_t *words)
         if (!scene_turned_far(old->axes, o->axes, 0.5f))
             memcpy(o->old_axes, old->axes, sizeof o->axes);
     }
+    read_own(s, jump);
 }
 
 static void set_time(struct SceneGl *s, float time)
@@ -580,7 +623,9 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
     for (unsigned i = 0; i < objects; ++i, at += SCENE_OBJECT_WORDS) {
         SceneObject *o = &s->objects[i];
         o->mesh = words[at] & 0xffff;
-        o->kind = words[at] >> 16;
+        o->kind = words[at] >> 16 & 0xff;
+        o->own = words[at] >> 16 & (SCENE_OWN | SCENE_OWN_LOAD);
+        o->rigid = (struct scene_rigid){0};
         if (o->mesh >= SCENE_SLOTS || o->kind >= SCENE_KINDS) {
             bad("object");
             return -1;
@@ -622,6 +667,17 @@ static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[
         p[i] = o->old_place[i] + s->time * (o->place[i] - o->old_place[i]);
         /* The shell has its own place, stars none, and hills only a height. */
         if (o->kind < SCENE_SHELL || (o->kind == SCENE_HILL && i == 1)) p[i] -= s->eye_moved[i];
+    }
+    if (o->own && s->hull >= 0) {
+        /* It turns just as the camera does and keeps its distance. */
+        const SceneObject *hull = &s->objects[s->hull];
+        float space[9], at[3];
+        if (s->time == 1) memcpy(space, hull->axes, sizeof space);
+        else scene_mix_axes(hull->old_axes, hull->axes, s->time, space);
+        for (int i = 0; i < 3; ++i)
+            at[i] = o->rigid.place[i] + (o == hull ? 0 : hull->rigid.place[i]);
+        for (int i = 0; i < 3; ++i) p[i] = space[i] * at[0] + space[3 + i] * at[1] + space[6 + i] * at[2];
+        scene_axes_out(space, o->rigid.axes, turned);
     }
     if (o->kind == SCENE_HILL) {
         float far = fmaxf(hypotf(p[0], p[2]), 1), x = p[0] / far, z = p[2] / far;
@@ -666,6 +722,7 @@ static void draw_kinds(GlView *v, unsigned kinds, float bias)
         model_matrix(s, o, m);
         if (m[14] + mesh->radius <= 0) continue;    /* behind the eye */
         v->gl.UniformMatrix4fv(s->u_model, 1, 0, m);
+        v->gl.Uniform1f(s->u_hull, o->own == SCENE_OWN);
         /* The sun as the model sees it. The game lights billboards as if
          * they had not turned. */
         float light[3];

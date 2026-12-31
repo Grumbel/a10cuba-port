@@ -291,12 +291,20 @@ static int start_runtime(void)
 static int simulate(const char *angles)
 {
     float yaw, pitch, roll;
-    int consumed = 0;
+    int consumed = 0, end = 0;
     unsigned w = 864, h = 864;
     if (sscanf(angles, "%f,%f,%f%n", &yaw, &pitch, &roll, &consumed) != 3 ||
         !isfinite(yaw) || !isfinite(pitch) || !isfinite(roll))
-        return SDL_SetError("--vr-sim expects yaw,pitch,roll[,WxH]");
-    const char *size = angles + consumed;
+        return SDL_SetError("--vr-sim expects yaw,pitch,roll[,WxH][@right,up,back]");
+    /* Where the head is, in cm to the right, up and back. */
+    float at[3] = {0};
+    char size[16];
+    const char *place = strchr(angles, '@');
+    if (place && (sscanf(place + 1, "%f,%f,%f%n", &at[0], &at[1], &at[2], &end) != 3 || place[1 + end] ||
+                  !(fabsf(at[0]) <= 100 && fabsf(at[1]) <= 100 && fabsf(at[2]) <= 100)))
+        return SDL_SetError("--vr-sim expects @right,up,back in cm");
+    SDL_strlcpy(size, angles + consumed, sizeof size);
+    if (strchr(size, '@')) *strchr(size, '@') = 0;
     if (*size && (*size != ',' || strlen(size + 1) > 9 || !a10_screen_parse(size + 1, &w, &h) ||
                   !w || !h || w > VR_MAX_SIZE || h > VR_MAX_SIZE))
         return SDL_SetError("Invalid --vr-sim eye size (maximum %dx%d)", VR_MAX_SIZE, VR_MAX_SIZE);
@@ -312,7 +320,8 @@ static int simulate(const char *angles)
         vr.targets[i].h = h;
         vr.views[i].pose.orientation = q;
         vr.views[i].pose.position = (XrVector3f){
-            x*(1-2*(q.y*q.y+q.z*q.z)), 2*x*(q.x*q.y+q.w*q.z), 2*x*(q.x*q.z-q.w*q.y)
+            x*(1-2*(q.y*q.y+q.z*q.z)) + at[0]/100, 2*x*(q.x*q.y+q.w*q.z) + at[1]/100,
+            2*x*(q.x*q.z-q.w*q.y) + at[2]/100
         };
         float vertical = atanf((float)h / w);
         vr.views[i].fov = (XrFovf){-.78539816f, .78539816f, vertical, -vertical};

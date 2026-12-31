@@ -13,7 +13,7 @@ typedef int32_t s32;
 enum {
     CAMERA_POSE = 0xb1920, CAMERA_POSITION = 0xb1934, DATABASE = 0xb1ab8, SCENARIO = 0xbe5f8,
     PALETTES = 0xbe6b0, MAIN_COLOURS = 0xbe280, TERRAIN_CLASS = 0x9b290, SHADOW_CLASS = 0x99000,
-    BLEND_POSES = 0x45de0, GAME_CLOCK = 0xb11cc, HAZE_AT = 0x31110
+    PILOT_EYE = 0xa4408, JOINT_WHOLE = 4, BLEND_POSES = 0x45de0, GAME_CLOCK = 0xb11cc, HAZE_AT = 0x31110
 };
 /* The scenario also draws the sky (FUN_10031270). It has the numbers of
  * colours and the objects that it moves along with the camera. */
@@ -31,7 +31,7 @@ enum { VIEW_PANEL = 0x4c, VIEW_SEAT = 0x17a, VIEW_CORNER = 0x182, SEAT_AIRCRAFT 
 /* The camera keeps two lists of objects: those with a height, and flat ones
  * on the ground in the order to paint them. */
 enum { SOLID_COUNT = 0xd0, SOLID_LIST = 0xd4, FLAT_COUNT = 0xd8, FLAT_LIST = 0xdc };
-enum { OBJECT_FLAGS = 0xc, OBJECT_POSE = 0x10, OBJECT_NEAREST = 0x6a, OBJECT_LAST_POSE = 0x90,
+enum { OBJECT_FLAGS = 0xc, OBJECT_POSE = 0x10, OBJECT_NEAREST = 0x6a, OBJECT_PART_OF = 0x76, OBJECT_LAST_POSE = 0x90,
        OBJECT_TERRAIN_COLOURS = 0x90 };
 enum { MORE_COLOURS = 0x400 };
 /* These face the camera. The latter ones only turn when the game draws them. */
@@ -363,6 +363,22 @@ static void read_tv(const u8 *image, const u8 *view, const u8 *tv, const u8 *pix
     head[SCENE_TV_SLEW] = load(aircraft + TV_SLEW);
 }
 
+/* The aircraft with the camera at the pilot's eye (FUN_1000e8c0), or 0. */
+static const u8 *from_seat(const u8 *image, const u8 *view)
+{
+    const u8 *seat = pointer(view + VIEW_PANEL) ? pointer(view + VIEW_SEAT) : 0;
+    const u8 *aircraft = seat ? pointer(seat + SEAT_AIRCRAFT) : 0, *pose = aircraft + OBJECT_POSE;
+    if (!aircraft) return 0;
+    for (u32 i = 0; i < 3; ++i) {
+        s32 sum = 0x2000;
+        for (u32 axis = 0; axis < 3; ++axis)
+            sum += (int16_t)load16(pose + 2 + 6 * axis + 2 * i) * (int16_t)load16(image + PILOT_EYE + 2 * axis);
+        s32 off = (s32)(load(pose + 0x14 + 4 * i) + (u32)(sum >> 14) - load(image + CAMERA_POSITION + 4 * i));
+        if (off > 1 || off < -1) return 0;
+    }
+    return aircraft;
+}
+
 void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, const u8 *pixmap)
 {
     const u8 *database = pointer(image + DATABASE), *scenario = pointer(image + SCENARIO);
@@ -401,6 +417,7 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, 
                      (colour[3] & 1 ? SCENE_GLOW : 0) | ((colour[3] & 3) == 1 ? SCENE_LAMP : 0);
     }
     read_sky(image, scenario, head);
+    const u8 *own_aircraft = from_seat(image, view);
     for (u32 flat = 0; flat < 2; ++flat) {
         u32 left = load16(camera + (flat ? FLAT_COUNT : SOLID_COUNT));
         const u8 *list = pointer(camera + (flat ? FLAT_LIST : SOLID_LIST));
@@ -408,13 +425,18 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, 
             const u8 *object = pointer(list);
             if (!object || load(object + OBJECT_FLAGS) & NOT_DRAWN) continue;
             /* Out of its range. Attached parts depend on the whole instead. */
-            if (!load(object + 0x76) &&
+            const u8 *joint = pointer(object + OBJECT_PART_OF);
+            if (!joint &&
                 (s32)load(object + 0x34) > (s32)load(object + 0x38)) continue;
             u32 class = load(object) - (u32)image;
             u32 *out = add_object(image, object,
                                   class == SHADOW_CLASS ? SCENE_SHADOW : flat ? SCENE_FLAT :
                                   class == TERRAIN_CLASS ? SCENE_TERRAIN : SCENE_SOLID);
-            if (out) read_pose(image, object, out);
+            if (!out) continue;
+            read_pose(image, object, out);
+            if (flat || !own_aircraft) continue;
+            if (object == own_aircraft) out[0] |= SCENE_OWN << 16;
+            else if (joint && pointer(joint + JOINT_WHOLE) == own_aircraft) out[0] |= SCENE_OWN_LOAD << 16;
         }
     }
     for (u32 k = 0; k < 2; ++k) {

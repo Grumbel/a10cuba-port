@@ -28,6 +28,10 @@
  * place of the axes. While a headset asks for frames there is also a shell for
  * it, whose rows lead to the seat's space (vr_protocol.h).
  *
+ * In a view from the seat the own aircraft has SCENE_OWN with its kind, and what
+ * hangs on it SCENE_OWN_LOAD. All positions are rounded, but those do not move in the
+ * seat's space, so that a host can find out better ones.
+ *
  * Hills on the horizon and stars go along with the camera, hills only
  * sideways. Hills have no axes: they face the camera.
  *
@@ -100,7 +104,8 @@ enum { DAMAGE_ENGINE_LEFT, DAMAGE_ENGINE_RIGHT, DAMAGE_SAS, DAMAGE_CONTROL, DAMA
 
 enum { SCENE_TERRAIN, SCENE_FLAT, SCENE_SHADOW, SCENE_SOLID,
        SCENE_BILLBOARD /* turned to the camera */, SCENE_SHELL,
-       SCENE_CANOPY, SCENE_HILL, SCENE_STARS, SCENE_KINDS };
+       SCENE_CANOPY, SCENE_HILL, SCENE_STARS, SCENE_KINDS,
+       SCENE_OWN = 0x100, SCENE_OWN_LOAD = 0x200 };
 enum { SCENE_MARK_LINE, SCENE_MARK_DASHED /* 2 pixels of 4 */, SCENE_MARK_GLYPH,
        SCENE_MARK_KINDS, SCENE_MARK_MOVES = 0x100 };
 enum { SCENE_MARK_WORDS = 3, SCENE_GLYPH_BYTES = 3, SCENE_GLYPH_ROWS = 24, SCENE_HUD_WORDS = 8192 };
