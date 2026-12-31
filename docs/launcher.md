@@ -11,6 +11,13 @@ selected mission. Without a choice a mission flies with its own file from
 place. Choices are kept per mission until the program ends
 (`src/loadout.c`), also for "Restart the mission".
 
+"Save" keeps up to eight sets of weapons for use in any mission, in place of the
+file dialogs of the original. They are listed below the stations and named
+after what they have most of. `1` to `8`, a click, or Enter (A) on one takes it;
+"Delete" has to be pressed twice. The fuel stays that of the mission. They are in
+the file `loadouts` in `~/.local/share/a10cuba` (`--user-data-dir`), one line of
+11 weapon ids each.
+
 ## One program
 
 `scripts/a10cuba.sh` imports and finds game files, then replaces itself with

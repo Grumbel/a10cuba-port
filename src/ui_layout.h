@@ -36,13 +36,15 @@ enum ui_weapons_button {
     UI_WBTN_NONE = -1,
     UI_WBTN_DEFAULT = 0,
     UI_WBTN_UNLOAD,
+    UI_WBTN_DELETE,
+    UI_WBTN_SAVE,
     UI_WBTN_CANCEL,
     UI_WBTN_OK,
     UI_WBTN_COUNT
 };
 
 extern const struct ui_rect ui_weapons_stations, ui_weapons_desc,
-    ui_weapons_buttons[UI_WBTN_COUNT], ui_weapons_fuel;
+    ui_weapons_buttons[UI_WBTN_COUNT], ui_weapons_fuel, ui_weapons_saved;
 
 /* Pylon type 1..6 of a station (0..10): 1 2 3 4 5 6 5 4 3 2 1. */
 int ui_station_type(int station);
@@ -56,6 +58,12 @@ int ui_type_index(int type, int weapon);
 int ui_station_step(int station, int index, int delta);
 /* How many of a weapon id a station carries. */
 int ui_station_quantity(int station, int weapon);
+/* Name for a set of weapons, from what it has most of: "6 Mk84, 4 HARM". */
+void ui_weapons_name(const int sel[UI_STATIONS], char *text, int size);
+/* The player's own loadouts, in two columns. */
+#define UI_SAVED 8
+struct ui_rect ui_saved_rect(int index);
+int ui_saved_at(int x, int y);  /* or -1 */
 /* Station row under the point, or -1. */
 int ui_station_at(int x, int y);
 int ui_weapons_button_at(int x, int y);

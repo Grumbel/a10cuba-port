@@ -96,6 +96,7 @@ with os.fdopen(3, "wb") as pipe:
              str(self.data / "game"), "--importer",
              str(ROOT / "tools/a10import.py"), "--runner", str(runner),
              "--no-qemu", "--config-dir", str(self.tmp / "config"),
+             "--user-data-dir", str(self.tmp / "own"),
              "--script", str(self.tmp / "script"), *map(str, args)],
             env=dict(os.environ, SDL_VIDEO_DRIVER="dummy",
                      SDL_AUDIO_DRIVER="dummy", SDL_RENDER_DRIVER="software"),
@@ -242,7 +243,7 @@ with os.fdopen(3, "wb") as pipe:
                                 "--theater", "germany", "--mission", "1", frames=10)
         self.assertEqual(flights, [("flown-germany", "5"), ("flown-germany", "6")])
 
-    def test_weapons(self):
+    def install_weapons(self):
         self.install()
         bitmap = struct.pack("<2sIIIIiiHHIIiiII", b"BM", 58, 0, 54, 40, 1, 1, 1, 24, 0,
                              4, 0, 0, 0, 0) + bytes(4)
@@ -255,7 +256,38 @@ with os.fdopen(3, "wb") as pipe:
         usual = (1, 6, 3, 9, 15, 0, 15, 9, 3, 6, 1)
         (loads / "Default.lod").write_bytes(struct.pack("<11BI", *usual, 1350))
         (loads / "Default01Air.lod").write_bytes(struct.pack("<11BI", *usual, 1500))
-        default = ",".join(map(str, usual)) + ","
+        return ",".join(map(str, usual)) + ","
+
+    def test_saved_weapons(self):
+        default = self.install_weapons()
+        saved = self.tmp / "own/loadouts"
+        ok, fly = "key Return\nwait 2\n", "key Return\nwait 40\n"
+        # Save the default twice, which is one entry, and an empty aircraft.
+        self.run_host("key W\nwait 2\nkey S\nkey S\nkey U\nkey S\n" + ok + "quit\n")
+        lines = [default[:-1].replace(",", " "), " ".join("0" * 11)]
+        self.assertEqual(saved.read_text().splitlines(), lines)
+        # Another run takes the second for another mission, with its own fuel.
+        self.run_host(4 * "key Down\n" + "key W\nwait 2\nkey 2\n" + ok + fly +
+                      "quit\n", frames=10)
+        self.assertEqual(self.loadouts, ["0," * 11 + "1500"])
+        # From the list: Up wraps to the last; Return takes it, then is OK.
+        self.run_host("key W\nwait 2\nkey Up\nkey Return\n" + ok + fly +
+                      "quit\n", frames=10)
+        self.assertEqual(self.loadouts, ["0," * 11 + "1350"])
+        # Delete asks once, and forgets the question after another key.
+        choose = "key W\nwait 2\nkey 1\n"
+        self.run_host(choose + "key Delete\nkey Up\nkey Down\nkey Delete\nquit\n")
+        self.assertEqual(saved.read_text().splitlines(), lines)
+        self.run_host(choose + "key Delete\nkey Delete\nquit\n")
+        self.assertEqual(saved.read_text().splitlines(), lines[1:])
+        # Damaged lines are left out, and there is room for eight.
+        saved.write_text("junk\n1 2 99\n" + lines[1] + "\n")
+        change = "key S\nkey Right\n"
+        self.run_host("key W\nwait 2\n" + 12 * change + "quit\n")
+        self.assertEqual(len(saved.read_text().splitlines()), 8)
+
+    def test_weapons(self):
+        default = self.install_weapons()
         fly = "key Return\nwait 40\n"
         # Without a choice each mission has its default.
         self.run_host(fly + 4 * "key Down\n" + fly + "quit\n", frames=10)

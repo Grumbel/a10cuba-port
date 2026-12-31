@@ -4,6 +4,7 @@
 #include "ui_layout.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #define CHECK(cond) do { if (!(cond)) { \
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #cond); return 1; } } while (0)
@@ -27,6 +28,18 @@ int main(void)
         CHECK(ui_station_quantity(0, 1) == 2 && ui_station_quantity(10, 1) == 2);
         CHECK(ui_station_quantity(7, 8) == 19 && ui_station_quantity(5, 10) == 0);
         CHECK(ui_station_quantity(0, 18) == 0 && ui_station_quantity(11, 1) == 0);
+        {
+            char name[40];
+            int none[UI_STATIONS] = {0};
+            struct ui_rect last = ui_saved_rect(UI_SAVED - 1);
+            ui_weapons_name(sel, name, sizeof name);
+            CHECK(!strcmp(name, "6 AGM-65B, 6 Durandal"));
+            ui_weapons_name(none, name, sizeof name);
+            CHECK(!strcmp(name, "Empty"));
+            CHECK(ui_saved_at(last.x + 1, last.y + 1) == UI_SAVED - 1);
+            CHECK(ui_saved_at(ui_weapons_saved.x, ui_weapons_saved.y) == 0);
+            CHECK(ui_saved_at(ui_weapons_saved.x - 1, ui_weapons_saved.y) == -1);
+        }
         CHECK(ui_station_step(0, 0, -1) == 7);             /* wraps */
         CHECK(ui_station_step(5, 0, 1) == 0);
         CHECK(ui_station_at(120, 41 + 26 * 4 + 3) == 4);

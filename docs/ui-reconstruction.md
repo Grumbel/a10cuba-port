@@ -80,8 +80,7 @@ with the mission from its command line.
   weapons screen has not been checked.
 - Verified in flight: the HUD names the chosen weapon of a station, and none
   after Unload. No copy of the fuel was found in the simulator's memory, so it
-  may have no effect. It is shown but not editable; LOAD/SAVE are
-  not implemented. The quantities come from the table at `0x45cbd8`.
+  may have no effect. It is shown but not editable. The quantities come from the table at `0x45cbd8`.
 
 **In-flight Esc map** (dialog 186, `ui_pause_map_screen`, screen id 3):
 native screen with the `144` frame, the `MISMAP<n>` bitmap and the

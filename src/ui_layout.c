@@ -3,6 +3,8 @@
 
 #include "ui_layout.h"
 
+#include <stdio.h>
+
 /* Positions measured against the original background bitmap (resource 144). */
 const struct ui_rect ui_map_view = {16, 17, 608, 408};
 
@@ -26,10 +28,13 @@ const struct ui_rect ui_weapons_desc = {387, 41, 230, 280};
 const struct ui_rect ui_weapons_buttons[UI_WBTN_COUNT] = {
     {39, 398, 148, 30},         /* default loadout */
     {190, 398, 146, 30},        /* unload all */
+    {39, 431, 148, 29},         /* delete, in place of load */
+    {190, 431, 146, 29},        /* save */
     {401, 439, 101, 31},        /* cancel */
     {504, 439, 101, 31},        /* ok */
 };
 const struct ui_rect ui_weapons_fuel = {391, 381, 236, 30};
+const struct ui_rect ui_weapons_saved = {99, 329, 254, 56};     /* the comments */
 
 /* Global weapon ids selectable on each pylon type, in the order of the
  * original strips (WEPSTAnDS); entry 0 is empty. */
@@ -95,6 +100,50 @@ int ui_station_quantity(int station, int weapon)
         {0, 1, 1, 1, 1}, {0, 1, 1, 1, 1}, {0, 0, 1, 1, 1}, {0, 0, 1, 1, 1}, {0, 0, 1, 1}};
     if (station < 0 || station >= UI_STATIONS || weapon < 0 || weapon >= UI_WEAPON_IDS) return 0;
     return table[weapon][ui_station_type(station) - 1];
+}
+
+void ui_weapons_name(const int sel[UI_STATIONS], char *text, int size)
+{
+    static const char *const names[UI_WEAPON_IDS] = {
+        "", "AIM-9", "ECM", "AGM-65B", "AGM-65D", "AGM-65E", "HARM", "Hellfire", "HVR",
+        "Durandal", "Mk82", "Snakeye", "Mk82 LGB", "Mk83", "Mk83 LGB", "Mk84", "Mk84 LGB", "Mk20"};
+    int count[UI_WEAPON_IDS] = {0}, i, n, used = 0;
+    for (i = 0; i < UI_STATIONS; i++) {
+        int id = ui_type_weapon(ui_station_type(i), sel[i]);
+        count[id] += ui_station_quantity(i, id);
+    }
+    snprintf(text, (size_t)size, "Empty");
+    for (n = 0; n < 2; n++) {
+        int most = 0;
+        for (i = 1; i < UI_WEAPON_IDS; i++) {
+            if (count[i] > count[most]) most = i;
+        }
+        if (!count[most] || used >= size) break;
+        used += snprintf(text + used, (size_t)(size - used), "%s%d %s", n ? ", " : "",
+                         count[most], names[most]);
+        count[most] = 0;
+    }
+}
+
+struct ui_rect ui_saved_rect(int index)
+{
+    const int rows = UI_SAVED / 2;
+    struct ui_rect r = ui_weapons_saved;
+    r.w /= 2;
+    r.h /= rows;
+    r.x += index / rows * r.w;
+    r.y += index % rows * r.h;
+    return r;
+}
+
+int ui_saved_at(int x, int y)
+{
+    int i;
+    for (i = 0; i < UI_SAVED; i++) {
+        struct ui_rect r = ui_saved_rect(i);
+        if (ui_point_in(&r, x, y)) return i;
+    }
+    return -1;
 }
 
 int ui_station_at(int x, int y)
