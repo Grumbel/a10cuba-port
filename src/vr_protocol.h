@@ -83,9 +83,12 @@ struct vr_mailbox {
     unsigned char panel[VR_WIDTH * VR_PANEL_HEIGHT];
     unsigned char mask[VR_WIDTH * VR_PANEL_HEIGHT];
     int panel_width, panel_height, panel_top, panel_focal;
-    /* The host can ask for the needles, which are not in the art then. Each
-     * keeps its place in the list. One without a length is not shown. */
-    int want_needles, needle_count;
+    int panel_glass;            /* whether the HUD has its glass */
+    /* The host can say that it draws the cockpit by itself. Then it gets the
+     * needles, which are not in the art. That and its mask are PANEL_LEFT_OUT
+     * unless they have marks over the view. Each needle keeps its place in the
+     * list. One without a length is not shown. */
+    int want_cockpit, panel_left_out, needle_count;
     struct vr_needle needles[VR_NEEDLES];
     short switches[VR_SWITCHES];
     int drums[VR_DRUMS];

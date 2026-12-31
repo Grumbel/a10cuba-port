@@ -41,7 +41,8 @@ int vr_frame(const struct vr_picture *picture);
 /* Whether the last frame reached the headset, and whether someone wears it. */
 int vr_shown(void);
 int vr_worn(void);
-/* Whether the runner has sent a pair since the session started. */
+/* Whether the runner has sent a pair since the session started, and that is for
+ * the cockpit that is on now. */
 int vr_has_scene(void);
 /* The runner has ended: do not show its last pair in the next mission. */
 void vr_forget_scene(void);

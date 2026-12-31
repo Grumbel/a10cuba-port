@@ -1442,7 +1442,7 @@ static void __attribute__((fastcall)) stereo_instruments(u8 *panel)
         int headset = vr && vr_desktop;
         pe32_panel_before(panel);
         update(panel);
-        pe32_panel_after(panel, headset || cockpit_wanted(), headset ? vr->want_needles : 1);
+        pe32_panel_after(panel, headset || cockpit_wanted(), headset ? vr->want_cockpit : 1);
         if (scene_wanted()) pe32_hud_read();
     }
 }
@@ -1506,7 +1506,7 @@ static struct {
     int wide_coords, world_exponent, ground;
     int off;                /* the host shows the software picture */
     int scene;              /* it wants the world as well */
-    int cockpit;            /* and the instruments: 1: those that change, 2: all */
+    int cockpit;            /* and what the instruments show */
     int has_panel;          /* in this view */
     u16 mask;               /* colour of the panel in the spans, 0 without one */
     u32 count, words[LIVE_WORDS];
@@ -2029,25 +2029,18 @@ static void capture_mask(u8 *image, u8 *p, const u8 *pixels, u32 pitch,
     }
 }
 
-/* All instruments for a cockpit in 3D in the window (panel_frame.h). */
-static void send_panel(const u8 *pixels, u32 pitch, const u8 *mask, u32 width, u32 height)
+/* What the instruments show for a cockpit in 3D in the window (panel_frame.h). */
+static void send_panel(u32 width, u32 height)
 {
-    static u8 now[2][VR_WIDTH * VR_PANEL_HEIGHT] __attribute__((aligned(16)));
-    static u8 sent[2][VR_WIDTH * VR_PANEL_HEIGHT] __attribute__((aligned(16)));
     static u32 message[3 + PANEL_WORD_LIMIT];
-    static u32 last_art, last_rows;
-    u32 margin = a10_cockpit_margin(width, height), art = width - 2 * margin;
     struct pe32_panel_view all;
-    u32 rows = pe32_panel_merge(pixels, pitch, mask, width, height, margin, now[0], now[1]);
-    if (!rows || art % 4 || !pe32_panel_get(&all)) return;
-    int every = live.cockpit == 2 || art != last_art || rows != last_rows;
-    live.cockpit = 1;
-    last_art = art;
-    last_rows = rows;
+    u32 art = width - 2 * a10_cockpit_margin(width, height);
+    if (!pe32_panel_get(&all) || (u32)all.width != art || (u32)all.top + height > (u32)all.height) return;
     u32 *head = message + 3, *to = head + PANEL_HEAD;
     head[PANEL_COLUMNS] = art;
-    head[PANEL_ROWS] = rows;
+    head[PANEL_ROWS] = (u32)all.height;
     head[PANEL_DOWN] = (u32)all.down;
+    head[PANEL_GLASS] = (u32)all.glass;
     copy_bytes((u8 *)(head + PANEL_SWITCHES), (const u8 *)all.switches, sizeof all.switches);
     copy_bytes((u8 *)(head + PANEL_HORIZON), (const u8 *)all.horizon, sizeof all.horizon);
     copy_bytes((u8 *)(head + PANEL_DRUMS), (const u8 *)all.drums, sizeof all.drums);
@@ -2056,22 +2049,6 @@ static void send_panel(const u8 *pixels, u32 pitch, const u8 *mask, u32 width, u
     copy_bytes((u8 *)(head + PANEL_CONTACTS), (const u8 *)all.contacts, sizeof all.contacts);
     copy_bytes((u8 *)to, (const u8 *)all.needles, (u32)all.needle_count * sizeof *all.needles);
     to += (u32)all.needle_count * sizeof *all.needles / 4;
-    u32 *changed = to;
-    for (u32 i = 0; i < (rows + 31) / 32; ++i) *to++ = 0;
-    for (u32 y = 0; y < rows; ++y) {
-        int same = !every;
-        for (int k = 0; k < 2 && same; ++k) {
-            const u32 *a = (const u32 *)(now[k] + y * art), *b = (const u32 *)(sent[k] + y * art);
-            for (u32 i = 0; i < art / 4 && same; ++i) same = a[i] == b[i];
-        }
-        if (same) continue;
-        changed[y / 32] |= 1u << y % 32;
-        for (int k = 0; k < 2; ++k) {
-            copy_bytes(sent[k] + y * art, now[k] + y * art, art);
-            copy_bytes((u8 *)to, now[k] + y * art, art);
-            to += art / 4;
-        }
-    }
     message[0] = PANEL_FRAME;
     message[1] = (u32)(to - head);
     message[2] = (u32)all.needle_count;
@@ -2084,13 +2061,18 @@ static void vr_finish(const u8 *palette, const u8 *pixels, u32 pitch, const u8 *
                       u32 width, u32 height)
 {
     copy_bytes(vr->palette, palette, sizeof vr->palette);
-    vr->needle_count = 0;
+    vr->needle_count = vr->panel_left_out = vr->panel_glass = 0;
     if (vr->panel_focal) {
         u32 margin = a10_cockpit_margin(width, height);
         u32 art = width - 2 * margin;
         struct pe32_panel_view all;
-        u32 rows = pe32_panel_merge(pixels, pitch, mask, width, height, margin, vr->panel, vr->mask);
-        if (rows && pe32_panel_get(&all)) {
+        int ours = pe32_panel_get(&all) && (u32)all.width == art && (u32)all.top + height <= (u32)all.height;
+        u32 rows = ours ? (u32)all.height : height;
+        vr->panel_left_out = ours && vr->want_cockpit && !pe32_panel_has_marks(mask, width, height, margin);
+        if (!vr->panel_left_out && ours)
+            pe32_panel_merge(pixels, pitch, mask, width, height, margin, vr->panel, vr->mask);
+        if (ours) {
+            vr->panel_glass = all.glass;
             vr->panel_top += all.down;
             vr->needle_count = all.needle_count;
             for (int i = 0; i < all.needle_count; ++i) vr->needles[i] = all.needles[i];
@@ -2101,11 +2083,11 @@ static void vr_finish(const u8 *palette, const u8 *pixels, u32 pitch, const u8 *
             copy_bytes((u8 *)&vr->lamps, (const u8 *)&all.lamps, sizeof vr->lamps);
             copy_bytes((u8 *)vr->contacts, (const u8 *)all.contacts, sizeof vr->contacts);
         } else {
-            rows = height;
             for (u32 y = 0; y < height; ++y) {
                 copy_bytes(vr->panel + y * art, pixels + y * pitch + margin, art);
                 copy_bytes(vr->mask + y * art, mask + y * width + margin, art);
             }
+            for (u32 i = 0; i < art * height && !vr->panel_glass; ++i) vr->panel_glass = vr->mask[i] == LIVE_GLASS;
         }
         vr->panel_width = (int)art;
         vr->panel_height = (int)rows;
@@ -2249,7 +2231,7 @@ static void host_input_poll(void)
                     live.scene = rec[i / 4 + 2] == 2;
                     pe32_scene_reset();
                 }
-                if (rec[i / 4 + 1] == OPTION_COCKPIT) live.cockpit = rec[i / 4 + 2] ? 2 : 0;
+                if (rec[i / 4 + 1] == OPTION_COCKPIT) live.cockpit = rec[i / 4 + 2] != 0;
                 if (rec[i / 4 + 1] == OPTION_SAVE) save_wanted = 1;
                 if (rec[i / 4 + 1] == OPTION_SPEED) set_clock_speed(rec[i / 4 + 2]);
                 if (rec[i / 4 + 1] == OPTION_MAP) pe32_map_record(rec + i / 4);
@@ -2411,7 +2393,7 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     if (scene && polygons) write_all(frame_fd, scene, scene_size * sizeof *scene);
     else if (scene) pe32_scene_reset();     /* the host lacks its meshes */
     if (scene && polygons && !vr_desktop && cockpit_wanted() && live.has_panel)
-        send_panel(pixels, pitch, mask, width, frame->height);
+        send_panel(width, frame->height);
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
     for (y = 0; y < frame->height; y++) {

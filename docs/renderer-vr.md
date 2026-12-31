@@ -935,6 +935,11 @@ the look of the game: brown frames, grey panels, white knobs.
   handles, knobs, buttons and lamps stand out by 3 to 16 mm. The tables have
   their places in the largest art. The glare shield goes on along the line of
   sight.
+* It needs no pixels of the game's panel, only the size of the art and whether that
+  has the glass of the HUD. For the headset the runner leaves them out
+  (`panel_left_out` in `src/vr_protocol.h`) unless the game has drawn over the
+  view. That took the host 3.7 ms for each step of the simulator, now 0.02 ms. After a change to the flat panel under the menu, which stops the game, the
+  host asks for one more frame (`vr_has_scene`).
 * Nothing in it is the game's picture. The [small screen](#the-small-screen)
   has one of our own (`add_screen`): `OUTLINE` is the upper edge, `DIALS` the faces, `PUSHES` the
   red buttons, `WHEELS` the ribbed wheels, `add_striped_plate` and `add_beam`
@@ -1037,8 +1042,8 @@ the look of the game: brown frames, grey panels, white knobs.
 
 The window can show it, too (`cockpit = 1`, `--cockpit-3d`), while the headset
 is off. It has the projection of the game's view. There the panel does not
-lean: everything is where the game expects the mouse. The runner sends the
-panel through the pipe (`src/panel_frame.h`), only the rows that have changed.
+lean: everything is where the game expects the mouse. The runner sends what
+the instruments show through the pipe (`src/panel_frame.h`), about 1 kB.
 The needles are missing only in that second panel, never in the game's own
 picture. The window has four samples per pixel then. 1920x1080 takes 3.1 ms
 instead of 1.9 ms on the same card.
@@ -1122,8 +1127,7 @@ effects need more flight testing.
   - [x] Needles of our own.
   - [x] Cockpit instruments: lamps and labels of the weapon stations of our own.
   - [x] The [small screen](#the-small-screen) with a camera of our own.
-  - [ ] Leave out the pixels of the panel in the messages for the cockpit in 3D,
-    which needs only its size and whether there is the glass of the HUD.
+  - [x] Leave out the pixels of the panel for the cockpit in 3D.
   - [ ] Infrared behind the glass of the HUD in a headset with the flat panel.
   - [x] Stick, pedals and throttles of the
     [cockpit in 3D](#the-cockpit-in-3d) that move.

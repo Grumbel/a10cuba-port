@@ -2753,9 +2753,6 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
 {
     struct CockpitGl *c = v->cockpit;
     if (!c->ink) make_ink(v);
-    /* Smaller art can be without it. */
-    bool glass = false;
-    for (int i = 0; !glass && i < panel->width * panel->height; ++i) glass = (panel->pixels[i] >> 24) % 255 != 0;
     take_held(c, panel);
     take_drums(c, panel);
     take_horizon(c, panel);
@@ -2763,14 +2760,14 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     const Vec3 colour_before = c->needle_colour;
     take_needles(c, panel);
     take_switches(c, panel);
-    if (glass == c->glass && panel->width == c->width && panel->height == c->height &&
+    if (panel->glass == c->glass && panel->width == c->width && panel->height == c->height &&
         panel->top == c->top && panel->focal == c->focal && panel->window == c->window) {
         take_lamps(v, panel, colour_before, false);
         return;
     }
     c->window = panel->window;
     c->lean = panel->window ? 0 : LEAN;
-    c->glass = glass;
+    c->glass = panel->glass;
     c->width = panel->width;
     c->height = panel->height;
     c->top = panel->top;

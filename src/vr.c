@@ -53,7 +53,9 @@ static struct {
     struct vr_eye rendered[2], current[2];
     int running, recenter_requested, sim, ready;
     int scene;      /* it takes the place of the world pictures */
-    int panel_width, panel_height, panel_top, panel_focal;
+    int panel_width, panel_height, panel_top, panel_focal, art_width, art_height;
+    int for_cockpit;            /* what the last pair was asked for */
+    bool has_art;               /* the pictures of the panel and of the marks over the view */
     GLuint tv;                  /* the small screen, for a flat panel without that */
     bool has_tv;
     float tv_place[4], tv_corner;
@@ -369,7 +371,10 @@ int vr_shown(void)
 
 int vr_has_scene(void)
 {
-    return vr.ready;
+    /* The runner has not yet answered that the cockpit is another one. */
+    bool waits = vr.ready && vr.panel_focal && vr.box->want_cockpit != vr.for_cockpit &&
+                 __atomic_load_n(&vr.box->state, __ATOMIC_ACQUIRE) == VR_REQUEST;
+    return vr.ready && !waits;
 }
 
 void vr_forget_scene(void)
@@ -402,22 +407,15 @@ static void upload(GLuint texture, int w, int h, const void *pixels)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 }
 
-static void update_panel(void)
+static void update_art(int w, int h, const uint32_t palette[256])
 {
     static uint32_t panel[VR_WIDTH * VR_PANEL_HEIGHT], overlay[VR_WIDTH * VR_PANEL_HEIGHT];
-    int w = vr.box->panel_width, h = vr.box->panel_height;
-    if (w <= 0 || h <= 0 || w > VR_WIDTH || h > VR_PANEL_HEIGHT) {
-        vr.panel_focal = 0;
-        return;
-    }
-    if (w != vr.panel_width || h != vr.panel_height) {
+    if (w != vr.art_width || h != vr.art_height) {
         upload(vr.panel, w, h, NULL);
         upload(vr.overlay, w, h, NULL);
-        vr.panel_width = w;
-        vr.panel_height = h;
+        vr.art_width = w;
+        vr.art_height = h;
     }
-    uint32_t palette[256];
-    memcpy(palette, vr.box->palette, sizeof palette);
     for (int i = 0; i < w * h; ++i) {
         uint32_t color = palette[vr.box->panel[i]] | 0xff000000u;
         unsigned mask = vr.box->mask[i];
@@ -436,9 +434,24 @@ static void update_panel(void)
     }
     glBindTexture(GL_TEXTURE_2D, vr.overlay);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
+}
+
+static void update_panel(void)
+{
+    int w = vr.box->panel_width, h = vr.box->panel_height;
+    if (w <= 0 || h <= 0 || w > VR_WIDTH || h > VR_PANEL_HEIGHT) {
+        vr.panel_focal = 0;
+        return;
+    }
+    vr.panel_width = w;
+    vr.panel_height = h;
+    uint32_t palette[256];
+    memcpy(palette, vr.box->palette, sizeof palette);
+    vr.has_art = !vr.box->panel_left_out;
+    if (vr.has_art) update_art(w, h, palette);
     if (vr.scene) {
         GlPanel to = {.width = w, .height = h, .top = vr.panel_top,
-                      .focal = vr.panel_focal, .pixels = panel,
+                      .focal = vr.panel_focal, .glass = vr.box->panel_glass != 0,
                       .needles = vr.box->needles, .needle_colour = palette[0xc0],
                       .switches = vr.box->switches, .horizon = vr.box->horizon,
                       .drums = vr.box->drums, .controls = vr.box->controls,
@@ -613,6 +626,7 @@ static int update_views(void)
             memcpy(vr.rendered, box->eyes, sizeof vr.rendered);
             vr.panel_top = box->panel_top;
             vr.panel_focal = box->panel_focal;
+            vr.for_cockpit = box->want_cockpit;
             if (vr.panel_focal) update_panel();
             vr.ready = 1;
         }
@@ -621,7 +635,7 @@ static int update_views(void)
     }
     memcpy(box->eyes, vr.current, sizeof box->eyes);
     box->want_scene = vr.flight && gl_flight_has_scene(vr.flight);
-    box->want_needles = vr.ready && vr.scene && gl_flight_has_cockpit(vr.flight);
+    box->want_cockpit = vr.ready && vr.scene && gl_flight_has_cockpit(vr.flight);
     __atomic_store_n(&box->state, VR_REQUEST, __ATOMIC_RELEASE);
     return 1;
 }
@@ -743,7 +757,7 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
     if (!dialog && vr.ready && vr.panel_focal) {
         /* Collimate markings drawn over the forward view. */
         float scale = 1.f / vr.panel_focal;
-        quad(vr.overlay, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, 1);
+        if (vr.has_art) quad(vr.overlay, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, 1);
         if (scene) {
             float projection[16], matrix[16];
             glGetFloatv(GL_PROJECTION_MATRIX, projection);
@@ -765,7 +779,7 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
         quad(vr.dialog, w, h/2, h, 2);
     } else if (vr.ready && vr.panel_focal && !(scene && gl_flight_has_cockpit(vr.flight))) {
         float scale = .75f / vr.panel_focal;
-        quad(vr.panel, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, .75f);
+        if (vr.has_art) quad(vr.panel, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, .75f);
         if (scene && vr.has_tv) draw_tv(scale);
     }
     if (smooth) resolve(width, height);

@@ -585,6 +585,31 @@ class SceneTests(unittest.TestCase):
                 self.assertEqual(len({paths[i].read_bytes() for i in (0, 1, 3)}), 3)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_other_cockpit_in_the_headset(self):
+        """The flat panel, whose picture the 3D cockpit does without, is there at once under the menu."""
+        def press(*keys):
+            return "".join(f"keydown {key}\nwait 2\nkeyup {key}\nwait 2\n" for key in keys)
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(3)]
+            script = Path(directory, "script")
+            script.write_text("wait 20\n" + press("pause", *["down"] * 7, "return", "down", "down") +
+                              "".join(f"wait 25\nsnapshot {path}\n" + press("right") for path in paths) + "quit\n")
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                 "--vr-sim", "0,-15,0,700x700", "--screen", "1400x700", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            pictures = [picture(path)[1] for path in paths]
+        # The yellow stripes to the left of the menu, and the rail of our cockpit.
+        for i, get in enumerate(pictures):
+            yellow = sum(p[0] > 150 and p[1] > 150 and p[2] < 80
+                         for p in (get(x, y) for x in range(240, 311) for y in range(295, 340)))
+            self.assertGreater(yellow, 20, i)
+        self.assertNotEqual(pictures[0](80, 500), pictures[1](80, 500))
+        self.assertEqual(pictures[0](80, 500), pictures[2](80, 500))
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_infrared_screen(self):
         """What an infrared Maverick sees is as in the game, on the TV and behind the glass of the HUD."""
         with tempfile.TemporaryDirectory() as directory:

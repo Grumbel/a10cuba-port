@@ -707,13 +707,12 @@ static bool between_steps(void)
 struct panel {
     int width, height, down, needle_count;
     bool fresh;                 /* it came with the next frame */
+    bool glass;
     struct vr_needle needles[VR_NEEDLES];
     short switches[VR_SWITCHES], horizon[4], controls[VR_CONTROLS];
     struct vr_lamps lamps;
     struct vr_contact contacts[VR_CONTACTS];
     int drums[VR_DRUMS];
-    uint8_t pixels[VR_WIDTH * VR_PANEL_HEIGHT], mask[VR_WIDTH * VR_PANEL_HEIGHT];
-    uint32_t rgba[VR_WIDTH * VR_PANEL_HEIGHT];
     uint32_t words[PANEL_WORD_LIMIT];
 };
 
@@ -721,19 +720,14 @@ static bool read_panel(uint32_t count, uint32_t needles)
 {
     if (!run.panel) run.panel = calloc(1, sizeof *run.panel);
     struct panel *p = run.panel;
-    if (!p || count < PANEL_HEAD || count > PANEL_WORD_LIMIT || needles > VR_NEEDLES ||
+    if (!p || needles > VR_NEEDLES || count != PANEL_HEAD + 3 * needles ||
         !read_full(run.frames_fd, p->words, count * sizeof *p->words)) return false;
     const uint32_t *in = p->words, w = in[PANEL_COLUMNS], h = in[PANEL_ROWS];
-    if (!w || w % 4 || w > VR_WIDTH || !h || h > VR_PANEL_HEIGHT) return false;
-    const uint32_t before = PANEL_HEAD + 3 * needles, flags = (h + 31) / 32;
-    if (count < before + flags) return false;
-    const uint32_t *changed = in + before;
-    uint32_t rows = 0;
-    for (uint32_t y = 0; y < h; ++y) rows += changed[y / 32] >> y % 32 & 1;
-    if (count != before + flags + rows * (w / 2)) return false;
+    if (!w || w > VR_WIDTH || !h || h > VR_PANEL_HEIGHT) return false;
     p->width = (int)w;
     p->height = (int)h;
     p->down = (int32_t)in[PANEL_DOWN];
+    p->glass = in[PANEL_GLASS] != 0;
     p->needle_count = (int)needles;
     memcpy(p->switches, in + PANEL_SWITCHES, sizeof p->switches);
     memcpy(p->horizon, in + PANEL_HORIZON, sizeof p->horizon);
@@ -742,13 +736,6 @@ static bool read_panel(uint32_t count, uint32_t needles)
     memcpy(&p->lamps, in + PANEL_LAMPS, sizeof p->lamps);
     memcpy(p->contacts, in + PANEL_CONTACTS, sizeof p->contacts);
     memcpy(p->needles, in + PANEL_HEAD, needles * sizeof *p->needles);
-    const uint32_t *row = changed + flags;
-    for (uint32_t y = 0; y < h; ++y) {
-        if (!(changed[y / 32] >> y % 32 & 1)) continue;
-        memcpy(p->pixels + y * w, row, w);
-        memcpy(p->mask + y * w, row + w / 4, w);
-        row += w / 2;
-    }
     p->fresh = true;
     return true;
 }
@@ -759,14 +746,11 @@ static void use_panel(void)
     struct panel *p = run.panel;
     uint32_t palette[256];
     memcpy(palette, run.palette, sizeof palette);
-    for (int i = 0; i < p->width * p->height; ++i)
-        p->rgba[i] = p->mask[i] == LIVE_PANEL ? palette[p->pixels[i]] | 0xff000000u
-                   : p->mask[i] == LIVE_GLASS ? 0x20000000u : 0;
     float near_z = (float)(run.words[2] & 0xffff);
     GlPanel to = {.window = true, .still = !between_steps(), .width = p->width, .height = p->height,
                   .top = -(int16_t)(run.words[0] >> 16) / 4 + p->down,
                   .focal = (int)SDL_lroundf(fabsf((float)(int16_t)run.words[1] * near_z * 0.25f)),
-                  .pixels = p->rgba, .needles = p->needles, .needle_count = p->needle_count,
+                  .glass = p->glass, .needles = p->needles, .needle_count = p->needle_count,
                   .needle_colour = palette[0xc0], .switches = p->switches,
                   .horizon = p->horizon, .drums = p->drums, .controls = p->controls,
                   .lamps = &p->lamps, .contacts = p->contacts,
@@ -964,7 +948,7 @@ static void menu_opened(bool open)
 }
 
 /* A picture under the menu. The game draws a single new one if a setting has
- * changed or the headset has none yet. */
+ * changed or the headset has none yet for its cockpit. */
 static void redraw(void)
 {
     enum received got = GOT_NOTHING;

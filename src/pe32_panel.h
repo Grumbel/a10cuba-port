@@ -24,7 +24,7 @@ struct pe32_panel_view {
     int width, height;
     int top;                    /* the first row that the game shows */
     int down;                   /* its view is this much lower than the upper one */
-    const uint8_t *pixels, *mask;       /* mask: live_frame.h */
+    int glass;                  /* whether the HUD has its glass */
     int needle_count;
     const struct vr_needle *needles;
     short switches[VR_SWITCHES], horizon[4];
@@ -35,6 +35,8 @@ struct pe32_panel_view {
 };
 /* The result of the last update. 0 if there is none. */
 int pe32_panel_get(struct pe32_panel_view *view);
+/* Whether the game has drawn over the view beside our panel. Same MASK as below. */
+int pe32_panel_has_marks(const uint8_t *mask, uint32_t width, uint32_t height, uint32_t margin);
 /* Put what the game shows, PIXELS and MASK in a frame of the given size, with
  * MARGIN columns beside the panel, over a copy of ours in TO and KIND. Returns
  * the rows of the result, or 0 if there is no panel of ours that fits. */

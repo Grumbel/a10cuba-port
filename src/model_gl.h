@@ -46,16 +46,16 @@ void gl_flight_scene_now(GlView *view);
 /* Draw the scene and the cockpit's shell over what is in the current
  * framebuffer, which needs a depth buffer. */
 int gl_flight_scene_eye(GlView *view, int width, const GlEye *eye);
-/* The picture of the instruments, premultiplied, whose middle column is ahead
- * and whose first row is TOP pixels above the eye at a distance of FOCAL. It
- * goes to a cockpit in 3D, which takes the place of the shell while ON. */
+/* What the instruments show. The middle column of the game's art is ahead and
+ * its first row is TOP pixels above the eye at a distance of FOCAL. They are
+ * for a cockpit in 3D, which takes the place of the shell while ON. */
 typedef struct {
     bool window;                /* for gl_flight_present: the panel does not lean, so that all is
                                  * where the game expects the mouse */
     bool still;                 /* needles do not turn slowly */
     int width, height, top, focal;
-    const uint32_t *pixels;
-    /* Needles that are not in the picture, as in vr_protocol.h. */
+    bool glass;                 /* of the HUD. Smaller art can be without it */
+    /* As in vr_protocol.h. */
     const struct vr_needle *needles;
     int needle_count;
     uint32_t needle_colour;

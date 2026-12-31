@@ -74,7 +74,7 @@ static struct {
     const u8 *shown;            /* the game's panel of the last update */
     const u8 *cockpit;
     u32 changed;
-    int ready, fresh, top, down, width, height;
+    int ready, fresh, top, down, width, height, glass;
     u32 origin, pitch;
     struct vr_contact contacts[VR_CONTACTS];
     short heading;              /* to the left */
@@ -296,12 +296,13 @@ static void draw_mask(int tier)
         if (whole.pixels[i] != 1) whole.mask[i] = LIVE_PANEL;
     /* The glass of the HUD as in FUN_1000c2d0. */
     const u8 *r = whole.image + GLASS + 8 * tier;
+    whole.glass = 0;
     int top = load16(r), left = load16(r + 2), bottom = load16(r + 4), right = load16(r + 6);
     for (int y = 2; y < bottom - top; ++y) {
         int corner = y < 20 ? 20 - y : 0;
         for (int x = left + corner; x < right - corner; ++x) {
             u8 *m = whole.mask + (top + y) * whole.width + x;
-            if (*m == LIVE_WORLD) *m = LIVE_GLASS;
+            if (*m == LIVE_WORLD) *m = LIVE_GLASS, whole.glass = 1;
         }
     }
 }
@@ -460,8 +461,7 @@ int pe32_panel_get(struct pe32_panel_view *view)
     view->height = whole.height;
     view->top = whole.top;
     view->down = whole.down;
-    view->pixels = whole.pixels;
-    view->mask = whole.mask;
+    view->glass = whole.glass;
     view->needle_count = needles.hidden > 0 ? needles.count : 0;
     view->needles = needles.list;
     for (u32 i = 0; i < VR_SWITCHES; ++i) {
@@ -490,6 +490,17 @@ int pe32_panel_get(struct pe32_panel_view *view)
     return 1;
 }
 
+int pe32_panel_has_marks(const u8 *mask, u32 width, u32 height, u32 margin)
+{
+    u32 art = width - 2 * margin;
+    for (u32 y = 0; y < height; ++y) {
+        const u8 *shown = mask + y * width + margin, *kinds = whole.mask + ((u32)whole.top + y) * art;
+        /* The art goes a little beyond the outline of the panel. */
+        for (u32 x = 0; x < art; ++x) if (shown[x] == LIVE_OVERLAY && kinds[x] != LIVE_PANEL) return 1;
+    }
+    return 0;
+}
+
 u32 pe32_panel_merge(const u8 *pixels, u32 pitch, const u8 *mask, u32 width, u32 height,
                      u32 margin, u8 *to, u8 *kind)
 {
@@ -509,28 +520,6 @@ u32 pe32_panel_merge(const u8 *pixels, u32 pitch, const u8 *mask, u32 width, u32
             row[x] = from[x];
             kinds[x] = shown[x];
         }
-    }
-    /* Its instruments have their needles. */
-    for (int i = 0; needles.hidden > 0 && i < needles.count; ++i) {
-        const struct vr_needle *n = &needles.list[i];
-        int r = load16(needles.objects[i] + LENGTH) + 3;
-        for (int y = n->y - r; y <= n->y + r; ++y) for (int x = n->x - r; x <= n->x + r; ++x) {
-            int dx = x - n->x, dy = y - n->y;
-            if (x < 0 || y < 0 || x >= whole.width || y >= whole.height ||
-                dx * dx + dy * dy > r * r) continue;
-            to[y * whole.width + x] = whole.pixels[y * whole.width + x];
-            kind[y * whole.width + x] = whole.mask[y * whole.width + x];
-        }
-    }
-    /* So has the radar screen its lines. */
-    if (needles.hidden > 0) {
-        const u8 *scope = whole.panel + SCOPE;
-        u32 offset = load(scope + 8) - (u32)whole.pixels, across = (u32)load16(scope + 0x10);
-        for (int y = 0; offset < size && y < load16(scope + 0x12); ++y)
-            for (u32 x = 0; x < across; ++x) {
-                u32 i = offset + (u32)y * art + x;
-                if (i < size) to[i] = whole.pixels[i], kind[i] = whole.mask[i];
-            }
     }
     return (u32)whole.height;
 }
