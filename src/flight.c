@@ -710,6 +710,7 @@ struct panel {
     struct vr_needle needles[VR_NEEDLES];
     short switches[VR_SWITCHES], horizon[4], controls[VR_CONTROLS];
     struct vr_lamps lamps;
+    struct vr_contact contacts[VR_CONTACTS];
     int drums[VR_DRUMS];
     uint8_t pixels[VR_WIDTH * VR_PANEL_HEIGHT], mask[VR_WIDTH * VR_PANEL_HEIGHT];
     uint32_t rgba[VR_WIDTH * VR_PANEL_HEIGHT];
@@ -739,6 +740,7 @@ static bool read_panel(uint32_t count, uint32_t needles)
     memcpy(p->drums, in + PANEL_DRUMS, sizeof p->drums);
     memcpy(p->controls, in + PANEL_CONTROLS, sizeof p->controls);
     memcpy(&p->lamps, in + PANEL_LAMPS, sizeof p->lamps);
+    memcpy(p->contacts, in + PANEL_CONTACTS, sizeof p->contacts);
     memcpy(p->needles, in + PANEL_HEAD, needles * sizeof *p->needles);
     const uint32_t *row = changed + flags;
     for (uint32_t y = 0; y < h; ++y) {
@@ -767,7 +769,9 @@ static void use_panel(void)
                   .pixels = p->rgba, .needles = p->needles, .needle_count = p->needle_count,
                   .needle_colour = palette[0xc0], .switches = p->switches,
                   .horizon = p->horizon, .drums = p->drums, .controls = p->controls,
-                  .lamps = &p->lamps, .sky = palette[0xe0], .ground = palette[0xe4]};
+                  .lamps = &p->lamps, .contacts = p->contacts,
+                  .contact_colour = {palette[RADAR_CONTACT], palette[RADAR_FIRED]},
+                  .sky = palette[0xe0], .ground = palette[0xe4]};
     gl_flight_clean_panel(p->rgba, p->width, p->height);
     p->fresh = false;
     if (to.focal > 0) gl_flight_panel(app.gl, &to);

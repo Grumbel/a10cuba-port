@@ -68,6 +68,10 @@ int main(void)
     CHECK(covered(ink, 796.5f, 775 + 70) > 200);
     CHECK(covered(ink, 796.5f + 76.8f, 775 + 4.8f) > 200);
     CHECK(covered(ink, 796.5f + 69.9f, 775 + 4.4f) == 0);
+    /* The radar screen: a ring, a line at 90 degrees, and nothing between. */
+    CHECK(covered(ink, 377.5f, 587.5f - 54.4f) > 150);
+    CHECK(covered(ink, 377.5f + 78, 587.5f) > 150);
+    CHECK(covered(ink, 377.5f + 45, 587.5f) == 0);
     /* The frame around the weapons. */
     CHECK(covered(ink, 145, 910) > 200);
     free(ink);

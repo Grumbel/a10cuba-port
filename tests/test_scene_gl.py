@@ -461,6 +461,41 @@ class SceneTests(unittest.TestCase):
         self.assertLess(television[1][0], 90, television)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_radar_in_the_window(self):
+        """The test of the radar warner has lines on its screen, in both cockpits."""
+        def lines(path):
+            """Where the green pixels of the screen are, from its middle."""
+            _, get = picture(path)
+            places = [(x, y) for x in range(-80, 81) for y in range(-80, 81) if x * x + y * y < 6400]
+            return [(x, y) for x, y in places
+                    for r, g, b in [get(196 + 377 + x, 587 + y)] if g > 75 and g > 1.7 * r and g > 1.7 * b]
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            runs, paths = [], []
+            for cockpit in (["--cockpit-3d"], []):
+                shots = [Path(directory, f"{len(cockpit)}{i}.bmp") for i in range(3)]
+                script = Path(directory, f"script{len(cockpit)}")
+                click = "button down\nwait 3\nbutton up\n"
+                script.write_text(f"wait 14\nsnapshot {shots[0]}\nkeydown Left Ctrl\nwait 6\nmove 747 529\nwait 6\n"
+                                  f"{click}wait 60\nsnapshot {shots[1]}\n"
+                                  f"move 706 529\nwait 6\n{click}wait 6\nsnapshot {shots[2]}\nquit\n")
+                runs.append(subprocess.Popen(
+                    [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                     *cockpit, "--screen", "1544x870", "--script", script],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                paths.append(shots)
+            self.assertEqual([run.wait(timeout=60) for run in runs], [0, 0])
+            ours, theirs = ([lines(path) for path in shots] for shots in paths)
+        for before, during, off in (ours, theirs):
+            self.assertEqual((before, off), ([], []))
+            self.assertGreater(len(during), 60)
+            # Two times three that turn against each other, all around.
+            self.assertGreaterEqual(len({(x > 0, y > 0) for x, y in during if x * x + y * y > 100}), 3)
+        far = [max(x * x + y * y for x, y in during) ** .5 for _, during, _ in (ours, theirs)]
+        self.assertAlmostEqual(*far, delta=8)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_levers_in_the_window(self):
         """The 3D levers follow the master arm and the gun rate."""
         with tempfile.TemporaryDirectory() as directory:

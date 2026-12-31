@@ -58,6 +58,10 @@ struct CockpitGl {
     int lamp_verts;
     struct vr_lamps lamps;
     bool with_lamps;
+    /* The radar warnings turn, too. */
+    struct vr_contact contacts[VR_CONTACTS];
+    float contact_from[VR_CONTACTS][2], contact_by[VR_CONTACTS][2];     /* angle, how far of the way to the edge */
+    Vec3 contact_colour[2];
     bool counted;
     float drums[VR_DRUMS], drums_by[VR_DRUMS];
     float held[VR_CONTROLS], held_by[VR_CONTROLS];      /* -1 to 1 */
@@ -1421,6 +1425,30 @@ static void take_horizon(struct CockpitGl *c, const GlPanel *panel)
     c->horizon = known;
 }
 
+static void take_contacts(struct CockpitGl *c, const GlPanel *panel)
+{
+    struct vr_contact old[VR_CONTACTS];
+    float at[VR_CONTACTS][2], part = turned(c);
+    memcpy(old, c->contacts, sizeof old);
+    for (int i = 0; i < VR_CONTACTS; ++i) for (int k = 0; k < 2; ++k)
+        at[i][k] = c->contact_from[i][k] + part * c->contact_by[i][k];
+    memset(c->contacts, 0, sizeof c->contacts);
+    for (int i = 0; panel->contacts && i < VR_CONTACTS; ++i) {
+        const struct vr_contact *n = &panel->contacts[i];
+        const float now[2] = {(float)n->angle * 2 * SDL_PI_F / 65536, fminf((float)n->far / 256, 1)};
+        int k = 0;
+        c->contacts[i] = *n;
+        while (k < VR_CONTACTS && !(old[k].far && old[k].id == n->id)) ++k;
+        /* One that was not there does not turn. */
+        const float *from = k < VR_CONTACTS && !panel->still ? at[k] : now;
+        c->contact_from[i][0] = from[0];
+        c->contact_from[i][1] = from[1];
+        c->contact_by[i][0] = remainderf(now[0] - from[0], 2 * SDL_PI_F);
+        c->contact_by[i][1] = now[1] - from[1];
+    }
+    for (int i = 0; i < 2; ++i) c->contact_colour[i] = of_picture(panel->contact_colour[i]);
+}
+
 static void take_needles(struct CockpitGl *c, const GlPanel *panel)
 {
     float part = turned(c);
@@ -2044,6 +2072,29 @@ static void add_line(Verts *to, const Panel *p, float x0, float y0, float x1, fl
              plain(p, x1 + ey, y1 - ex, height, colour, 1), plain(p, x0 + ey, y0 - ex, height, colour, 1));
 }
 
+/* The radar screen: a line from the middle to each, and a box around one that
+ * is locked on. */
+static void add_contacts(Verts *to, const Panel *p, const struct CockpitGl *c, float part)
+{
+    const float x = 377.5f, y = 587.5f, r = 86, low = dial_height(x, y) + 0.0004f, BOX = 5;
+    for (int i = 0; i < VR_CONTACTS; ++i) {
+        if (!c->contacts[i].far) continue;
+        const Vec3 colour = c->contact_colour[c->contacts[i].kind & CONTACT_FIRED ? 1 : 0];
+        float a = c->contact_from[i][0] + part * c->contact_by[i][0];
+        float far = r * (c->contact_from[i][1] + part * c->contact_by[i][1]);
+        /* Later ones are above those before. */
+        const float height = low + 0.00005f * (float)i;
+        add_line(to, p, x, y, x + far * sinf(a), y - far * cosf(a), 0.8f, height, colour);
+        if (!(c->contacts[i].kind & CONTACT_LOCKED)) continue;
+        far = fminf(far, r - BOX);
+        const float bx = x + far * sinf(a), by = y - far * cosf(a);
+        static const float turns[5][2] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+        for (int k = 0; k < 4; ++k)
+            add_line(to, p, bx + BOX * turns[k][0], by + BOX * turns[k][1], bx + BOX * turns[k + 1][0],
+                     by + BOX * turns[k + 1][1], 0.8f, height, c->contact_colour[1]);
+    }
+}
+
 /* A handle to pull, with stripes and a white band around X and Y. */
 static void add_fire_handle(Verts *to, const Panel *p, float x, float y, const char *top, const char *low,
                             bool fire, float day)
@@ -2386,6 +2437,7 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     take_held(c, panel);
     take_drums(c, panel);
     take_horizon(c, panel);
+    take_contacts(c, panel);
     const Vec3 colour_before = c->needle_colour;
     take_needles(c, panel);
     take_switches(c, panel);
@@ -2461,6 +2513,7 @@ static void draw_needles(GlView *v)
     add_boot(&to, side, back);
     if (c->horizon) add_horizon(&to, &p, c);
     if (c->counted) add_counters(&to, &p, c);
+    add_contacts(&to, &p, c, part);
     for (int i = 0; i < c->needle_count; ++i)
         if (c->needles[i].length)
             add_needle(&to, &p, &c->needles[i], c->from[i] + part * c->by[i], c->needle_colour);

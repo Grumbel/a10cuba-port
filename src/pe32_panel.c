@@ -21,7 +21,13 @@ enum { SCREEN_BYTES = 0x68, SCREEN_PIXELS = 2, SCREEN_PITCH = 6, SCREEN_TIER = 0
        SEAT_BYTES = 0xf0, SEAT_AIRCRAFT = 0xec,
        AIRCRAFT_BYTES = 0x534, CHANGED = 0x184, CHANGED_TV = 0x240000,
        STATIONS = 0x222, STATIONS_BYTES = 11 * 0x18, TV_MODE = 0x4ca,
-       CONTACTS = 0x4d4, CONTACT_COUNT = 0x4d8 };
+       CONTACTS = 0x4d4, CONTACT_COUNT = 0x4d8, WARNER = 0x4d2, ATTITUDE = 0x10 };
+/* Radar warnings: what WARNER has, the screen of the panel, its six lines for
+ * the test, whether it shows that one is locked on, and how far the test is.
+ * Of a contact: when it was last seen, how near, what it is, and where. */
+enum { WARNER_ON = 1, WARNER_TEST = 0x20, SCOPE = 0x14e8, SCOPE_TEST = 0x30, SCOPE_LOCKED = 0xa8,
+       TEST_TIME = 0xbe9a8, CONTACT_BYTES = 0x14, SEEN = 4, FAR = 8, KIND = 9, BEARING = 0x12,
+       ANGLES = 0x45c40, WORLD = 0xbe5f8, WORLD_TIME = 0x344, FORGET = 0xbe39c };
 
 /* Needles: the methods that turn one, the calls of the routine that draws the
  * line, and those that place the two hands of the altimeter. */
@@ -70,6 +76,7 @@ static struct {
     u32 changed;
     int ready, fresh, top, down, width, height;
     u32 origin, pitch;
+    struct vr_contact contacts[VR_CONTACTS];
     /* The game must not find out. Everything that an update writes to is a
      * copy, except for the few globals that are put back. */
     u8 panel[PANEL_BYTES + 2], screen[SCREEN_BYTES], cockpit_copy[COCKPIT_BYTES],
@@ -262,6 +269,8 @@ static int copy_state(const u8 *panel)
     store(whole.aircraft + CONTACTS, 0);
     whole.aircraft[CONTACT_COUNT] = 0;
     whole.aircraft[TV_MODE] = 0;
+    /* The two would count the time of the test twice. */
+    whole.aircraft[WARNER] &= (u8)~WARNER_TEST;
     return 1;
 }
 
@@ -336,6 +345,38 @@ static int create(const u8 *panel)
     return 1;
 }
 
+/* As in FUN_100467a0, which draws them, but not in whole pixels. */
+static void get_contacts(struct vr_contact *to)
+{
+    typedef void (__attribute__((cdecl)) *finder)(const u8 *, short *, short *, short *);
+    const u8 *aircraft = aircraft_of(whole.shown);
+    fill((u8 *)to, 0, VR_CONTACTS * sizeof *to);
+    if (!aircraft || !(aircraft[WARNER] & WARNER_ON)) return;
+    if (aircraft[WARNER] & WARNER_TEST) {
+        const u8 *at = whole.shown + SCOPE + SCOPE_TEST;
+        for (u32 i = 0; i < 6 && load16(whole.image + TEST_TIME); ++i, at += CONTACT_BYTES) {
+            u32 turn = (u32)at[FAR] << 8, from = (u32)(u16)load16(at + BEARING);
+            to[i] = (struct vr_contact){(u16)-(from + (i & 1 ? 0 - turn : turn)), (u16)(i + 1),
+                                        at[FAR] < 50 ? 50 : at[FAR], at[KIND] & CONTACT_FIRED};
+        }
+        return;
+    }
+    short pitch, heading, roll;
+    ((finder)(whole.image + ANGLES))(aircraft + ATTITUDE, &pitch, &heading, &roll);
+    const u8 *at = (const u8 *)load(aircraft + CONTACTS);
+    u32 now = load((const u8 *)load(whole.image + WORLD) + WORLD_TIME), used = 0;
+    for (int i = 0; at && i < (signed char)aircraft[CONTACT_COUNT] && used < VR_CONTACTS; ++i, at += CONTACT_BYTES) {
+        const u8 *who = (const u8 *)load(at);
+        int age = (int)(now - load(at + SEEN)), kind = at[KIND];
+        /* Not for the screen, too old, or gone. */
+        if (!(kind & 0x20) || ((kind & 1) && age > 8) || age > load16(whole.image + FORGET) ||
+            ((who[0xe] & 1) && (kind & 0x84))) continue;
+        to[used++] = (struct vr_contact){(u16)(heading - load16(at + BEARING)), (u16)((u32)who >> 1),
+                                         at[FAR] < 50 ? 50 : at[FAR],
+                                         kind & (CONTACT_FIRED | CONTACT_LOCKED)};
+    }
+}
+
 void pe32_panel_after(const u8 *panel, int wanted, int hide)
 {
     typedef void (__attribute__((fastcall)) *method)(u8 *);
@@ -372,6 +413,7 @@ void pe32_panel_after(const u8 *panel, int wanted, int hide)
     const u8 *centres = image + CENTRES + 40 * tier;
     whole.top = lower ? load16(image + RECTS + 16 * tier + 8) : 0;
     whole.down = lower ? load16(centres + 6) - load16(centres + 2) : 0;
+    get_contacts(whole.contacts);
     whole.fresh = 1;
 }
 
@@ -383,12 +425,16 @@ static int lit(u32 at)
 
 static void get_lamps(struct vr_lamps *to)
 {
-    /* Our copy has no TV. Its buttons: power, test, damage and TV. */
+    /* Our copy has no contacts, no test of them and no TV. The buttons of that:
+     * power, test, damage and TV. */
     const u8 *aircraft = aircraft_of(whole.shown);
-    int tv = aircraft ? aircraft[TV_MODE] : 0;
+    int tv = aircraft ? aircraft[TV_MODE] : 0, warner = aircraft ? aircraft[WARNER] : 0;
+    if (!(warner & WARNER_ON)) warner = 0;
     fill((u8 *)to, 0, sizeof *to);
     for (u32 i = 0; i < VR_LAMPS; ++i) {
         int on = i < LAMP_RWR ? lit(LAMPS[i])
+               : i == LAMP_RWR + 1 ? (warner & WARNER_TEST) != 0
+               : i == LAMP_RWR + 2 ? warner && whole.shown[SCOPE + SCOPE_LOCKED]
                : i < LAMP_MFD ? lit(RWR_ROW + LAMP_STEP * (i - LAMP_RWR))
                : i < LAMP_HUD ? i == LAMP_MFD ? tv != 0 : i < LAMP_MFD + 4 && tv == (int)(LAMP_MFD + 4 - i)
                : i < LAMP_STATIONS ? lit(HUD_ROW + LAMP_STEP * (i - LAMP_HUD))
@@ -423,6 +469,7 @@ int pe32_panel_get(struct pe32_panel_view *view)
                                     load16(lamp + STATE) : -1);
     }
     get_lamps(&view->lamps);
+    copy((u8 *)view->contacts, (const u8 *)whole.contacts, sizeof view->contacts);
     view->horizon[0] = load(whole.panel + BALL + BALL_ART) != 0;
     view->horizon[1] = (short)load16(whole.panel + BALL + BALL_PITCH);
     view->horizon[2] = (short)load16(whole.panel + BALL + BALL_ROLL);
@@ -473,6 +520,16 @@ u32 pe32_panel_merge(const u8 *pixels, u32 pitch, const u8 *mask, u32 width, u32
             to[y * whole.width + x] = whole.pixels[y * whole.width + x];
             kind[y * whole.width + x] = whole.mask[y * whole.width + x];
         }
+    }
+    /* So has the radar screen its lines. */
+    if (needles.hidden > 0) {
+        const u8 *scope = whole.panel + SCOPE;
+        u32 offset = load(scope + 8) - (u32)whole.pixels, across = (u32)load16(scope + 0x10);
+        for (int y = 0; offset < size && y < load16(scope + 0x12); ++y)
+            for (u32 x = 0; x < across; ++x) {
+                u32 i = offset + (u32)y * art + x;
+                if (i < size) to[i] = whole.pixels[i], kind[i] = whole.mask[i];
+            }
     }
     return (u32)whole.height;
 }

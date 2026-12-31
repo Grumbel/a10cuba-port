@@ -20,7 +20,7 @@ typedef struct { unsigned char *data; } Ink;
 
 /* A face gets the colour that most of it has, except in the box. */
 static const struct face { float x, y, r, keep[4]; } FACES[] = {
-    {318, 83, 42, {0}}, {393.5f, 771.5f, 76, {0}}, {229, 781.5f, 70, {0}}, {76.5f, 779, 69, {0}},
+    {318, 83, 42, {0}}, {377.5f, 587.5f, 86, {0}}, {393.5f, 771.5f, 76, {0}}, {229, 781.5f, 70, {0}}, {76.5f, 779, 69, {0}},
     {803.5f, 587.5f, 83, {0}}, {798, 774.5f, 83, {760, 796, 834, 816}}, {590, 970.5f, 85, {0}},
     {1043, 1091, 82, {1006, 1107, 1080, 1129}},
     {778, 932, 52, {0}}, {883, 932, 52, {0}}, {991.5f, 932, 52, {0}}, {1096.5f, 932, 52, {0}},
@@ -59,6 +59,8 @@ static const float CLIMB[][2] = {
     {320.3f, 2}, {337.7f, 1}, {354.9f, 2}, {8.3f, 1}, {20.5f, 2}, {30.5f, 1}, {40.4f, 2}, {50.5f, 1}, {60.4f, 2}, {69.3f, 1}, {79, 2},
     {219.7f, 2}, {202.3f, 1}, {185.1f, 2}, {171.7f, 1}, {159.5f, 2}, {149.5f, 1}, {139.6f, 2}, {129.5f, 1}, {119.6f, 2}, {110.7f, 1}, {101, 2},
 };
+/* The radar screen, and radius and half of the width of its rings. */
+static const float SCOPE[2] = {377.5f, 587.5f}, SCOPE_RINGS[][2] = {{18, 0.45f}, {36, 0.45f}, {54.4f, 0.9f}};
 /* Middle, angle of the first, step, radius, height, half of a stroke. */
 static const struct { float x, y, first, step, r, high, half; const char *text[13]; } NUMBERS[] = {
     {796.5f, 775, 0, 36, 60, 11.5f, 0.95f, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}},
@@ -265,20 +267,27 @@ static void print(Ink *ink, const char *text, float x, float y, float high, floa
 
 unsigned char *cockpit_ink_draw(void)
 {
-    const float SCALE = 0.9f, LABEL = 0.95f;
+    const float SCALE = 0.9f, LABEL = 0.95f, DIM = 0.7f;
     Ink ink = {calloc(COCKPIT_INK_WIDTH, COCKPIT_INK_HEIGHT)};
     if (!ink.data) return NULL;
-#define TICK(X, Y, A, IN, OUT, HALF) line(&ink, (X) + (IN) * sinf(A), (Y) - (IN) * cosf(A), (X) + (OUT) * sinf(A), \
-                                          (Y) - (OUT) * cosf(A), HALF, SCALE)
+#define TICK(X, Y, A, IN, OUT, HALF, LEVEL) line(&ink, (X) + (IN) * sinf(A), (Y) - (IN) * cosf(A), (X) + (OUT) * sinf(A), \
+                                          (Y) - (OUT) * cosf(A), HALF, LEVEL)
     for (size_t i = 0; i < SDL_arraysize(SCALES); ++i) for (int k = 0; k < SCALES[i].count; ++k) {
         float a = (SCALES[i].first + SCALES[i].step * (float)k) * SDL_PI_F / 180;
         bool longer = k % SCALES[i].each == 0;
         TICK(SCALES[i].x, SCALES[i].y, a, longer ? SCALES[i].longer : SCALES[i].in, SCALES[i].out,
-             longer ? SCALES[i].half_longer : SCALES[i].half);
+             longer ? SCALES[i].half_longer : SCALES[i].half, SCALE);
     }
     for (size_t i = 0; i < SDL_arraysize(CLIMB); ++i)
-        TICK(803.5f, 587.5f, CLIMB[i][0] * SDL_PI_F / 180, CLIMB[i][1] > 1 ? 66 : 71.5f, 81, CLIMB[i][1] > 1 ? 1.3f : 0.7f);
+        TICK(803.5f, 587.5f, CLIMB[i][0] * SDL_PI_F / 180, CLIMB[i][1] > 1 ? 66 : 71.5f, 81, CLIMB[i][1] > 1 ? 1.3f : 0.7f, SCALE);
+    /* The radar screen, whose lines are not as bright. */
+    for (int i = 0; i < 24; ++i)
+        TICK(SCOPE[0], SCOPE[1], (float)i * SDL_PI_F / 12, i % 2 ? 79 : 71, 85, i % 6 ? 0.45f : 0.6f, DIM);
 #undef TICK
+    for (size_t i = 0; i < SDL_arraysize(SCOPE_RINGS); ++i)
+        ring_line(&ink, SCOPE[0], SCOPE[1], SCOPE_RINGS[i][0], 0, 360, SCOPE_RINGS[i][1], DIM);
+    line(&ink, SCOPE[0] - 2.5f, SCOPE[1], SCOPE[0] + 2.5f, SCOPE[1], 0.45f, DIM);
+    line(&ink, SCOPE[0], SCOPE[1] - 2.5f, SCOPE[0], SCOPE[1] + 2.5f, 0.45f, DIM);
     ring_line(&ink, 803.5f, 587.5f, 75, 79, 101, 0.8f, SCALE);
     ring_line(&ink, 1042.5f, 1091.5f, 71, -12.5f, 12.5f, 0.6f, SCALE);
     ring_line(&ink, 1042.5f, 1091.5f, 71, 167.5f, 192.5f, 0.6f, SCALE);

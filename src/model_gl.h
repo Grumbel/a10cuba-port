@@ -64,6 +64,8 @@ typedef struct {
     const short *horizon;       /* 4, as in vr_protocol.h */
     const short *controls;      /* VR_CONTROLS of them */
     const struct vr_lamps *lamps;
+    const struct vr_contact *contacts;          /* VR_CONTACTS of them */
+    uint32_t contact_colour[2]; /* others, and those that have fired */
     const int *drums;           /* VR_DRUMS of them */
     uint32_t sky, ground;       /* colours of that */
 } GlPanel;

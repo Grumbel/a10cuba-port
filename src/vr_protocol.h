@@ -52,6 +52,13 @@ struct vr_lamps {
 enum { DRUM_ALTITUDE, DRUM_FUEL, DRUM_ROUNDS, DRUM_CHAFF, DRUM_FLARES, DRUM_RIPPLE,
        DRUM_INTERVAL, DRUM_RELEASE, VR_DRUMS };
 
+/* Lines from the middle of the radar warning screen. The angle is 0 for ahead and
+ * turns to the right, 65536 for 360 degrees. FAR is 256 at the edge, 0 for one
+ * that is not there. The same ID is the same one in the next step. */
+enum { CONTACT_FIRED = 1, CONTACT_LOCKED = 2, VR_CONTACTS = 16 };
+enum { RADAR_CONTACT = 0xf2, RADAR_FIRED = 0xf4 };
+struct vr_contact { unsigned short angle, id, far, kind; };
+
 /* What the pilot holds, from -127 to 127: stick to the left and back, left
  * pedal, throttles open. */
 enum { CONTROL_ROLL, CONTROL_PITCH, CONTROL_RUDDER, CONTROL_THROTTLE_LEFT, CONTROL_THROTTLE_RIGHT,
@@ -84,6 +91,7 @@ struct vr_mailbox {
     int drums[VR_DRUMS];
     short controls[VR_CONTROLS];
     struct vr_lamps lamps;
+    struct vr_contact contacts[VR_CONTACTS];
     short horizon[4];           /* whether known, pitch, roll (65536 for 360 degrees), 0 */
 };
 

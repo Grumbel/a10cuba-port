@@ -877,8 +877,9 @@ update. The simulator must not notice:
 * The update clears the flags of what has changed (`+0x184` of the aircraft),
   so ours get those from before the game's own update.
 * It sees copies of the cockpit, the aircraft and the weapon stations. These
-  have no radar warnings and no TV, because the list and the picture belong to
-  the game's panel. Both of its views show those two instruments.
+  have no radar warnings, no test of them and no TV, because the list, the time
+  of the test and the picture belong to the game's panel. Both of its views show
+  those two instruments.
 * The random numbers and the globals are put back.
 
 Rows that the game shows come from its picture, the others from ours. Windows
@@ -916,14 +917,14 @@ the look of the game: brown frames, grey panels, white knobs.
   2 ms, 20 times a second): a face gets the colour that most of it has, and
   letters that of the pixel next to them. The colours are still the game's, so
   they follow the time of day. Lines were measured in the art; they are regular
-  to 0.4°. The radar screen, the tape at the right of the HUD and the names of
-  the buttons are not in there.
+  to 0.4°. The tape at the right of the HUD and the names of the buttons are not
+  in there.
 * Plates, housings and screws are ours, too (`PLATES`, `HOUSINGS`, `SCREWS`,
   `add_housing`). Housings stand out by 2 mm, with round edges. They have the
   greys of the art, brightened and darkened with the white of the palette
-  (vertex colours from 2 on). Of the picture there remain the radar screen, the
-  small screen, the frame of the HUD with both dials, the striped plates, the
-  rim below the glare shield and a few buttons.
+  (vertex colours from 2 on). Of the picture there remain the small screen, the
+  frame of the HUD with both dials, the striped plates, the rim below the glare
+  shield and a few buttons.
 * The game has art of 640, 832, 1024 and 1152 columns. In the smaller ones
   everything is 4 rows lower or 8 higher (`cockpit_art_shift`), and a few knobs
   and labels of the lower panel are some pixels elsewhere, which we do not
@@ -959,6 +960,21 @@ the look of the game: brown frames, grey panels, white knobs.
   at 0xcf65 and 0xd534 (to 0x4bea0: a bit for each sign from the top). The fire
   handles (+0x706, +0x722, +0x73e) get red stripes. READY, LATCH and DISCON
   never change in the game.
+* The radar warning screen is ours (`add_contacts`). `struct vr_contact` is a
+  line from the middle: angle, length, whether it has fired and whether it is
+  locked on, which gives it a box. Lines turn between two steps of the game as
+  the needles do. The runner (`get_contacts`) does as `FUN_100467a0`, which draws
+  the screen (+0x14e8 of the panel), but without its whole pixels:
+  * The aircraft has a list at +0x4d4 with +0x4d8 entries of 0x14 bytes: the
+    object, when it was last seen (+4), length (+8, 255 is the edge), flags (+9)
+    and the bearing (+0x12), from which the heading is taken.
+  * Flags: 1 has fired, 2 is locked on, 0x20 is for the screen (after the PRI
+    and GND buttons), 0x40 has us on its radar, 0x80 was seen.
+  * Byte +0x4d2: 1 power, 4 PRI, 8 GND, 0x20 test. The test has six lines in the
+    screen's object (+0x30), its time is at 0xbe9a8.
+  * The colours are 0xf2, and 0xf4 for those that have fired and for the box.
+  * The game's update draws the list and then brings it up to date (0xdedf), so
+    that ours is one step newer than its own picture.
 * White knobs that never move are in `GRIPS`.
 * `add_surroundings` joins the panel with the walls and the rails: a round lip
   along the glare shield without the steps of its pixels, boards at both sides

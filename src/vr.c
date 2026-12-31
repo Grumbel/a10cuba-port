@@ -440,7 +440,8 @@ static void update_panel(void)
                       .needles = vr.box->needles, .needle_colour = palette[0xc0],
                       .switches = vr.box->switches, .horizon = vr.box->horizon,
                       .drums = vr.box->drums, .controls = vr.box->controls,
-                      .lamps = &vr.box->lamps,
+                      .lamps = &vr.box->lamps, .contacts = vr.box->contacts,
+                      .contact_colour = {palette[RADAR_CONTACT], palette[RADAR_FIRED]},
                       .sky = palette[0xe0], .ground = palette[0xe4],
                       .needle_count = SDL_clamp(vr.box->needle_count, 0, VR_NEEDLES)};
         gl_flight_panel(vr.flight, &to);

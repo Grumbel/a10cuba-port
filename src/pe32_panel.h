@@ -31,6 +31,7 @@ struct pe32_panel_view {
     int drums[VR_DRUMS];
     short controls[VR_CONTROLS];
     struct vr_lamps lamps;
+    struct vr_contact contacts[VR_CONTACTS];
 };
 /* The result of the last update. 0 if there is none. */
 int pe32_panel_get(struct pe32_panel_view *view);
