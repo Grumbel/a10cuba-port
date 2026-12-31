@@ -18,8 +18,9 @@ import unittest
 os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
 
 LIVE, SCENE = 0xa10f0005, 0xa10f0007
-TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, SHELL, HILL, STARS = range(8)
+TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, SHELL, CANOPY, HILL, STARS = range(9)
 HEAD, BANDS = 33, 21
+ON_FACE = 0x8000
 LIT, UNLIT, BOTH_SIDES = 0x80, 0x84, 0x81
 AHEAD, BEHIND = (1, 0, 0, 0, 1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1)
 
@@ -80,7 +81,8 @@ def send_frames():
     # Squares of 32 pixels around x = 160 + 0.16 * x, y = 120 - 0.16 * y.
     first = scene(
         [mesh(7, LIT, 0), mesh(8, UNLIT, 1), mesh(9, BOTH_SIDES, 0, normal=(0, 0, 1)),
-         mesh(10, UNLIT, 1, size=50), mesh(11, LIT, 2)],
+         mesh(10, UNLIT, 1, size=50), mesh(11, LIT, 2),
+         mesh(12, UNLIT | ON_FACE, 1, size=50)],
         [thing(8, TERRAIN, 0, 300, 1000)])
     second = scene(
         [mesh(8, UNLIT, 1)],            # again, into the same place
@@ -92,6 +94,9 @@ def send_frames():
          thing(7, BILLBOARD, 600, 300, 1000),
          thing(11, SOLID, -600, 300, 1000),     # glows
          thing(8, HILL, -600, -300, 1000),
+         thing(7, SOLID, 300, -300, 1000), thing(12, SOLID, 300, -300, 1001),
+         thing(11, CANOPY, 0, 800, 1000),
+         thing(8, SHELL, 0, 0, 1000),           # only for a headset
          thing(8, SOLID, 0, 0, -1000),          # behind the eye
          thing(8, SHADOW, 0, 700, 1000)])       # under the cockpit
     bad = os.environ["A10_TEST_SCENE"]
@@ -157,10 +162,10 @@ def check(host):
 
     # The game's EXE adds 25 to every channel.
     lit, plain, shade = (225, 125, 65), (25, 105, 185), (125, 75, 45)
-    green, red, blue = (25, 255, 25), (255, 0, 0), (25, 25, 125)
+    green, blue = (25, 255, 25), (25, 25, 125)
     expect(50, 200, green)
-    expect(50, 5, red)          # the cockpit over the sky
-    expect(160, 5, red)         # and over a shadow
+    expect(50, 5, green)        # not the game's cockpit
+    expect(160, 5, shade)       # but ours over a shadow
     expect(160, 14, plain)
     expect(160, 230, blue)      # the ground
     # A ninth of itself and of the game's haze, the rest is the sky.
@@ -172,6 +177,8 @@ def check(host):
     expect(208, 120, shade)
     expect(256, 120, plain)     # in front of a lit one
     expect(256, 72, lit)
+    expect(208, 168, plain)     # belongs on the face, though a little behind
+    expect(195, 168, lit)
     expect(64, 72, (125, 75, 45))       # by its own table
     expect(98, 120, lit)
     expect(101, 120, (125, 75, 65))     # c / 2 and a little blue, through the glass
@@ -251,7 +258,7 @@ class SceneTests(unittest.TestCase):
             kinds = {word >> 16 for word in words[at::10]}
             self.assertLessEqual({word & 0xffff for word in words[at::10]}, known)
             self.assertEqual(len(set(words[at + 9::10])), count, "identities")
-            self.assertLessEqual({TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, HILL}, kinds)
+            self.assertLessEqual({TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, HILL, CANOPY}, kinds)
             self.assertEqual(words[BANDS], 3 | 1 << 16)     # low over the ground
             sent.append(meshes)
         # The world is sent once. Later messages only have what is new.

@@ -32,14 +32,15 @@ enum { MORE_COLOURS = 0x400 };
 enum { BILLBOARD_CLASS = 0x9a510, MULTI_BILLBOARD_CLASS = 0x9a568, FIRE_CLASS = 0x9aae8,
        TURNING_CLASS = 0x9a478, SCREEN_CLASS = 0x99148 /* parallel to the screen */ };
 enum { NOT_DRAWN = 0x10040, BLENDED = 0x80, TURNED = 0x8000000 };       /* object flags */
-enum { FACE_HIDDEN = 2, FACE_BYTES = 0x14, FILE_FACE_BYTES = 0x12 };
+enum { FACE_BOTH_SIDES = 1, FACE_HIDDEN = 2, FACE_BYTES = 0x14, FILE_FACE_BYTES = 0x12 };
 
 static struct { u32 hash[2], used; } slots[SCENE_SLOTS];
 static u32 message[3 + SCENE_WORD_LIMIT], size, frame;
 static u32 objects[2048][SCENE_OBJECT_WORDS];
 static u32 end, count, meshes, colours;        /* of the message being made */
-static const u8 *shell;        /* the cockpit's, if drawn since the last message */
-static u16 shell_axes[9];
+/* The cockpit's for headset and desktop, if drawn since the last message. */
+static const u8 *shells[2];
+static u16 shell_axes[2][9];
 
 static u32 load(const u8 *at)
 {
@@ -83,6 +84,43 @@ static u32 base_colour(const u8 *image, const u8 *object, const u8 *mesh, u32 fa
     return file ? load16(file + face * FILE_FACE_BYTES + 2) : 0;
 }
 
+/* Faces lying on another one, such as windows on a wall, are in a chain at
+ * +0x10. The game draws them right after the first one or not at all, from
+ * whichever side (FUN_100212f0, FUN_100212b0). Put them into that order and
+ * find the first one of each. */
+static u16 base_faces[SCENE_FACE_LIMIT], face_order[SCENE_FACE_LIMIT];
+
+static void sort_faces(const u8 *list, u32 faces)
+{
+    enum { NEXT = 0x10, UNKNOWN = 0xffff, FOLLOWS = 0xfffe };
+    u32 count = 0;
+    for (u32 i = 0; i < faces; ++i) base_faces[i] = UNKNOWN;
+    for (u32 i = 0; i < faces; ++i) {
+        u32 next = load16(list + i * FACE_BYTES + NEXT);
+        if (next && next < faces && next != i) base_faces[next] = FOLLOWS;
+    }
+    /* A ring has no first one. The second round finds what is left of it. */
+    for (u32 round = 0; round < 2; ++round) {
+        for (u32 i = 0; i < faces; ++i) {
+            if (base_faces[i] != UNKNOWN && !(round && base_faces[i] == FOLLOWS)) continue;
+            u32 next = i;
+            do {
+                base_faces[next] = (u16)i;
+                face_order[count++] = (u16)next;
+                next = load16(list + next * FACE_BYTES + NEXT);
+            } while (next && next < faces && base_faces[next] == FOLLOWS);
+        }
+    }
+}
+
+static u32 face_flags(const u8 *list, u32 i)
+{
+    u32 flags = load16(list + i * FACE_BYTES) & ~(FACE_BOTH_SIDES | SCENE_ON_FACE);
+    u32 base = base_faces[i];
+    return flags | (load16(list + base * FACE_BYTES) & (FACE_BOTH_SIDES | FACE_HIDDEN)) |
+           (base != i ? SCENE_ON_FACE : 0);
+}
+
 /* Append a mesh at OUT. Returns its size, or 0 if it does not fit. */
 static u32 write_mesh(const u8 *image, const u8 *object, const u8 *mesh, u32 *out, u32 room)
 {
@@ -90,9 +128,10 @@ static u32 write_mesh(const u8 *image, const u8 *object, const u8 *mesh, u32 *ou
     const u8 *points = pointer(mesh + 0x1c), *list = pointer(mesh + 0x2c);
     if (!points || !list || !vertices || vertices > SCENE_VERTEX_LIMIT ||
         !faces || faces > SCENE_FACE_LIMIT) return 0;
+    sort_faces(list, faces);
     for (u32 i = 0; i < faces; ++i) {
         const u8 *face = list + i * FACE_BYTES;
-        if (load16(face) & FACE_HIDDEN) continue;
+        if (face_flags(list, i) & FACE_HIDDEN) continue;
         indices += load16(face + 6);
         ++shown;
     }
@@ -109,14 +148,19 @@ static u32 write_mesh(const u8 *image, const u8 *object, const u8 *mesh, u32 *ou
     u16 __attribute__((may_alias)) *numbers = (void *)(records + 2 * shown);
     normals[3 * shown] = 0;     /* the padding; else a record or a number */
     if (indices & 1) numbers[indices] = 0;
-    for (u32 i = 0; i < faces; ++i) {
+    for (u32 k = 0; k < faces; ++k) {
+        u32 i = face_order[k];
         const u8 *face = list + i * FACE_BYTES, *normal = points + 6 * (vertices + i);
-        const u8 *corner = pointer(face + 8);
-        if (load16(face) & FACE_HIDDEN) continue;
-        for (u32 k = 0; k < 3; ++k) *normals++ = load16(normal + 2 * k);
-        *records++ = load16(face) | (u32)load16(face + 6) << 16;
+        const u8 *corner = pointer(face + 8), *base = points + 6 * (vertices + base_faces[i]);
+        u32 flags = face_flags(list, i);
+        if (flags & FACE_HIDDEN) continue;
+        s32 same = 0;
+        for (u32 a = 0; a < 6; a += 2) same += (int16_t)load16(normal + a) * (int16_t)load16(base + a);
+        if (same < 0) normal = base;
+        for (u32 a = 0; a < 3; ++a) *normals++ = load16(normal + 2 * a);
+        *records++ = flags | (u32)load16(face + 6) << 16;
         *records++ = base_colour(image, object, mesh, i);
-        for (u32 k = 0; k < load16(face + 6); ++k) *numbers++ = load16(corner + 2 * k);
+        for (u32 a = 0; a < load16(face + 6); ++a) *numbers++ = load16(corner + 2 * a);
     }
     return total;
 }
@@ -198,10 +242,10 @@ static void read_pose(u8 *image, const u8 *object, u32 *out)
         out[6 + i] = load(pose + 0x14 + 4 * i) - load(image + CAMERA_POSITION + 4 * i);
 }
 
-void pe32_scene_shell(const u8 *object, const u8 *axes)
+void pe32_scene_shell(const u8 *object, const u8 *axes, int desktop)
 {
-    shell = object;
-    for (u32 i = 0; i < 9; ++i) shell_axes[i] = load16(axes + 2 * i);
+    shells[desktop] = object;
+    for (u32 i = 0; i < 9; ++i) shell_axes[desktop][i] = load16(axes + 2 * i);
 }
 
 static u32 height(const u8 *object, u32 corner)
@@ -278,8 +322,8 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
     /* The host never got the meshes of an unsent message. */
     if (size) pe32_scene_reset();
     size = 0;
-    const u8 *cockpit = shell;
-    shell = 0;
+    const u8 *cockpits[2] = {shells[0], shells[1]};
+    shells[0] = shells[1] = 0;
     if (!database || !scenario || load16(pixmap + 0x58) > 4) return;
     const u8 *palette = pointer(image + PALETTES + 4 * load16(pixmap + 0x58));
     if (!palette || !pointer(palette + 0x5c) || !pointer(palette + 0x60)) return;
@@ -326,10 +370,11 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
             if (out) read_pose(image, object, out);
         }
     }
-    u32 *out = cockpit ? add_object(image, cockpit, SCENE_SHELL) : 0;
-    if (out) {
-        put_shorts(out + 1, (const u8 *)shell_axes, 9);
-        for (u32 i = 0; i < 3; ++i) out[6 + i] = load(cockpit + OBJECT_POSE + 0x14 + 4 * i);
+    for (u32 k = 0; k < 2; ++k) {
+        u32 *out = cockpits[k] ? add_object(image, cockpits[k], k ? SCENE_CANOPY : SCENE_SHELL) : 0;
+        if (!out) continue;
+        put_shorts(out + 1, (const u8 *)shell_axes[k], 9);
+        for (u32 i = 0; i < 3; ++i) out[6 + i] = load(cockpits[k] + OBJECT_POSE + 0x14 + 4 * i);
     }
     for (u32 i = 0; i < count; ++i)
         for (u32 k = 0; k < SCENE_OBJECT_WORDS; ++k) head[end++] = objects[i][k];

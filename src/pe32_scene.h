@@ -13,8 +13,8 @@
 /* The host is new and has no meshes. */
 void pe32_scene_reset(void);
 /* The game draws the cockpit's shell OBJECT with the camera AXES (rows, Q14).
- * The next pe32_scene_read adds it. */
-void pe32_scene_shell(const uint8_t *object, const uint8_t *axes);
+ * The next pe32_scene_read adds it. One is for the DESKTOP, one for a headset. */
+void pe32_scene_shell(const uint8_t *object, const uint8_t *axes, int desktop);
 /* Read the world of A10Sim.dll at IMAGE as CAMERA has just drawn it into
  * PIXMAP. */
 void pe32_scene_read(uint8_t *image, const uint8_t *camera, const uint8_t *pixmap);

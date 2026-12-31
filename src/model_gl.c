@@ -805,7 +805,6 @@ void gl_view_destroy(GlView *view)
     if (view->scene_prog) view->gl.DeleteProgram(view->scene_prog);
     if (view->flight_prog) view->gl.DeleteProgram(view->flight_prog);
     if (view->rgb_prog) view->gl.DeleteProgram(view->rgb_prog);
-    if (view->front.vbo) view->gl.DeleteBuffers(1, &view->front.vbo);
     scene_gl_close(view);
     if (view->flight_tex[0]) view->gl.DeleteTextures(3, view->flight_tex);
     if (view->stream.vbo) view->gl.DeleteBuffers(1, &view->stream.vbo);
@@ -1136,9 +1135,6 @@ static const char *RGB_FS =
     "  frag_color = vec4(colour, 1.0);\n"
     "}\n";
 
-/* The game paints in layers: sky and ground, the world, the cockpit's frame. */
-enum { LAYER_FIRST = -32768, LAYER_SHELL = 31000, LAYER_END = 32768 };
-
 /* VR uses the compatibility pipeline for spans and late composition. */
 static void flight_end(GlView *v)
 {
@@ -1200,7 +1196,7 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
 
 /* Only polygons with a priority of at least LOW and below HIGH. */
 static int flight_mesh(GlView *v, GlMesh *gpu, int width, int height, const uint32_t *words,
-                       unsigned count, int low, int high)
+                       unsigned count)
 {
     Mesh *mesh = &v->frame;
     mesh->nverts = mesh->ntris = 0;
@@ -1267,9 +1263,6 @@ static int flight_mesh(GlView *v, GlMesh *gpu, int width, int height, const uint
                                     (int16_t)(point >> 16) * 0.25f + 0.5f, 0};
             }
         }
-        /* The ground is over the hills, but still part of the backdrop. */
-        int priority = marker == LIVE_GROUND ? LAYER_FIRST : (int16_t)(header >> 16);
-        if (priority < low || priority >= high) continue;
         if (mesh_append_face(mesh, &v->vcap, &v->tcap, corners, (int)n, index) != 0) {
             SDL_SetError("could not triangulate flight scene");
             return -1;
@@ -1350,7 +1343,7 @@ static void flight_air(GlView *v, const unsigned char *palette, const uint32_t *
 int gl_flight_eye(GlView *v, int width, int height, const unsigned char *palette,
                   const uint32_t *words, unsigned count)
 {
-    if (flight_mesh(v, &v->stream, width, height, words, count, LAYER_FIRST, LAYER_END) != 0)
+    if (flight_mesh(v, &v->stream, width, height, words, count) != 0)
         return -1;
     flight_air(v, palette, words);
     v->gl.Viewport(0, 0, width, height);
@@ -1447,19 +1440,6 @@ bool gl_flight_has_scene(const GlView *v)
     return v->scene_on;
 }
 
-/* The world by scene_gl.c, and the cockpit's frame of the game over it. */
-static int world_scene(GlView *v, int width, int height, const unsigned char *palette,
-                       const uint32_t *words, unsigned count)
-{
-    if (flight_mesh(v, &v->front, width, height, words, count, LAYER_SHELL, LAYER_END) != 0)
-        return -1;
-    flight_air(v, palette, words);
-    if (scene_gl_draw(v, width, height, words) != 0) return -1;
-    v->gl.Clear(GL_DEPTH_BUFFER_BIT);
-    flight_scene(v, &v->front, width, height, palette, words, true, false);
-    return 0;
-}
-
 int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
                       const unsigned char *palette, const unsigned char *pixels,
                       const unsigned char *mask, unsigned tint,
@@ -1478,9 +1458,9 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     v->gl.ClearColor(0, 0, 0, 0);
     v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (v->scene_on) {
-        if (world_scene(v, width, height, palette, words, count) != 0) return -1;
+        if (scene_gl_draw(v, width, height, words) != 0) return -1;
     } else {
-        if (flight_mesh(v, &v->stream, width, height, words, count, LAYER_FIRST, LAYER_END) != 0)
+        if (flight_mesh(v, &v->stream, width, height, words, count) != 0)
             return -1;
         flight_scene(v, &v->stream, width, height, palette, words, false, false);
     }

@@ -1415,9 +1415,11 @@ static void __attribute__((fastcall)) vr_shell(u8 *model)
         if (shell && model == (u8 *)read32(stereo.image + 0xb1208)) model = shell;
         u8 *pose = stereo.image + 0xb1920;
         int delta[3];
-        if (!stereo.second_pass) pe32_scene_shell(model, pose + 2);
+        if (!stereo.second_pass) pe32_scene_shell(model, pose + 2, 0);
         vr_rotate(pose, delta);
         for (int i = 0; i < 3; ++i) write32(pose + 20 + i * 4, delta[i]);
+    } else {
+        pe32_scene_shell(model, stereo.image + 0xb1922, 1);
     }
     ((sim_method)(stereo.image + 0x1f900))(model);
 }
@@ -1821,6 +1823,12 @@ static void __attribute__((fastcall)) live_fill(u8 *p)
     ((sim_method)(live.image + 0x1c510))(p);
 }
 
+static void __attribute__((fastcall)) desktop_shell(u8 *model)
+{
+    pe32_scene_shell(model, live.image + 0xb1922, 1);
+    ((sim_method)(live.image + 0x1f900))(model);
+}
+
 static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, int opengl)
 {
     /* Leave the panel mask at 0x7cf66 to the span resolver. Rasterizing
@@ -1828,6 +1836,7 @@ static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, 
      * Verify every call before changing the loaded image. */
     static const struct { u32 site, original, hook; } calls[] = {
         {0x4a503, 0x39b90, (u32)desktop_view},
+        {0x31351, 0x1f900, (u32)desktop_shell},
         {0x1d468, 0x1c510, (u32)live_fill},
         {MODEL16, 0x1c6d0, (u32)live_model},
         {MODEL32, 0x1c6d0, (u32)live_model},
@@ -1839,8 +1848,8 @@ static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, 
         {0x1ccf0, 0x1cfe0, (u32)live_fixed},
         {0x1cdba, 0x1d1e0, (u32)live_scaled},
     };
-    /* The stereo hook already owns the view call in VR. */
-    unsigned first = vr ? 1 : 0;
+    /* The stereo hooks already own the first two calls in VR. */
+    unsigned first = vr ? 2 : 0;
     unsigned count = opengl ? sizeof calls / sizeof *calls : 1;
     if (dll->size < 0xc377a) return -1;
     for (unsigned i = first; i < count; ++i) {

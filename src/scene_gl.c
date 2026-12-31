@@ -13,7 +13,8 @@
 typedef struct {
     float x, y, z, nx, ny, nz, colour, flags;
 } SceneVert;
-enum { VERT_LIT = 1, VERT_BOTH_SIDES = 2, VERT_POINT = 4 /* times the size in pixels */ };
+enum { VERT_LIT = 1, VERT_BOTH_SIDES = 2, VERT_POINT = 4 /* times the size in pixels */,
+       VERT_ON_FACE = 16 };
 
 typedef struct {
     unsigned vbo;
@@ -66,7 +67,7 @@ static const char *SCENE_VS =
     "flat out vec3 colour;\n"
     "flat out int both_sides;\n"
     "out vec3 eye, local;\n"
-    "flat out float glow;\n"
+    "flat out float glow, above;\n"
     "out float side;\n"
     "void main() {\n"
     "  int flags = int(a_face.y);\n"
@@ -74,7 +75,8 @@ static const char *SCENE_VS =
     "  local = a_pos;\n"
     "  eye = (model * vec4(a_pos, 1.0)).xyz;\n"
     "  side = dot(normal, eye);\n"
-    "  both_sides = (flags & 2) | (flags >> 2);\n"
+    "  both_sides = (flags & 2) | (flags >> 2 & 3);\n"
+    "  above = (flags & 16) != 0 ? 0.998 : 1.0;\n"
     "  vec4 base = texelFetch(colours, ivec2(int(a_face.x), 0), 0);\n"
     "  bool glows = base.a == 0.0;\n"
     "  glow = glows ? 1.0 : 0.0;\n"
@@ -83,7 +85,7 @@ static const char *SCENE_VS =
     "  colour = base.rgb * (glows ? glow_gain : gain) + (glows ? glow_shift : shift);\n"
     "  vec2 xy = eye.xy * focal.xy + origin.xy * eye.z;\n"
     "  gl_Position = vec4(xy * scale.xy + vec2(-eye.z, eye.z), eye.z - 2.0 * focal.z, eye.z);\n"
-    "  float size = float(flags >> 2);\n"
+    "  float size = float(flags >> 2 & 3);\n"
     "  if (size > 2.5) size = eye.z < 4001.0 ? 3.0 : eye.z < 9001.0 ? 2.0 : 1.0;\n"
     "  gl_PointSize = max(size * points, 1.0);\n"
     "}\n";
@@ -93,7 +95,7 @@ static const char *SCENE_FS =
     "flat in vec3 colour;\n"
     "flat in int both_sides;\n"
     "in vec3 eye, local;\n"
-    "flat in float glow;\n"
+    "flat in float glow, above;\n"
     "in float side;\n"
     "uniform vec3 air;\n"
     "uniform float bias, haze;\n"     /* negative: by the distance */
@@ -106,7 +108,7 @@ static const char *SCENE_FS =
     "  range = max(range - 12000.0, 0.0);\n"
     "  float far = 0.78 * (1.0 - exp2(-range / 190000.0));\n"
     "  frag_color = vec4(mix(colour, air, haze < 0.0 ? far : haze), 1.0 - mark * glow);\n"
-    "  gl_FragDepth = log2(1.0 + eye.z * bias) / 24.0;\n"
+    "  gl_FragDepth = log2(1.0 + eye.z * bias * above) / 24.0;\n"
     "}\n";
 
 int scene_gl_open(GlView *v)
@@ -223,7 +225,9 @@ static unsigned read_mesh(GlView *v, const uint32_t *words, unsigned left)
             /* One dot for each corner. Size 3 depends on the distance. */
             int size = flags & 0x40 ? (flags & 0x20 ? 2 : 1) : 3;
             for (int k = 0; k < n; ++k)
-                dots[ndots++] = make_vert(corners[k], normals, f, colour, VERT_POINT * size);
+                dots[ndots++] = make_vert(corners[k], normals, f, colour,
+                                          VERT_POINT * size |
+                                          (flags & SCENE_ON_FACE ? VERT_ON_FACE : 0));
         } else if (n >= 3 && n <= LIVE_CORNERS) {
             /* The colour of a triangle only tells its face. */
             if (mesh_append_face(made, &s->vcap, &s->tcap, corners, n, (Rgb){(float)f, 0, 0}))
@@ -235,7 +239,8 @@ static unsigned read_mesh(GlView *v, const uint32_t *words, unsigned left)
         for (int t = 0; t < made->ntris; ++t) {
             const Tri *tri = &made->tris[t];
             unsigned f = (unsigned)tri->color.r, flags = records[2 * f] & 0xffff;
-            int ours = (flags & 4 ? 0 : VERT_LIT) | (flags & 1 ? VERT_BOTH_SIDES : 0);
+            int ours = (flags & 4 ? 0 : VERT_LIT) | (flags & 1 ? VERT_BOTH_SIDES : 0) |
+                       (flags & SCENE_ON_FACE ? VERT_ON_FACE : 0);
             const int corner[3] = {tri->i0, tri->i1, tri->i2};
             for (int k = 0; k < 3; ++k)
                 data[3 * t + k] = make_vert(made->verts[corner[k]], normals, f,
@@ -412,7 +417,7 @@ static void read_motion(struct SceneGl *s, const uint32_t *words)
         memcpy(o->old_place, o->place, sizeof o->place);
         if (!old || old->kind != o->kind || o->kind == SCENE_HILL || o->kind == SCENE_STARS)
             continue;
-        if (o->kind == SCENE_SHELL) {
+        if (o->kind == SCENE_SHELL || o->kind == SCENE_CANOPY) {
             if (!jump) memcpy(o->old_axes, old->axes, sizeof o->axes);
             continue;
         }
@@ -525,7 +530,8 @@ static const float SHELL_SIZE = 1 / 3.0f;
 static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[16])
 {
     static const float upright[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-    int shell = o->kind == SCENE_SHELL;     /* has a camera, no axes */
+    /* These have a camera, no axes. */
+    int shell = o->kind == SCENE_SHELL || o->kind == SCENE_CANOPY;
     float turned[9], p[3];
     if (s->time == 1) memcpy(turned, o->axes, sizeof turned);
     else scene_mix_axes(o->old_axes, o->axes, s->time, turned);
@@ -548,7 +554,7 @@ static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[
         m[12 + row] = c[0] * p[0] + c[1] * p[1] + c[2] * p[2];
     }
     m[15] = 1;
-    if (shell) for (int i = 0; i < 15; ++i) m[i] *= SHELL_SIZE;
+    if (o->kind == SCENE_SHELL) for (int i = 0; i < 15; ++i) m[i] *= SHELL_SIZE;
     /* So far that both eyes see them alike. */
     if (o->kind == SCENE_STARS) for (int i = 0; i < 15; ++i) m[i] *= 1000;
     if (!s->eye) return;
@@ -668,6 +674,16 @@ static void draw_scene(GlView *v, float points)
     v->gl.DepthMask(1);
 }
 
+/* Over everything else. */
+static void draw_shell(GlView *v, int kind)
+{
+    v->gl.Clear(GL_DEPTH_BUFFER_BIT);
+    v->gl.ColorMask(0, 0, 0, 0);
+    draw_kinds(v, 1u << kind, 1.0002f);
+    v->gl.ColorMask(1, 1, 1, 1);
+    draw_kinds(v, 1u << kind, 1.0f);
+}
+
 int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view)
 {
     struct SceneGl *s = v->scene;
@@ -681,6 +697,7 @@ int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view)
                     (int16_t)(view[1] >> 16) * near_z * 0.25f, near_z * 0.25f);
     v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
     draw_scene(v, v->fbo_h / 480.0f);
+    draw_shell(v, SCENE_CANOPY);
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene");
 }
@@ -697,11 +714,7 @@ int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye)
     s->eye = eye;
     /* Dots are as large as in the game's 640 pixels for a right angle. */
     draw_scene(v, width / across / 320);
-    v->gl.Clear(GL_DEPTH_BUFFER_BIT);
-    v->gl.ColorMask(0, 0, 0, 0);
-    draw_kinds(v, 1u << SCENE_SHELL, 1.0002f);
-    v->gl.ColorMask(1, 1, 1, 1);
-    draw_kinds(v, 1u << SCENE_SHELL, 1.0f);
+    draw_shell(v, SCENE_SHELL);
     s->eye = NULL;
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene for an eye");

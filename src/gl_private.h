@@ -158,7 +158,7 @@ struct GlView {
     int u_eye_light, u_flight_light, u_ground;
     int u_eye_sky, u_flight_sky, sky_index;
     Vec3 ground;
-    GlMesh stream, front;
+    GlMesh stream;
     struct SceneGl *scene;      /* scene_gl.c */
     bool scene_on;
     Vec3 air;                   /* the colour of the distance */

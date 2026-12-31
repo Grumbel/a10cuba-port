@@ -17,15 +17,16 @@
  * << 16, colour} for each face, and the vertex numbers of all faces as shorts.
  * Each group is padded to whole words. Multiply vertices by 2^-exponent. The
  * mesh replaces the one that was in the slot. Faces have the flags of the
- * database (docs/mission-format.md); hidden ones are left out.
+ * database (docs/mission-format.md); hidden ones are left out. Those with
+ * SCENE_ON_FACE lie on the last face without it.
  *
  * Object: {slot | kind << 16, 9 shorts and a zero, x, y, z, identity}. The
  * identity is the same in the next message, never 0. The shorts are
  * the local axes X, Y, Z in the world (Q14), the position is relative to the
  * camera. Flat and shadow objects are in the order to paint them.
- * While a headset asks for frames there is also the cockpit's shell. It is
- * upright and has a camera of its own at zero, whose rows are in place of the
- * axes. They lead to the seat's space (vr_protocol.h).
+ * The canopy is upright and has a camera of its own at zero, whose rows are in
+ * place of the axes. While a headset asks for frames there is also a shell for
+ * it, whose rows lead to the seat's space (vr_protocol.h).
  *
  * Hills on the horizon and stars go along with the camera, hills only
  * sideways. Hills have no axes: they face the camera.
@@ -61,11 +62,13 @@ enum {
 /* Of a colour, r | g << 8 | b << 16. The sun lights faces with it. */
 #define SCENE_LIT 0x1000000u
 #define SCENE_GLOW 0x2000000u
+/* Among the flags of a face. */
+#define SCENE_ON_FACE 0x8000u
 #define SCENE_NO_SUN 0xffffffffu
 
 enum { SCENE_TERRAIN, SCENE_FLAT, SCENE_SHADOW, SCENE_SOLID,
        SCENE_BILLBOARD /* turned to the camera */, SCENE_SHELL,
-       SCENE_HILL, SCENE_STARS, SCENE_KINDS };
+       SCENE_CANOPY, SCENE_HILL, SCENE_STARS, SCENE_KINDS };
 enum { SCENE_BAND_LIMIT = 8, SCENE_LEVEL = 6000 };
 enum { SCENE_OBJECT_WORDS = 10, SCENE_MESH_WORDS = 4 };
 enum { SCENE_SLOTS = 4096, SCENE_COLOUR_LIMIT = 2048, SCENE_WORD_LIMIT = 1 << 20,

@@ -502,6 +502,12 @@ is the scene manager. It has all objects from before culling:
   the original: in the file, or for terrain in the list at `+0x90`.
 - A face is lit (`FUN_10020ec0`) if its colour belongs to the main group
   and it lacks the flag 4: `c * (0.5 + 0.5 * max(normal . sun, 0))`.
+- Faces that lie on another one, such as windows on a wall, are in a chain
+  at `+0x10` of the runtime record. The game draws them after the first one,
+  and only if it draws that one, even if they have two sides themselves
+  (`FUN_100212f0`, `FUN_100212b0`). From inside a control tower wall and
+  windows are gone together. The runner sends them in that order and marks
+  them, and the host lets them win against the face below.
 - The palette then applies `c * a / 256 + rgb` for the time of day, with
   another pair behind the glass of the HUD. Colours with the flag 1 (lamps,
   fire, some white paint) have their own table, which night does not dim:
@@ -514,8 +520,10 @@ is the scene manager. It has all objects from before culling:
 2. The scene, with a logarithmic depth buffer. A first pass writes only
    depth, slightly too far. The second one paints in the order of the lists,
    so that of faces in one plane the last one wins, as in the game.
-3. The canopy from the polygon stream (priority 31000 and up), then the
-   instruments and the HUD as before.
+3. The canopy, with the camera that the game sets for it at `0x10031351`,
+   then the instruments and the HUD as before. All 16 missions draw the
+   canopy and the sky with `FUN_10031270`; one unused scenario class
+   (`0x9af68`) has its own function.
 
 ### Sky and ground
 
@@ -865,9 +873,9 @@ effects need more flight testing.
   aircraft record (position, velocity, which damage mesh is installed) and
   the 2D cockpit resources.
 - [ ] Rebuild the entire renderer in OpenGL. The [scene
-  renderer](#scene-renderer) draws the world from sky to ground, and the
-  canopy in the headset. Still to do:
-  - [ ] The canopy on the desktop, and blending between steps there.
+  renderer](#scene-renderer) draws the world from sky to ground and the
+  canopy. Still to do:
+  - [ ] Blending between steps on the desktop. The HUD has to move along.
   - [ ] Cockpit instruments and HUD.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour.
