@@ -512,6 +512,34 @@ class SceneTests(unittest.TestCase):
         post = [pictures[1](x, y) for x in range(392, 400) for y in range(290, 380, 5)]
         self.assertLess(max(max(p) - min(p) for p in post), 25, post)
 
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_other_renderer_in_the_headset(self):
+        """The game draws the eyes again as soon as the scene is switched off."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(3)]
+            graphics = "key Pause\n" + 4 * "key Down\n" + "key Return\nkey Down\n"
+            script = Path(directory, "script")
+            script.write_text(
+                f"wait 14\nsnapshot {paths[0]}\n"
+                f"{graphics}key Left\nkey Pause\nwait 10\nsnapshot {paths[1]}\n"
+                f"{graphics}key Right\nkey Pause\nwait 10\nsnapshot {paths[2]}\nquit\n")
+            result = subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                 "--vr-sim", "0,-10,0,900x900", "--screen", "1800x900", "--script", script],
+                env=env, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            pictures = [picture(path)[1] for path in paths]
+        kinds = [line.rsplit(b"(", 1)[1] for line in result.stderr.splitlines()
+                 if line.startswith(b"VR eye 0:")]
+        self.assertEqual(kinds[-3:], [b"scene)", b"OpenGL polygons)", b"scene)"])
+        # Only ours has grey side panels, the game's cockpit is brown and green.
+        for get, ours in zip(pictures, (True, False, True)):
+            floor = [get(x, y) for x in range(420, 480, 6) for y in range(720, 760, 6)]
+            grey = sum(max(p) - min(p) < 15 for p in floor)
+            self.assertEqual(grey > len(floor) / 2, ours, floor)
+
 
 if __name__ == "__main__":
     if "--frame-fd" in sys.argv:

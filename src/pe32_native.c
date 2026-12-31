@@ -1396,8 +1396,8 @@ static void __attribute__((fastcall)) stereo_prepare(u8 *renderer)
  * can insert extra objects between eyes, even with zero separation. */
 static void __attribute__((fastcall)) stereo_populate(u8 *manager, u32 unused, u8 *camera)
 {
-    /* VR finishes with a third, ordinary cockpit draw. */
-    if (vr_desktop) return;
+    /* VR finishes with a third, ordinary cockpit draw. It can be the only one. */
+    if (vr_desktop && !vr->left_out) return;
     if (!stereo.cached_position) {
         stereo.populate(manager, unused, camera);
     } else if (!stereo.second_pass) {
@@ -1458,17 +1458,19 @@ static void hook_instruments(u8 *image)
  * Apply the eye here too. The DLL restores the world pose after this call. */
 static void __attribute__((fastcall)) vr_shell(u8 *model)
 {
+    /* The normal forward view uses a10cpito14, a single triangle.
+     * Use the detailed look-around shell a10cpito4 for both eyes. */
+    u8 *shell = (u8 *)read32(stereo.image + 0xb1200);
+    if (!shell || model != (u8 *)read32(stereo.image + 0xb1208)) shell = model;
     if (stereo.cached_position) {
-        /* The normal forward view uses a10cpito14, a single triangle.
-         * Use the detailed look-around shell a10cpito4 for both eyes. */
-        u8 *shell = (u8 *)read32(stereo.image + 0xb1200);
-        if (shell && model == (u8 *)read32(stereo.image + 0xb1208)) model = shell;
+        model = shell;
         u8 *pose = stereo.image + 0xb1920;
         int delta[3];
         if (!stereo.second_pass) pe32_scene_shell(model, pose + 2, 0);
         vr_rotate(pose, delta);
         for (int i = 0; i < 3; ++i) write32(pose + 20 + i * 4, delta[i]);
     } else {
+        if (vr_desktop && vr->left_out) pe32_scene_shell(shell, stereo.image + 0xb1922, 0);
         pe32_scene_shell(model, stereo.image + 0xb1922, 1);
     }
     ((sim_method)(stereo.image + 0x1f900))(model);
@@ -1526,15 +1528,10 @@ static void live_begin(u8 *view, u8 *p)
 
 static void __attribute__((fastcall)) live_fill(u8 *p);
 
-static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
+static void vr_eyes(u8 *view, u8 *camera, u8 *desktop)
 {
     static u8 pixmap[0xb0], surface[VR_MAX_SIZE * VR_MAX_SIZE];
     u8 eye_view[0x188];
-    if (!vr_claim(vr)) return;
-    if (!vr_valid_eye(&vr->eyes[0]) || !vr_valid_eye(&vr->eyes[1])) {
-        print_error("PE32: invalid VR eye dimensions\n");
-        exit_process(1);
-    }
     if (!read16(pixmap + 2)) {
         copy_bytes(pixmap, desktop, sizeof pixmap);
         *(short *)(pixmap + 2) = 0;
@@ -1585,6 +1582,18 @@ static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
     copy_bytes(desktop + 0x58, pixmap + 0x58, 0x56);
     stereo.cached_position = 0;
     stereo.second_pass = 0;
+}
+
+static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
+{
+    if (!vr_claim(vr)) return;
+    if (!vr_valid_eye(&vr->eyes[0]) || !vr_valid_eye(&vr->eyes[1])) {
+        print_error("PE32: invalid VR eye dimensions\n");
+        exit_process(1);
+    }
+    vr->left_out = vr->want_scene && live.scene && live.width && !live.off;
+    if (vr->left_out) vr->live_count[0] = vr->live_count[1] = 0;
+    else vr_eyes(view, camera, desktop);
     vr_desktop = desktop;
     vr->panel_top = (short)read16(view + 0x10);
     vr->panel_focal = read32(view + 0x4c) ? read16(view + 0x3c) : 0;

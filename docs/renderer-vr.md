@@ -788,7 +788,13 @@ image to the requested output while preserving the field of view.
   Once the runner claims it, the two eye transforms, pictures and palette
   stay together until the host uploads them. The host polls the desktop
   pipe between headset frames so tracking continues during slower draws.
-* `vr_draw` in `src/pe32_native.c` makes two passes with a private
+* The host asks for no pictures of the eyes (`want_scene`) while it draws the
+  [scene](#scene-renderer) by itself. The runner then only makes the ordinary
+  desktop pass, which has the instruments, adds the scenery and tells the
+  scene of the detailed shell `a10cpito4`. That took away 3 to 5 ms of about 7
+  in each step under `qemu-i386`, at 2016x2240 for each eye. Without a scene,
+  such as after a switch in the menu, the host asks for pictures again.
+* `vr_eyes` in `src/pe32_native.c` makes two passes with a private
   pixmap and a copy of the single-window view. It temporarily registers
   this pixmap in slot zero so `FUN_1001d490` can refresh palette pointers
   if scenery reallocates the colour tables. Each eye uses its own

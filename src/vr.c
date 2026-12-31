@@ -599,18 +599,22 @@ static int update_views(void)
     unsigned state = __atomic_load_n(&box->state, __ATOMIC_ACQUIRE);
     if (state == VR_READY) {
         int scene = vr.flight && gl_flight_has_scene(vr.flight) &&
-                    box->live_count[0] && box->live_count[1];
-        if (!draw_world(0, scene) || !draw_world(1, scene)) return 0;
-        vr.scene = scene;
-        memcpy(vr.rendered, box->eyes, sizeof vr.rendered);
-        vr.panel_top = box->panel_top;
-        vr.panel_focal = box->panel_focal;
-        if (vr.panel_focal) update_panel();
-        vr.ready = 1;
+                    (box->left_out || (box->live_count[0] && box->live_count[1]));
+        /* Without a scene ask for the pictures below. */
+        if (scene || !box->left_out) {
+            if (!draw_world(0, scene) || !draw_world(1, scene)) return 0;
+            vr.scene = scene;
+            memcpy(vr.rendered, box->eyes, sizeof vr.rendered);
+            vr.panel_top = box->panel_top;
+            vr.panel_focal = box->panel_focal;
+            if (vr.panel_focal) update_panel();
+            vr.ready = 1;
+        }
     } else if (state == VR_BUSY || (state == VR_REQUEST && !vr_claim(box))) {
         return 1;
     }
     memcpy(box->eyes, vr.current, sizeof box->eyes);
+    box->want_scene = vr.flight && gl_flight_has_scene(vr.flight);
     box->want_needles = vr.ready && vr.scene && gl_flight_has_cockpit(vr.flight);
     __atomic_store_n(&box->state, VR_REQUEST, __ATOMIC_RELEASE);
     return 1;

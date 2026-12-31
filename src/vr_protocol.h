@@ -63,6 +63,9 @@ struct vr_mailbox {
     /* A nonzero count selects a live_frame.h polygon stream. Otherwise
      * each row starts with a count, then {right edge:16, colour:16}. */
     unsigned live_count[2];
+    /* The host can do without them if it draws the scene (scene_frame.h) by
+     * itself. The runner then says that it has LEFT_OUT both. */
+    int want_scene, left_out;
     union {
         unsigned spans[VR_SPAN_WORDS];
         unsigned words[LIVE_WORDS];
