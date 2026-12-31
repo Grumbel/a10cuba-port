@@ -1346,10 +1346,7 @@ static void __attribute__((fastcall)) stereo_prepare(u8 *renderer)
         int offset = stereo.second_pass ? stereo.offset : -stereo.offset;
         copy_bytes(stereo.centre, pose + 0x14, sizeof stereo.centre);
         int delta[3];
-        if (vr) {
-            if (!stereo.second_pass) copy_bytes((u8 *)vr->base, pose + 2, sizeof vr->base);
-            vr_rotate(pose, delta);
-        }
+        if (vr) vr_rotate(pose, delta);
         for (int i = 0; i < 3; ++i) {
             short right = (short)read16(pose + 2 + 2 * i);
             u32 value = read32(stereo.centre + 4 * i) +

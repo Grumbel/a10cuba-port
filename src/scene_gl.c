@@ -30,10 +30,14 @@ typedef struct {
 
 struct SceneGl {
     unsigned prog, colour_tex;
-    int u_model, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points;
+    int u_model, u_haze, u_height, u_mark, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points;
     SceneMesh meshes[SCENE_SLOTS];
     SceneObject *objects, *before;      /* of the last two messages */
     int count, count_before;
+    unsigned sky_vbo;
+    int sky_verts, sun_verts, ground_verts;     /* one after the other */
+    Vec3 air, hill_air;         /* what distant things fade to */
+    float hill_haze;            /* and how much hills do */
     float camera[9], old_camera[9], sun[3];
     int32_t place[3];
     float step[3];              /* from the last camera to the one before */
@@ -61,16 +65,19 @@ static const char *SCENE_VS =
     "uniform sampler2D colours;\n"
     "flat out vec3 colour;\n"
     "flat out int both_sides;\n"
-    "out vec3 eye;\n"
+    "out vec3 eye, local;\n"
+    "flat out float glow;\n"
     "out float side;\n"
     "void main() {\n"
     "  int flags = int(a_face.y);\n"
     "  vec3 normal = mat3(model) * a_normal;\n"
+    "  local = a_pos;\n"
     "  eye = (model * vec4(a_pos, 1.0)).xyz;\n"
     "  side = dot(normal, eye);\n"
     "  both_sides = (flags & 2) | (flags >> 2);\n"
     "  vec4 base = texelFetch(colours, ivec2(int(a_face.x), 0), 0);\n"
     "  bool glows = base.a == 0.0;\n"
+    "  glow = glows ? 1.0 : 0.0;\n"
     "  if ((flags & 1) != 0 && base.a > 0.9)\n"
     "    base.rgb *= 0.5 + 0.5 * max(dot(a_normal, sun), 0.0);\n"
     "  colour = base.rgb * (glows ? glow_gain : gain) + (glows ? glow_shift : shift);\n"
@@ -85,16 +92,20 @@ static const char *SCENE_FS =
     "#version 330 core\n"
     "flat in vec3 colour;\n"
     "flat in int both_sides;\n"
-    "in vec3 eye;\n"
+    "in vec3 eye, local;\n"
+    "flat in float glow;\n"
     "in float side;\n"
     "uniform vec3 air;\n"
-    "uniform float bias;\n"
+    "uniform float bias, haze;\n"     /* negative: by the distance */
+    "uniform float height;\n"         /* over the ground, for its bands */
+    "uniform float mark;\n"           /* taken from the alpha of glowing colours */
     "out vec4 frag_color;\n"
     "void main() {\n"
     "  if (both_sides == 0 && side >= 0.0) discard;\n"
-    "  float range = max(length(eye) - 12000.0, 0.0);\n"
-    "  float haze = 0.78 * (1.0 - exp2(-range / 190000.0));\n"
-    "  frag_color = vec4(mix(colour, air, haze), 1.0);\n"
+    "  float range = height > 0.0 ? height * length(local) / max(-local.y, 1e-6) : length(eye);\n"
+    "  range = max(range - 12000.0, 0.0);\n"
+    "  float far = 0.78 * (1.0 - exp2(-range / 190000.0));\n"
+    "  frag_color = vec4(mix(colour, air, haze < 0.0 ? far : haze), 1.0 - mark * glow);\n"
     "  gl_FragDepth = log2(1.0 + eye.z * bias) / 24.0;\n"
     "}\n";
 
@@ -107,6 +118,9 @@ int scene_gl_open(GlView *v)
     v->gl.UseProgram(s->prog);
     v->gl.Uniform1i(gl_uniform(v, s->prog, "colours"), 0);
     s->u_model = gl_uniform(v, s->prog, "model");
+    s->u_haze = gl_uniform(v, s->prog, "haze");
+    s->u_height = gl_uniform(v, s->prog, "height");
+    s->u_mark = gl_uniform(v, s->prog, "mark");
     s->u_focal = gl_uniform(v, s->prog, "focal");
     s->u_origin = gl_uniform(v, s->prog, "origin");
     s->u_scale = gl_uniform(v, s->prog, "scale");
@@ -119,6 +133,7 @@ int scene_gl_open(GlView *v)
     s->u_bias = gl_uniform(v, s->prog, "bias");
     s->u_points = gl_uniform(v, s->prog, "points");
     v->gl.GenTextures(1, &s->colour_tex);
+    v->gl.GenBuffers(1, &s->sky_vbo);
     return gl_ok(v, "scene setup");
 }
 
@@ -128,6 +143,7 @@ void scene_gl_close(GlView *v)
     if (!s) return;
     for (int i = 0; i < SCENE_SLOTS; ++i)
         if (s->meshes[i].vbo) v->gl.DeleteBuffers(1, &s->meshes[i].vbo);
+    if (s->sky_vbo) v->gl.DeleteBuffers(1, &s->sky_vbo);
     if (s->prog) v->gl.DeleteProgram(s->prog);
     if (s->colour_tex) v->gl.DeleteTextures(1, &s->colour_tex);
     mesh_free(&s->faces);
@@ -247,6 +263,116 @@ static void read_axes(const uint32_t *words, float axes[9])
     for (unsigned i = 0; i < 9; ++i) axes[i] = short_at(words, i) / 16384.0f;
 }
 
+static Vec3 cross(Vec3 a, Vec3 b)
+{
+    return (Vec3){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+/* The sun is a star with eight points. As in the game, it is empty where its
+ * rays cross. Its radius is 1/32 of the distance. */
+static int make_sun(const struct SceneGl *s, SceneVert *out, unsigned colour)
+{
+    static const uint32_t none[2] = {0};
+    Vec3 to = {s->sun[0], s->sun[1], s->sun[2]}, across = cross((Vec3){0, 1, 0}, to);
+    float size = sqrtf(across.x * across.x + across.y * across.y + across.z * across.z);
+    if (size < 1e-3f) across = (Vec3){1, 0, 0}, size = 1;
+    across = (Vec3){across.x / size, across.y / size, across.z / size};
+    Vec3 up = cross(to, across);
+    int n = 0;
+    for (int i = 0; i < 8; ++i) {
+        /* A point, where its sides meet the next ones, and the middle. */
+        const float turn[7] = {0, 0.5f, 0, -0.5f, 0, 1, 0};
+        const float far[7] = {1, 0.5412f, 0.4142f, 0.5412f, 0.4142f, 0.4142f, 0};
+        static const int corners[9] = {0, 1, 2, 0, 2, 3, 6, 4, 5};
+        for (int k = 0; k < 9; ++k) {
+            float a = (i + turn[corners[k]]) * 0.785398f, r = far[corners[k]] / 32;
+            float x = r * sinf(a), y = r * cosf(a);
+            out[n++] = make_vert((Vec3){to.x + across.x * x + up.x * y,
+                                        to.y + across.y * x + up.y * y,
+                                        to.z + across.z * x + up.z * y},
+                                 none, 0, colour, VERT_BOTH_SIDES);
+        }
+    }
+    return n;
+}
+
+/* A band around the camera at the distance 1. */
+static int make_band(SceneVert *out, float top, float bottom, unsigned colour)
+{
+    enum { SIDES = 64 };
+    static const uint32_t none[2] = {0};
+    int n = 0;
+    for (int i = 0; i < SIDES; ++i) {
+        float a = i * 6.2831853f / SIDES, b = (i + 1) % SIDES * 6.2831853f / SIDES;
+        Vec3 corner[4] = {{sinf(a), top, cosf(a)}, {sinf(b), top, cosf(b)},
+                          {sinf(b), bottom, cosf(b)}, {sinf(a), bottom, cosf(a)}};
+        /* The ends close over the camera and under it. */
+        if (top == INFINITY) corner[0] = corner[1] = (Vec3){0, 1, 0};
+        if (bottom == -INFINITY) corner[2] = corner[3] = (Vec3){0, -1, 0};
+        static const int corners[6] = {0, 1, 2, 0, 2, 3};
+        for (int k = 0; k < 6; ++k)
+            out[n++] = make_vert(corner[corners[k]], none, 0, colour, VERT_BOTH_SIDES);
+    }
+    return n;
+}
+
+static bool read_sky(GlView *v, const uint32_t *words)
+{
+    struct SceneGl *s = v->scene;
+    static SceneVert made[(SCENE_BAND_LIMIT + 1) * 6 * 64 + 72];
+    int sky = words[SCENE_BANDS] & 0xffff, ground = words[SCENE_BANDS] >> 16, n = 0;
+    if (sky + ground > SCENE_BAND_LIMIT) return bad("bands");
+    const uint32_t *band = words + SCENE_BAND;
+    for (int i = 0; i < sky + ground; ++i) {
+        float top = (int16_t)(band[i] >> 16) / (float)SCENE_LEVEL;
+        float bottom = i + 1 < sky + ground ? (int16_t)(band[i + 1] >> 16) / (float)SCENE_LEVEL : 0;
+        if (i == sky) {
+            s->sky_verts = n;
+            if (words[SCENE_SUN_COLOUR] != SCENE_NO_SUN)
+                n += make_sun(s, made + n, words[SCENE_SUN_COLOUR] & 0xffff);
+            s->sun_verts = n - s->sky_verts;
+        }
+        if (!i) top = INFINITY;
+        /* The sky goes on behind the ground. */
+        if (i + 1 == sky || i + 1 == sky + ground) bottom = -INFINITY;
+        if (top == INFINITY && bottom == -INFINITY) {
+            n += make_band(made + n, top, 0, band[i] & 0xffff);
+            top = 0;
+        }
+        n += make_band(made + n, top, bottom, band[i] & 0xffff);
+    }
+    if (!ground) {
+        s->sky_verts = n;
+        s->sun_verts = 0;
+    }
+    s->ground_verts = n - s->sky_verts - s->sun_verts;
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, s->sky_vbo);
+    v->gl.BufferData(GL_ARRAY_BUFFER, n * (ptrdiff_t)sizeof *made, made, GL_STREAM_DRAW);
+
+    uint32_t haze = words[SCENE_HAZE], light = words[SCENE_LIGHT];
+    float day = (light >> 16) / 256.0f;
+    s->hill_haze = (light & 0xffff) / 256.0f;
+    s->hill_air = (Vec3){(haze & 255) / 255.0f * s->gain[0].x + s->shift[0].x,
+                         (haze >> 8 & 255) / 255.0f * s->gain[0].y + s->shift[0].y,
+                         (haze >> 16 & 255) / 255.0f * s->gain[0].z + s->shift[0].z};
+    s->air = (Vec3){0.50f * day, 0.70f * day, 0.92f * day};
+    unsigned colour = band[0] & 0xffff;
+    if (sky == 1 && colour < words[SCENE_COLOURS]) {
+        uint32_t rgb = words[SCENE_HEAD + colour];
+        int t = rgb & SCENE_GLOW ? 2 : 0;
+        s->air = (Vec3){(rgb & 255) / 255.0f * s->gain[t].x + s->shift[t].x,
+                        (rgb >> 8 & 255) / 255.0f * s->gain[t].y + s->shift[t].y,
+                        (rgb >> 16 & 255) / 255.0f * s->gain[t].z + s->shift[t].z};
+    }
+    /* Our own haze goes over that of the game, all of it so far away. */
+    float ours = 0.78f, clear = (1 - s->hill_haze) * (1 - ours), theirs = s->hill_haze * (1 - ours);
+    s->hill_haze = 1 - clear;
+    s->hill_air = (Vec3){(s->hill_air.x * theirs + s->air.x * ours) / (1 - clear),
+                         (s->hill_air.y * theirs + s->air.y * ours) / (1 - clear),
+                         (s->hill_air.z * theirs + s->air.z * ours) / (1 - clear)};
+    return true;
+}
+
 /* The camera and what it saw a step before. */
 static void read_motion(struct SceneGl *s, const uint32_t *words)
 {
@@ -284,7 +410,8 @@ static void read_motion(struct SceneGl *s, const uint32_t *words)
             if (s->before[index[at] - 1].identity == o->identity) old = &s->before[index[at] - 1];
         memcpy(o->old_axes, o->axes, sizeof o->axes);
         memcpy(o->old_place, o->place, sizeof o->place);
-        if (!old || old->kind != o->kind) continue;
+        if (!old || old->kind != o->kind || o->kind == SCENE_HILL || o->kind == SCENE_STARS)
+            continue;
         if (o->kind == SCENE_SHELL) {
             if (!jump) memcpy(o->old_axes, old->axes, sizeof o->axes);
             continue;
@@ -353,6 +480,7 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
     v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SCENE_COLOUR_LIMIT, 1, 0, GL_RGBA,
                      GL_UNSIGNED_BYTE, texels);
+    if (!read_sky(v, words)) return -1;
     for (unsigned i = 0; i < words[SCENE_MESHES]; ++i) {
         unsigned used = read_mesh(v, words + at, count - at);
         if (!used) return -1;
@@ -401,9 +529,15 @@ static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[
     float turned[9], p[3];
     if (s->time == 1) memcpy(turned, o->axes, sizeof turned);
     else scene_mix_axes(o->old_axes, o->axes, s->time, turned);
-    for (int i = 0; i < 3; ++i)
-        p[i] = o->old_place[i] + s->time * (o->place[i] - o->old_place[i]) -
-               (shell ? 0 : s->eye_moved[i]);
+    for (int i = 0; i < 3; ++i) {
+        p[i] = o->old_place[i] + s->time * (o->place[i] - o->old_place[i]);
+        /* The shell has its own place, stars none, and hills only a height. */
+        if (o->kind < SCENE_SHELL || (o->kind == SCENE_HILL && i == 1)) p[i] -= s->eye_moved[i];
+    }
+    if (o->kind == SCENE_HILL) {
+        float far = fmaxf(hypotf(p[0], p[2]), 1), x = p[0] / far, z = p[2] / far;
+        memcpy(turned, (float[9]){z, 0, -x, 0, 1, 0, x, 0, z}, sizeof turned);
+    }
     const float *c = shell ? turned : s->eye_camera, *axes = shell ? upright : turned;
     memset(m, 0, 16 * sizeof *m);
     for (int row = 0; row < 3; ++row, c += 3) {
@@ -415,6 +549,8 @@ static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[
     }
     m[15] = 1;
     if (shell) for (int i = 0; i < 15; ++i) m[i] *= SHELL_SIZE;
+    /* So far that both eyes see them alike. */
+    if (o->kind == SCENE_STARS) for (int i = 0; i < 15; ++i) m[i] *= 1000;
     if (!s->eye) return;
     for (int column = 0; column < 4; ++column) {
         float *to = m + 4 * column, q[3];
@@ -446,7 +582,7 @@ static void draw_kinds(GlView *v, unsigned kinds, float bias)
         float light[3];
         for (int k = 0; k < 3; ++k) {
             const float *a = o->axes + 3 * k;
-            light[k] = o->kind == SCENE_BILLBOARD || o->kind == SCENE_SHELL ? sun[k] :
+            light[k] = o->kind == SCENE_BILLBOARD || o->kind >= SCENE_SHELL ? sun[k] :
                        a[0] * sun[0] + a[1] * sun[1] + a[2] * sun[2];
         }
         v->gl.Uniform3f(s->u_sun, light[0], light[1], light[2]);
@@ -461,22 +597,61 @@ static void draw_kinds(GlView *v, unsigned kinds, float bias)
     }
 }
 
+static void draw_sky_part(GlView *v, int first, int count)
+{
+    const struct SceneGl *s = v->scene;
+    const int stride = (int)sizeof(SceneVert);
+    SceneObject around = {.kind = SCENE_STARS, .axes = {1, 0, 0, 0, 1, 0, 0, 0, 1},
+                          .old_axes = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
+    float m[16];
+    model_matrix(s, &around, m);
+    for (int i = 0; i < 12; ++i) m[i] *= 1000;
+    v->gl.UniformMatrix4fv(s->u_model, 1, 0, m);
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, s->sky_vbo);
+    v->gl.VertexAttribPointer(0, 3, GL_FLOAT, 0, stride, (const void *)0);
+    v->gl.VertexAttribPointer(1, 3, GL_FLOAT, 0, stride, (const void *)offsetof(SceneVert, nx));
+    v->gl.VertexAttribPointer(2, 2, GL_FLOAT, 0, stride,
+                              (const void *)offsetof(SceneVert, colour));
+    if (count) v->gl.DrawArrays(GL_TRIANGLES, first, count);
+}
+
+/* In the order of the game, but the ground covers the feet of the hills. */
+static void draw_sky(GlView *v)
+{
+    const struct SceneGl *s = v->scene;
+    v->gl.Disable(GL_DEPTH_TEST);
+    v->gl.Uniform1f(s->u_bias, 1);
+    v->gl.Uniform1f(s->u_haze, 0);
+    draw_sky_part(v, 0, s->sky_verts);
+    draw_kinds(v, 1u << SCENE_STARS, 1);
+    draw_sky_part(v, s->sky_verts, s->sun_verts);
+    v->gl.Uniform1f(s->u_haze, s->hill_haze);
+    v->gl.Uniform3f(s->u_air, s->hill_air.x, s->hill_air.y, s->hill_air.z);
+    draw_kinds(v, 1u << SCENE_HILL, 1);
+    v->gl.Uniform1f(s->u_haze, -1);
+    v->gl.Uniform3f(s->u_air, s->air.x, s->air.y, s->air.z);
+    v->gl.Uniform1f(s->u_height, fmaxf(s->place[1] + s->eye_moved[1], 1));
+    draw_sky_part(v, s->sky_verts + s->sun_verts, s->ground_verts);
+    v->gl.Uniform1f(s->u_height, 0);
+}
+
 /* The colours for what use_view has set up. */
-static void draw_scene(GlView *v, Vec3 air, float points)
+static void draw_scene(GlView *v, float points)
 {
     struct SceneGl *s = v->scene;
+    v->gl.Uniform1f(s->u_mark, s->eye ? 0 : 0.25f);
     v->gl.Uniform3f(s->u_gain, s->gain[0].x, s->gain[0].y, s->gain[0].z);
     v->gl.Uniform3f(s->u_shift, s->shift[0].x, s->shift[0].y, s->shift[0].z);
     v->gl.Uniform3f(s->u_glow_gain, s->gain[2].x, s->gain[2].y, s->gain[2].z);
     v->gl.Uniform3f(s->u_glow_shift, s->shift[2].x, s->shift[2].y, s->shift[2].z);
-    v->gl.Uniform3f(s->u_air, air.x, air.y, air.z);
     v->gl.Uniform1f(s->u_points, fmaxf(1.0f, points));
     v->gl.ActiveTexture(GL_TEXTURE0);
     v->gl.BindTexture(GL_TEXTURE_2D, s->colour_tex);
     for (unsigned i = 0; i < 6; ++i)
         (i < 3 ? v->gl.EnableVertexAttribArray : v->gl.DisableVertexAttribArray)(i);
-    v->gl.Enable(GL_DEPTH_TEST);
     v->gl.Enable(GL_PROGRAM_POINT_SIZE);
+    draw_sky(v);
+    v->gl.Enable(GL_DEPTH_TEST);
 
     /* First only the depth, a little too far. Then the colours in the order of
      * the lists: of faces in one plane, such as a door in its wall or a line
@@ -493,7 +668,7 @@ static void draw_scene(GlView *v, Vec3 air, float points)
     v->gl.DepthMask(1);
 }
 
-int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view, Vec3 air)
+int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view)
 {
     struct SceneGl *s = v->scene;
     float near_z = (float)(view[2] & 0xffff);
@@ -505,12 +680,12 @@ int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view, Vec3 a
     v->gl.Uniform3f(s->u_focal, (int16_t)view[1] * near_z * 0.25f,
                     (int16_t)(view[1] >> 16) * near_z * 0.25f, near_z * 0.25f);
     v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
-    draw_scene(v, air, v->fbo_h / 480.0f);
+    draw_scene(v, v->fbo_h / 480.0f);
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene");
 }
 
-int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye, Vec3 air)
+int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye)
 {
     struct SceneGl *s = v->scene;
     float across = eye->right - eye->left;
@@ -521,7 +696,7 @@ int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye, Vec3 air)
     v->gl.Uniform3f(s->u_scale, 2 / across, -2 / (eye->up - eye->down), 0);
     s->eye = eye;
     /* Dots are as large as in the game's 640 pixels for a right angle. */
-    draw_scene(v, air, width / across / 320);
+    draw_scene(v, width / across / 320);
     v->gl.Clear(GL_DEPTH_BUFFER_BIT);
     v->gl.ColorMask(0, 0, 0, 0);
     draw_kinds(v, 1u << SCENE_SHELL, 1.0002f);
@@ -532,17 +707,13 @@ int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye, Vec3 air)
     return gl_ok(v, "scene for an eye");
 }
 
-void scene_gl_camera(const GlView *v, float rows[9])
-{
-    memcpy(rows, v->scene->eye_camera, sizeof v->scene->eye_camera);
-}
-
-void scene_gl_glass(const GlView *v, float gain[3], float shift[3])
+void scene_gl_glass(const GlView *v, bool glow, float *gain, float shift[3])
 {
     const struct SceneGl *s = v->scene;
-    float g = s->gain[0].x > 0 ? s->gain[1].x / s->gain[0].x : 1;
-    gain[0] = gain[1] = gain[2] = g;
-    shift[0] = s->shift[1].x - g * s->shift[0].x;
-    shift[1] = s->shift[1].y - g * s->shift[0].y;
-    shift[2] = s->shift[1].z - g * s->shift[0].z;
+    int i = glow ? 2 : 0;
+    float g = s->gain[i].x > 0 ? s->gain[i + 1].x / s->gain[i].x : 1;
+    *gain = g;
+    shift[0] = s->shift[i + 1].x - g * s->shift[i].x;
+    shift[1] = s->shift[i + 1].y - g * s->shift[i].y;
+    shift[2] = s->shift[i + 1].z - g * s->shift[i].z;
 }

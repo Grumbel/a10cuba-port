@@ -510,13 +510,39 @@ is the scene manager. It has all objects from before culling:
 
 ### What the host draws
 
-1. The game's sky, hills and ground plane from the polygon stream. They
-   have priorities below 100, except the ground with `0x1004`.
+1. Sky, stars, sun, hills and ground, see below.
 2. The scene, with a logarithmic depth buffer. A first pass writes only
    depth, slightly too far. The second one paints in the order of the lists,
    so that of faces in one plane the last one wins, as in the game.
 3. The canopy from the polygon stream (priority 31000 and up), then the
    instruments and the HUD as before.
+
+### Sky and ground
+
+`FUN_10031270` draws them for the scenario (`0xbe5f8`). The message has the
+same things in its head and as objects:
+
+- By day the sky has three colours (`+4`, `+6`, `+8`). The game draws them
+  as a flat wall 6000 units ahead of the camera and 24000 wide, which shows
+  its ends in a headset. We make rings around the camera from the heights of
+  its corners. At night (`+0x35c`), twilight (`+0x370`) and in clouds
+  (`+0x35a`) it is one colour (`+0x10`, `+4` or `+0xc`).
+- The ground is a second wall that turns into a plane, with one to four
+  colours (`+0x334`) depending on the height (`+0x33c`). The horizon sinks
+  as the camera rises.
+- The sun is an eight-pointed star, empty where its rays cross, with 1/32 of
+  its distance as the radius. The older paths draw it too large in the
+  headset, because the game only sets its size for the desktop.
+- Stars (`+0x62`, count `+0x44`) are dots in meshes around the camera.
+- Hills (`+0xb6`, count `+0x48`) are flat pictures that keep their distance
+  of about 2.37 million units, at random places. The game turns all of them
+  like the camera, so they would swing as the head turns. Ours each face the
+  camera. They have the haze of the game (`FUN_10031110`, colour `+0x352`).
+
+Our own haze goes over hills and ground as over the rest of the world. The
+sky is brighter than the screen can show until the glass of the HUD darkens
+it, so the picture is kept in floating point. Alpha 0.75 marks colours that
+glow, as they have their own table for the glass.
 
 Pictures of missions 1, 2, 3, 5 and 6 agree with the polygon renderer (1, 2
 and 5 in chase view too), apart from the hills, which the game places at
@@ -741,15 +767,11 @@ image to the requested output while preserving the field of view.
   live panel 75 cm ahead, approximates the tint and projects additional
   markings over the forward view at optical infinity.
 * With the [scene renderer](#scene-renderer) the polygon streams of the eyes
-  only supply sky, hills and ground. The host draws the world and the
-  cockpit's shell straight into the swapchain image for the pose of that
+  are not used. The host draws the world and the cockpit's shell straight into the swapchain image for the pose of that
   headset frame (`gl_flight_scene_eye`), without rounding, so the canopy moves
   with the panel. In the older paths each eye moves in steps of a camera unit
   (30 mm) and only with the game's 20 frames per second; that was the wobble
-  of the cockpit. The sky's picture can be a frame older than the scene. The
-  mailbox has the camera it was drawn with (`base`), and the host turns it to
-  the camera of the scene. Where it does not reach, the colour of the haze
-  shows.
+  of the cockpit.
 * The simulator takes a step every 50 ms (`+0x44` of the object at `0xb11cc`
   is 20). It can blend poses itself between two steps (`+0x48` of 256), but
   never does here (`+0x198` is 0), and would have to draw everything again
@@ -804,7 +826,7 @@ testing. This path targets the main
 single-window cockpit. The panel is flat, and with `--opengl`
 and `--original` the world and canopy have the game's integer position
 precision and move with each new pair. A fast turn can expose the edge of
-the last image, with the scene renderer that of the sky, before the next one
+the last image, except with the scene renderer, before the next one
 arrives. With `--vr-sim`, moving the head
 in 6 mm steps moves canopy and panel evenly, and an eye of 2160x2160 takes
 about 1 ms on a Radeon RX 6700. Other view modes, targeting symbology and special
@@ -843,11 +865,9 @@ effects need more flight testing.
   aircraft record (position, velocity, which damage mesh is installed) and
   the 2D cockpit resources.
 - [ ] Rebuild the entire renderer in OpenGL. The [scene
-  renderer](#scene-renderer) draws terrain, objects, shadows and markings.
-  Still to do:
-  - [ ] Sky, hills and ground plane without the polygon stream, and on the
-    desktop the canopy.
+  renderer](#scene-renderer) draws the world from sky to ground, and the
+  canopy in the headset. Still to do:
+  - [ ] The canopy on the desktop, and blending between steps there.
   - [ ] Cockpit instruments and HUD.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
-  colour. Interpolate object transforms between simulation updates for
-  smoother motion while sampling head tracking at display time.
+  colour.

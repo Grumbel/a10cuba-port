@@ -18,7 +18,8 @@ import unittest
 os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
 
 LIVE, SCENE = 0xa10f0005, 0xa10f0007
-TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD = range(5)
+TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, SHELL, HILL, STARS = range(8)
+HEAD, BANDS = 33, 21
 LIT, UNLIT, BOTH_SIDES = 0x80, 0x84, 0x81
 AHEAD, BEHIND = (1, 0, 0, 0, 1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1)
 
@@ -42,12 +43,15 @@ def thing(slot, kind, x, y, z, axes=AHEAD):
 
 
 def scene(meshes, objects):
+    # One colour for the sky. The ground begins 0.6 below the horizon.
+    sky = (struct.pack("<I", 1 | 1 << 16) + shorts(3, 0x7fff, 4, -3600) + bytes(4 * 6) +
+           struct.pack("<3I", 0xffffffff, 200, 128 | 256 << 16))
     colours = [200 | 100 << 8 | 40 << 16 | 1 << 24, 0 | 80 << 8 | 160 << 16,
-               200 | 100 << 8 | 40 << 16 | 2 << 24]
+               200 | 100 << 8 | 40 << 16 | 2 << 24, 230 << 8, 100 << 16]
     body = (shorts(*(a * 16384 for a in AHEAD)) + shorts(0, 0, -16384) +
             struct.pack("<3i", 1000, 2000, 3000) +
             struct.pack("<3I", len(colours), len(meshes), len(objects)) +
-            struct.pack("<8I", 0, 256, 20 << 16, 128, 0, 128, 0, 64) +
+            struct.pack("<8I", 0, 256, 20 << 16, 128, 0, 128, 0, 64) + sky +
             struct.pack(f"<{len(colours)}I", *colours) + b"".join(meshes) + b"".join(objects))
     return struct.pack("<3I", SCENE, len(body) // 4, len(objects)) + body
 
@@ -87,6 +91,7 @@ def send_frames():
          thing(8, SOLID, 600, 0, 1000), thing(7, SOLID, 601, 0, 1002),  # hidden
          thing(7, BILLBOARD, 600, 300, 1000),
          thing(11, SOLID, -600, 300, 1000),     # glows
+         thing(8, HILL, -600, -300, 1000),
          thing(8, SOLID, 0, 0, -1000),          # behind the eye
          thing(8, SHADOW, 0, 700, 1000)])       # under the cockpit
     bad = os.environ["A10_TEST_SCENE"]
@@ -94,8 +99,11 @@ def send_frames():
         second = struct.pack("<3I", SCENE, 27, 0) + second[12:120]
     elif bad == "corner":
         # The last vertex number of the only mesh.
-        at = 12 + 4 * 24 + len(mesh(8, UNLIT, 1)) - 12
+        at = 12 + 4 * (HEAD + 5) + len(mesh(8, UNLIT, 1)) - 12
         second = second[:at] + shorts(0, 1, 2, 300, 0, 0) + second[at + 12:]
+    elif bad == "bands":
+        at = 12 + 4 * BANDS
+        second = second[:at] + struct.pack("<I", 9) + second[at + 4:]
     elif bad == "slot":
         second = second[:-40] + struct.pack("<I", 5000) + second[-36:]
     with os.fdopen(fd, "wb") as pipe:
@@ -137,7 +145,7 @@ def check(host):
             return 77
         assert result.returncode == 0, result.stderr
         size, pixel = picture(path)
-        for bad in "short", "corner", "slot":
+        for bad in "short", "corner", "bands", "slot":
             broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE=bad),
                                     capture_output=True, timeout=15)
             assert broken.returncode > 0 and b"bad scene" in broken.stderr, (bad, broken)
@@ -149,12 +157,14 @@ def check(host):
 
     # The game's EXE adds 25 to every channel.
     lit, plain, shade = (225, 125, 65), (25, 105, 185), (125, 75, 45)
-    green, red, blue = (0, 255, 0), (255, 0, 0), (0, 0, 255)
+    green, red, blue = (25, 255, 25), (255, 0, 0), (25, 25, 125)
     expect(50, 200, green)
     expect(50, 5, red)          # the cockpit over the sky
     expect(160, 5, red)         # and over a shadow
     expect(160, 14, plain)
-    expect(50, 230, blue)       # nothing there: the game's picture
+    expect(160, 230, blue)      # the ground
+    # A ninth of itself and of the game's haze, the rest is the sky.
+    expect(64, 168, (47, 213, 43))
     expect(125, 120, lit)
     expect(115, 120, plain)     # the marking on it
     expect(160, 120, green)     # culled
@@ -226,7 +236,7 @@ class SceneTests(unittest.TestCase):
         for words in self.messages(12):
             colours, meshes, count = words[10:13]
             self.assertGreater(colours, 0x400)
-            at = 21 + colours
+            at = HEAD + colours
             for _ in range(meshes):
                 slot, sizes, indices, exponent = words[at:at + 4]
                 vertices, faces = sizes & 0xffff, sizes >> 16
@@ -241,7 +251,8 @@ class SceneTests(unittest.TestCase):
             kinds = {word >> 16 for word in words[at::10]}
             self.assertLessEqual({word & 0xffff for word in words[at::10]}, known)
             self.assertEqual(len(set(words[at + 9::10])), count, "identities")
-            self.assertLessEqual({TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD}, kinds)
+            self.assertLessEqual({TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, HILL}, kinds)
+            self.assertEqual(words[BANDS], 3 | 1 << 16)     # low over the ground
             sent.append(meshes)
         # The world is sent once. Later messages only have what is new.
         self.assertGreater(sent[0], 20)

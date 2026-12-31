@@ -49,8 +49,7 @@ static struct {
     struct vr_mailbox *box;
     struct vr_eye rendered[2], current[2];
     int running, recenter_requested, sim, ready;
-    int scene;      /* the world pictures have only sky and ground, and turn with BASE */
-    float base[9];
+    int scene;      /* it takes the place of the world pictures */
     int panel_width, panel_height, panel_top, panel_focal;
     int presence, present, visible; /* XR_EXT_user_presence, session state */
     int worn, shown;
@@ -438,12 +437,13 @@ static int draw_world(int index, int scene)
     if (words && !vr.flight) return SDL_SetError("Unexpected VR polygon stream");
     const struct vr_eye *last = &vr.rendered[index];
     int resized = last->width != eye->width || last->height != eye->height;
-    if (resized) upload(vr.world[index], eye->width, eye->height, NULL);
     if (resized || scene != vr.scene) {
+        if (!scene) upload(vr.world[index], eye->width, eye->height, NULL);
         fprintf(stderr, "VR eye %d: %dx%d world, %dx%d output (%s)\n", index,
                 eye->width, eye->height, vr.targets[index].w, vr.targets[index].h,
                 scene ? "scene" : words ? "OpenGL polygons" : "spans");
     }
+    if (scene) return 1;
     glBindFramebuffer(GL_FRAMEBUFFER, vr.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, vr.world[index], 0);
     if (words) attach_depth(eye->width, eye->height);
@@ -451,7 +451,7 @@ static int draw_world(int index, int scene)
         return SDL_SetError("Cannot allocate VR eye texture");
     glDisable(GL_FRAMEBUFFER_SRGB);
     if (words) {
-        int ok = (scene ? gl_flight_backdrop : gl_flight_eye)(
+        int ok = gl_flight_eye(
             vr.flight, eye->width, eye->height, vr.box->palette,
             vr.box->world[index].words, words) == 0;
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
@@ -532,7 +532,6 @@ static int update_views(void)
                     box->live_count[0] && box->live_count[1];
         if (!draw_world(0, scene) || !draw_world(1, scene)) return 0;
         vr.scene = scene;
-        for (int i = 0; i < 9; ++i) vr.base[i] = box->base[i] / 16384.f;
         memcpy(vr.rendered, box->eyes, sizeof vr.rendered);
         vr.panel_top = box->panel_top;
         vr.panel_focal = box->panel_focal;
@@ -588,8 +587,8 @@ static int draw_scene(int i, int width)
 }
 
 /* Project the original eye's image plane into the newest asymmetric frustum.
- * Translation is already in the world image, or does not matter for sky and
- * ground. The scene, the instruments and dialogs use the present pose. */
+ * Translation is already in the world image. The scene, the instruments and
+ * dialogs use the present pose. */
 static int draw_eye(int i, GLuint image, int width, int height, const struct vr_picture *picture,
                     int mirror)
 {
@@ -607,22 +606,12 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
     glColor4f(1, 1, 1, 1);
     glViewport(0, 0, width, height);
     int scene = vr.scene && vr.ready && !dialog;
-    float turn[16] = {[0] = 1, [5] = 1, [10] = 1, [15] = 1}, air[3] = {0};
     if (scene) {
-        /* The scene can be a frame ahead of the sky. */
-        float base[9];
-        gl_flight_scene_camera(vr.flight, base, air);
-        for (int row = 0; row < 3; ++row) {
-            for (int col = 0; col < 3; ++col) {
-                turn[col*4+row] = 0;
-                for (int k = 0; k < 3; ++k) turn[col*4+row] += base[3*row+k] * vr.base[3*col+k];
-            }
-        }
         attach_depth(width, height);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             return SDL_SetError("Cannot attach a depth buffer for the headset");
     }
-    glClearColor(air[0], air[1], air[2], 1);
+    glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT | (scene ? GL_DEPTH_BUFFER_BIT : 0));
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -636,9 +625,8 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
             basis[col*4+row] = old->axes[3*col+row] / 16384.f;
         }
     }
-    if (!dialog && vr.ready) {
+    if (!dialog && vr.ready && !scene) {
         glLoadMatrixf(camera);
-        glMultMatrixf(turn);
         glMultMatrixf(basis);
         float scale = 1.f / old->focal;
         glTranslatef((old->width/2 - old->center_x)*scale, 0, 0);

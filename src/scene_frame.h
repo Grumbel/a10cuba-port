@@ -25,7 +25,15 @@
  * camera. Flat and shadow objects are in the order to paint them.
  * While a headset asks for frames there is also the cockpit's shell. It is
  * upright and has a camera of its own at zero, whose rows are in place of the
- * axes. They lead to the seat's space (vr_protocol.h). */
+ * axes. They lead to the seat's space (vr_protocol.h).
+ *
+ * Hills on the horizon and stars go along with the camera, hills only
+ * sideways. Hills have no axes: they face the camera.
+ *
+ * Sky and ground are bands around the camera. Each begins at a height, the
+ * tangent of the angle above the horizon times SCENE_LEVEL, and goes down to
+ * the next one. The first one of the sky begins straight above, the last one
+ * of the ground ends straight below. */
 #define SCENE_FRAME 0xa10f0007u
 
 enum {
@@ -42,14 +50,23 @@ enum {
     /* The same two for colours that glow, which night does not darken. */
     SCENE_GLOW_TINT = SCENE_GLASS + 2,
     SCENE_GLOW_GLASS = SCENE_GLOW_TINT + 2,
-    SCENE_HEAD = SCENE_GLOW_GLASS + 2
+    SCENE_BANDS = SCENE_GLOW_GLASS + 2,     /* sky | ground << 16: how many of each */
+    SCENE_BAND,                     /* colour | height << 16, SCENE_BAND_LIMIT times */
+    SCENE_SUN_COLOUR = SCENE_BAND + 8,      /* or SCENE_NO_SUN */
+    SCENE_HAZE,                     /* of the game, r | g << 8 | b << 16 */
+    /* How much of it the hills have | daylight << 16, 256 is all. */
+    SCENE_LIGHT,
+    SCENE_HEAD
 };
 /* Of a colour, r | g << 8 | b << 16. The sun lights faces with it. */
 #define SCENE_LIT 0x1000000u
 #define SCENE_GLOW 0x2000000u
+#define SCENE_NO_SUN 0xffffffffu
 
 enum { SCENE_TERRAIN, SCENE_FLAT, SCENE_SHADOW, SCENE_SOLID,
-       SCENE_BILLBOARD /* turned to the camera */, SCENE_SHELL, SCENE_KINDS };
+       SCENE_BILLBOARD /* turned to the camera */, SCENE_SHELL,
+       SCENE_HILL, SCENE_STARS, SCENE_KINDS };
+enum { SCENE_BAND_LIMIT = 8, SCENE_LEVEL = 6000 };
 enum { SCENE_OBJECT_WORDS = 10, SCENE_MESH_WORDS = 4 };
 enum { SCENE_SLOTS = 4096, SCENE_COLOUR_LIMIT = 2048, SCENE_WORD_LIMIT = 1 << 20,
        SCENE_VERTEX_LIMIT = 8192, SCENE_FACE_LIMIT = 8192, SCENE_INDEX_LIMIT = 65535 };

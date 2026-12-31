@@ -39,6 +39,7 @@ enum {
     GL_CLAMP_TO_EDGE = 0x812F,
     GL_TEXTURE0 = 0x84C0,
     GL_RGBA8 = 0x8058,
+    GL_RGBA16F = 0x881A,
     GL_DEPTH_COMPONENT16 = 0x81A5,
     GL_DEPTH_COMPONENT24 = 0x81A6,
     GL_ARRAY_BUFFER = 0x8892,
@@ -162,7 +163,7 @@ struct GlView {
     bool scene_on;
     Vec3 air;                   /* the colour of the distance */
     unsigned rgb_prog;
-    int u_rgb_gain, u_rgb_shift;
+    int u_rgb_gain, u_rgb_shift, u_rgb_glow_shift;
     Mesh frame;
     int vcap, tcap;
     GlFns gl;
@@ -208,16 +209,15 @@ void scene_gl_close(GlView *v);
 /* Take a message without its three words. The context must be current. */
 int scene_gl_read(GlView *v, const uint32_t *words, unsigned count);
 /* Draw into the current framebuffer, over a cleared depth buffer. The view is
- * the head of a polygon stream (live_frame.h). AIR is the colour of the haze. */
-int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view, Vec3 air);
+ * the head of a polygon stream (live_frame.h). */
+int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view);
 /* The same for an eye of the headset, with the cockpit's shell over it. */
-int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye, Vec3 air);
+int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye);
 /* Show the world of NOW (SDL_GetTicksNS in ms), between the last two messages.
  * After reading one it is as in that message. */
 void scene_gl_time(GlView *v, double now);
-/* The rows of the matrix from the world to the camera, at that time. */
-void scene_gl_camera(const GlView *v, float rows[9]);
-/* From a colour in the open to the same behind the HUD's glass. */
-void scene_gl_glass(const GlView *v, float gain[3], float shift[3]);
+/* From a colour in the open to the same behind the HUD's glass. In what
+ * scene_gl_draw has drawn, glowing colours have an alpha of 0.75. */
+void scene_gl_glass(const GlView *v, bool glow, float *gain, float shift[3]);
 
 #endif
