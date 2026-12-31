@@ -70,6 +70,9 @@ typedef struct {
 } GlPanel;
 void gl_flight_panel(GlView *view, const GlPanel *panel);
 void gl_flight_cockpit(GlView *view, bool on);
+/* Whether all behind the glass of the HUD has the colours of an infrared
+ * Maverick. They include what the glass takes away. */
+bool gl_flight_infrared(const GlView *view);
 bool gl_flight_has_cockpit(const GlView *view);
 /* The same in the window, which has a panel of its own. */
 void gl_flight_window_cockpit(GlView *view, bool on);

@@ -416,11 +416,12 @@ static void update_art(int w, int h, const uint32_t palette[256])
         vr.art_width = w;
         vr.art_height = h;
     }
+    const uint32_t glass = vr.scene && gl_flight_infrared(vr.flight) ? 0 : 0x20000000u;
     for (int i = 0; i < w * h; ++i) {
         uint32_t color = palette[vr.box->panel[i]] | 0xff000000u;
         unsigned mask = vr.box->mask[i];
         overlay[i] = mask == LIVE_OVERLAY ? color : 0;
-        panel[i] = mask == LIVE_PANEL ? color : mask == LIVE_GLASS ? 0x20000000u : 0;
+        panel[i] = mask == LIVE_PANEL ? color : mask == LIVE_GLASS ? glass : 0;
     }
     glBindTexture(GL_TEXTURE_2D, vr.panel);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, panel);

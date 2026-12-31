@@ -918,7 +918,7 @@ the headset.
   day and nearly all at night, always half for lamps. After that comes the tint of
   table 1 of the palette, as for the glass (`scene_gl_glass`). In the cockpit in 3D the
   shader does this inside of six planes from the eye through the edges of the
-  glass (`cockpit_gl_glass`).
+  glass (`cockpit_gl_glass`). The flat panel of the headset has the same planes.
 * The list of damages has the conditions of `FUN_10066ec0`. The test counts its
   steps at 0xc1b88: marks of three sizes up to 30, then a line of text every ten,
   until 120. Our lines show our own letters.
@@ -1128,7 +1128,7 @@ effects need more flight testing.
   - [x] Cockpit instruments: lamps and labels of the weapon stations of our own.
   - [x] The [small screen](#the-small-screen) with a camera of our own.
   - [x] Leave out the pixels of the panel for the cockpit in 3D.
-  - [ ] Infrared behind the glass of the HUD in a headset with the flat panel.
+  - [x] Infrared behind the glass of the HUD in a headset with the flat panel.
   - [x] Stick, pedals and throttles of the
     [cockpit in 3D](#the-cockpit-in-3d) that move.
 - [x] Enhance atmospheric perspective with distance-dependent haze and

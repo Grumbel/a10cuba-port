@@ -840,12 +840,13 @@ static void get_seat(const struct SceneGl *s, const SceneObject *shell, float se
     else scene_mix_axes(shell->old_axes, shell->axes, s->time, seat);
 }
 
-/* Infrared behind the glass of our cockpit. Without it the glass is only dark. */
-static void use_cockpit_glass(GlView *v, const GlEye *eye, const SceneObject *shell)
+/* Infrared behind the glass of our cockpit, which turns like SHELL, or of the
+ * flat panel, which does not. Without it the glass is only dark. */
+static void use_cockpit_glass(GlView *v, const GlEye *eye, const SceneObject *shell, bool flat)
 {
-    float planes[6][3], seat[9];
+    float planes[6][3], seat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     bool any = shell && v->scene->infrared > 0;
-    if (any) get_seat(v->scene, shell, seat);
+    if (any && !flat) get_seat(v->scene, shell, seat);
     any = any && cockpit_gl_glass(v, eye, seat, planes);
     use_glass(v, any ? planes : NULL);
 }
@@ -860,6 +861,11 @@ static void draw_cockpit(GlView *v, const GlEye *eye, const SceneObject *shell)
         for (int k = 0; k < 3; ++k) sun[i] += s->eye_camera[3 * i + k] * s->sun[k];
     cockpit_gl_draw(v, eye, seat, (Vec3){sun[0], sun[1], sun[2]}, s->gain[0], s->shift[0],
                     s->infrared <= 0);
+}
+
+bool gl_flight_infrared(const GlView *v)
+{
+    return v->scene && v->scene->infrared > 0;
 }
 
 bool scene_gl_has_cockpit(const GlView *v)
@@ -878,7 +884,7 @@ int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view)
                        .up = -top / fy, .down = ((float)height - top) / fy};
     const bool cockpit = scene_gl_has_cockpit(v);
     v->gl.UseProgram(s->prog);
-    use_cockpit_glass(v, &eye, cockpit ? find_kind(s, SCENE_CANOPY) : NULL);
+    use_cockpit_glass(v, &eye, cockpit ? find_kind(s, SCENE_CANOPY) : NULL, false);
     /* As in flight_scene. */
     v->gl.Uniform3f(s->u_origin, left, top, 0);
     /* Things come closer than the game's near plane, such as the runway. */
@@ -922,12 +928,12 @@ int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye)
     struct SceneGl *s = v->scene;
     float across = eye->right - eye->left;
     const SceneObject *shell = find_kind(s, SCENE_SHELL);
-    if (!gl_flight_has_cockpit(v)) shell = NULL;
+    const bool cockpit = shell && gl_flight_has_cockpit(v);
     use_eye(v, eye);
-    use_cockpit_glass(v, eye, shell);
+    use_cockpit_glass(v, eye, shell, !cockpit);
     /* Dots are as large as in the game's 640 pixels for a right angle. */
     draw_scene(v, width / across / 320);
-    if (shell) draw_cockpit(v, eye, shell);
+    if (cockpit) draw_cockpit(v, eye, shell);
     else draw_shell(v, SCENE_SHELL);
     s->eye = NULL;
     v->gl.Disable(GL_DEPTH_TEST);

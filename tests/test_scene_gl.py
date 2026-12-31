@@ -641,6 +641,41 @@ class SceneTests(unittest.TestCase):
                                 (i, x, y, old(x, y), get(x, y)))
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_infrared_in_the_headset(self):
+        """The glass of the flat panel has the colours of that of the cockpit in 3D."""
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory, "runner")
+            runner.write_text(f'#!/bin/sh\nexec "{RUNNER.resolve()}" "$@" '
+                              '--loadout 1,6,4,14,14,0,14,14,4,6,1,8000\n')
+            runner.chmod(0o755)
+            press = "keydown {0}\nwait 2\nkeyup {0}\nwait 4\n"
+            hosts, paths = [], []
+            for i in range(2):
+                config = Path(directory, f"config{i}")
+                Path(config, "a10cuba").mkdir(parents=True)
+                Path(config, "a10cuba", "config").write_text(f"vr-cockpit = {i}\n")
+                paths.append(Path(directory, f"{i}.bmp"))
+                script = Path(directory, f"script{i}")
+                script.write_text("wait 20\n" + press.format("m") + press.format("F3") +
+                                  f"wait 10\nsnapshot {paths[i]}\nwait 2\nquit\n")
+                env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                           XDG_CONFIG_HOME=str(config))
+                hosts.append(subprocess.Popen(
+                    [HOST, "--runner", runner, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                     "--vr-sim", "0,-5,0,800x800", "--screen", "1600x800", "--script", script],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            self.assertEqual([host.wait(timeout=60) for host in hosts], [0] * 2)
+            pictures = [picture(path)[1] for path in paths]
+        # The rail beside the seat is only in one of them.
+        self.assertNotEqual(pictures[0](60, 620), pictures[1](60, 620))
+        # The sky from below the top of the glass to above the horizon, and beside it.
+        for x, y in ((385, 330), (420, 330), (450, 340), (385, 360), (450, 360)):
+            flat, solid = (get(x, y) for get in pictures)
+            self.assertLess(max(abs(a - b) for a, b in zip(flat, solid)), 6, (x, y, flat, solid))
+            self.assertGreater(flat[0], flat[2], (x, y, flat))
+        self.assertLess(pictures[0](420, 290)[0], pictures[0](420, 290)[2])
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_levers_in_the_window(self):
         """The 3D levers follow the master arm and the gun rate."""
         with tempfile.TemporaryDirectory() as directory:
