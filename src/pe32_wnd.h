@@ -37,6 +37,8 @@ void pe32_wnd_set_rows(int (*row)(int mission));
  * -1 cancelled, -2 no native screen available). */
 typedef int (*pe32_wnd_ui_fn)(int screen, int arg);
 void pe32_wnd_set_ui(pe32_wnd_ui_fn ui);
+/* 1 the mission is won, -1 lost, 0 neither yet. */
+int pe32_wnd_mission_result(void);
 /* Weapons and fuel of the player's aircraft: 11 global weapon ids, one per
  * station, then the fuel in little-endian order. */
 #define PE32_LOADOUT_SIZE 15

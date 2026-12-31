@@ -124,7 +124,6 @@ static bool exists(const char *path)
  * databases. Null, with game.problem, if that fails. */
 static const char *prepare_game(void)
 {
-    ui_theater_dir = NULL;
     if (!game.theater) return game.game_dir;
     snprintf(game.theater_dir, sizeof game.theater_dir, "%s/theaters/%s", game.data, game.theater);
     snprintf(game.derived, sizeof game.derived, "%s/flown-%s", game.data, game.theater);
@@ -135,7 +134,6 @@ static const char *prepare_game(void)
         SDL_snprintf(file, sizeof file, "%s/%s", game.theater_dir, names[i]);
         if (!game_files_replace(file, game.derived, names[i])) goto failed;
     }
-    ui_theater_dir = game.theater_dir;
     return game.derived;
 failed:
     snprintf(game.problem, sizeof game.problem, "The missions of %s cannot be prepared in %.200s.",
@@ -387,8 +385,6 @@ static int ui_demo(int screen, const char *ui_dir)
         ui_weapons_default(game.game_dir, game.mission, sel, &fuel);
         rc = ui_weapons_screen(app.renderer, ui_dir, game.game_dir, game.mission, sel, &fuel,
                                &accepted);
-    } else if (screen == UI_SCREEN_PAUSE_MAP) {
-        rc = ui_pause_map_screen(app.renderer, ui_dir, game.mission, &value);
     } else {
         return 2;
     }

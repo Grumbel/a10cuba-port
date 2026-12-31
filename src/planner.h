@@ -20,6 +20,8 @@ struct planner_live {
     void (*pause)(bool on);
     /* What the simulator shows, or null before the first picture. */
     SDL_Texture *(*picture)(void);
+    /* End the flight, or fly the mission from its start. */
+    void (*finish)(bool restart);
     bool paused;                /* at the start */
 };
 

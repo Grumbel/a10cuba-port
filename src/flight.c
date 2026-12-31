@@ -233,6 +233,14 @@ static void send_pointer(SDL_Renderer *renderer, int fd, int eyes, int width, fl
     send_input(fd, INPUT_MOVE, (uint32_t)(x < 0 ? 0 : x), (uint32_t)(y < 0 ? 0 : y));
 }
 
+/* The Tactical Map takes the place of the game's own. The arenas have none; the
+ * menu can end them. */
+static void want_map(void)
+{
+    if (app.menu.can_map) app.open_map = true;
+    else app_want_menu();
+}
+
 /* SDL gamepad bridge: sticks become joystick axes, buttons become keys. */
 struct pad_state {
     bool off;                            /* a replay has its own input */
@@ -271,8 +279,8 @@ static void pad_press(struct pad_state *st, int button, int down)
     if (down) {
         unsigned vk = gamepad_vk(button, st->lb, st->rb);
         if (!vk || st->held_vk[button]) return;
-        if (vk == GP_LIVE_MAP) {
-            app.open_map = true;
+        if (vk == GP_LIVE_MAP || vk == 0x1b) {
+            want_map();
             return;
         }
         st->held_vk[button] = vk;
@@ -401,6 +409,7 @@ static struct {
     uint32_t steps;             /* of the simulator, for recordings */
     int speed;                  /* of a replay */
     bool still;                 /* the player has paused it */
+    bool ended;                 /* by the player, on the map */
     bool differs;
 } run;
 
@@ -758,14 +767,13 @@ static void use_panel(void)
 static bool read_log(uint32_t count, bool differs)
 {
     static uint32_t words[1024 * REPLAY_WORDS];
-    uint32_t head[2];
+    uint32_t head[3];
     struct replay_log *log = run.o->record;
     if (!read_full(run.frames_fd, head, sizeof head)) return false;
     run.steps = head[0];
     if (log) {
-        /* Won or lost belongs to the flight that ended, not to a saved state. */
-        if (head[1] < log->count) log->result = 0;
         log->steps = head[0];
+        log->result = (int32_t)head[2];
         if (!replay_log_put(log, head[1], NULL, 0)) return false;
     }
     while (count) {
@@ -961,39 +969,16 @@ static void redraw(void)
     show_frame();
 }
 
-/* Answer the runner's request for a native screen. Returns false to end. */
+/* The game wants to show a screen of its own. Returns false to end. */
 static bool native_screen(void)
 {
     const uint32_t screen = run.screen[0];
-    const int arg = (int)run.screen[1];
-    const char *ui_dir = run.o->ui_dir;
-    int value = -2, got = -1;
     run.screen[0] = 0;
     /* The game is back at its mission list. Another mission needs another
      * runner, and the start screen has the list. */
     if (screen == UI_SCREEN_MISSIONS) return false;
-    if (run.o->record && screen == UI_SCREEN_PAUSE_MAP)
-        run.o->record->result = arg & UI_RESULT_WON ? 1 : arg & UI_RESULT_LOST ? -1 : 0;
-    if (run.o->replay) {        /* the game opens the map by itself after a crash */
-        send_input(run.input_fd, INPUT_UI_RESULT, screen, UI_PAUSE_RESUME);
-        return true;
-    }
-    run.saving = 0;
-    release_all();
-    app.menu_opened = NULL;     /* the runner is waiting for the answer */
-    app.redraw = NULL;
-    SDL_SetRenderLogicalPresentation(app.renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-    if (screen == UI_SCREEN_PAUSE_MAP && ui_dir)
-        got = ui_pause_map_screen(app.renderer, ui_dir, arg, &value);
-    app.menu_opened = menu_opened;
-    app.redraw = redraw;
-    if (got == 0 || (got > 0 && value == UI_PAUSE_END)) return false;
-    if (got < 0) value = -2;    /* use the original dialog */
-    /* The window or the settings can have changed before the next mission. */
-    run.window_w = -1;
-    sync_options();
-    pad_refresh(&run.pad);
-    send_input(run.input_fd, INPUT_UI_RESULT, screen, (uint32_t)value);
+    send_input(run.input_fd, INPUT_UI_RESULT, screen, UI_PAUSE_RESUME);
+    if (!run.o->replay) want_map();
     return true;
 }
 
@@ -1151,12 +1136,19 @@ static SDL_Texture *map_picture(void)
     return run.small;
 }
 
+static void map_finish(bool restart)
+{
+    if (restart) app.request = APP_RESTART;
+    else run.ended = true;
+}
+
 static bool show_map(void)
 {
     char file[4096], terrain[4096], mission[16];
     const bool training = run.mission <= 4;
     const char *kind = training ? "Training" : "";
-    const struct planner_live live = {map_report, map_order, map_pause, map_picture, true};
+    const struct planner_live live = {map_report, map_order, map_pause, map_picture, map_finish,
+                                      true};
     snprintf(file, sizeof file, "%s/Missions/Cuba%sModels.db", run.o->game_dir, kind);
     snprintf(terrain, sizeof terrain, "%s/Missions/Cuba%sTerrain.db", run.o->game_dir, kind);
     snprintf(mission, sizeof mission, "%d", training ? run.mission : run.mission - 4);
@@ -1175,7 +1167,10 @@ static bool show_map(void)
     run.polygons = -1;
     map_pause(true);
     bool ok = planner_run(app.renderer, &o) >= 0;
-    if (!ok) fprintf(stderr, "The map cannot read %s.\n", file);
+    if (!ok) {
+        fprintf(stderr, "The map cannot read %s.\n", file);
+        app_want_menu();
+    }
     send_input(run.input_fd, INPUT_OPTION, OPTION_MAP, 0);
     send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, 0);
     run.map = run.map_new = false;
@@ -1266,6 +1261,10 @@ static void handle_event(const SDL_Event *e)
             app.open_map = true;
             break;
         }
+        if (e->key.key == SDLK_ESCAPE) {
+            if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) want_map();
+            break;
+        }
         unsigned vk = virtual_key(e->key.key);
         if (vk) send_key(vk, e->type == SDL_EVENT_KEY_DOWN);
         break;
@@ -1324,6 +1323,7 @@ static bool loop(void)
         if (app.to_cockpit && !o->replay) map_order(LIVE_COCKPIT, 0, 0, NULL, 0);
         app.to_cockpit = false;
         if (app.open_map && !o->replay) show_map();
+        if (run.ended) return true;
         if (app.request != APP_GO_ON) continue;
         sync_options();
         move_audio();

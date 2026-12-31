@@ -2,14 +2,14 @@
 
 **Pause**, **Alt+M** or **Start** (or Guide) on a gamepad opens and closes the
 port's own menu, on the start screen, the Tactical Map, the weapons screen and in
-flight. F11 and F12 were not free: they select weapon stations. Esc keeps its
-meaning in the game, the in-flight map.
+flight. F11 and F12 were not free: they select weapon stations. Esc opens
+the Tactical Map, or this menu in a network arena, which has no map.
 
 | Entry | |
 |---|---|
 | Continue | |
 | Save..., Load... | the [saved states](savestates.md) of this flight; Alt+S and Alt+L for a quick one |
-| Tactical map | the [map of the running mission](tactical-map.md#during-a-mission), also Alt+T |
+| Tactical map | the [map of the running mission](tactical-map.md#during-a-mission), also Esc and Alt+T |
 | Return to the cockpit | while watching another unit |
 | Graphics | full screen (also Alt+Enter), 3D view OpenGL or original, vsync |
 | Sound | volume, mute |
@@ -29,7 +29,7 @@ Command line options are for one run and are not written.
 
 ## Pausing
 
-The original has no pause besides its map. The host sends option 1
+The original has no pause besides its map, which the port does not show. The host sends option 1
 (`src/host_input.h`); the runner then waits after the current frame with its
 clock stopped, so the game does not notice. Held keys are released first, and
 sound that is already queued is dropped. When a setting changes the picture, or

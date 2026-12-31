@@ -57,7 +57,7 @@ and yellow areas are flat terrain records drawn in their stored colour.
 
 ## During a mission
 
-**Alt+T**, LB+RB+Back on a gamepad or "Tactical map" in the menu opens the map
+**Esc** or Alt+T, Back on a gamepad, or "Tactical map" in the menu opens the map
 of the running mission. It shows the units your side knows about, where they
 are now. The mission stands still at first; `Esc` returns to the flight.
 
@@ -68,6 +68,7 @@ are now. The mission stands still at first; `Esc` returns to the flight.
 | `V`, "Look at it", double click on the picture | leave the map and watch the unit from outside |
 | `T`, "Take it over" | become the pilot of this friendly A-10; the simulator allows no other type |
 | `C`, "Cockpit" | back into your own aircraft, also in the menu |
+| `R`, `Q` | restart the mission / end it; both have to be pressed twice |
 | `N` | let the aircraft skip to its next waypoint |
 | `A` | its autopilot |
 | `F` | keep the unit in the centre |
@@ -75,6 +76,7 @@ are now. The mission stands still at first; `Esc` returns to the flight.
 The picture in the corner shows the selected unit from outside, your own
 aircraft from the cockpit. It moves to the other corner if the unit is under it,
 until you drag it to a place of your own.
+Once the mission is decided, "Mission won" or "Mission lost" stands at the top.
 When you leave the map you are back in the view you came from. Aircraft draw a
 trail of where they have been since the map was opened.
 

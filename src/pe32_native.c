@@ -1084,7 +1084,7 @@ static void __attribute__((stdcall, used)) event_hook(u32 a, u32 relock, u32 bas
         if (report) write_all(frame_fd, report, size * sizeof *report);
         const u32 *entries, *message = pe32_replay_step(sim_image, &entries, &size);
         if (message) {
-            write_all(frame_fd, message, 5 * sizeof *message);
+            write_all(frame_fd, message, REPLAY_HEAD * sizeof *message);
             write_all(frame_fd, entries, size * REPLAY_WORDS * sizeof *entries);
         }
     }

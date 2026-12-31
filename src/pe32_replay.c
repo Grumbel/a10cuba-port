@@ -5,6 +5,7 @@
 
 #include "host_input.h"
 #include "pe32_map.h"
+#include "pe32_wnd.h"
 
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -181,7 +182,7 @@ int pe32_replay_playing(void)
 
 const u32 *pe32_replay_step(u8 *image, const u32 **out, u32 *number)
 {
-    static u32 message[5] = {REPLAY_MESSAGE};
+    static u32 message[REPLAY_HEAD] = {REPLAY_MESSAGE};
     if (!installed || (!playing && count == REPLAY_LIMIT)) return 0;
     if (step != checked && step % REPLAY_CHECK_STEPS == 0) {
         const u32 *entry = due();
@@ -196,6 +197,7 @@ const u32 *pe32_replay_step(u8 *image, const u32 **out, u32 *number)
     message[2] = (u32)differs;
     message[3] = step;
     message[4] = sent;
+    message[5] = (u32)pe32_wnd_mission_result();
     *out = entries[sent];
     sent = count;
     return message;

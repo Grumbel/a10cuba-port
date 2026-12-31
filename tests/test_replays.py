@@ -54,8 +54,8 @@ while True:
     if paused: continue
     send(0xa10f0001, 640, 480, more=bytes(1024 + 640 * 480))
     rows = b"".join(struct.pack("<5I", step + i + 1, 32, step + i + 1, 0, 0) for i in range(10))
-    if "--record" in args: send(0xa10f0009, 10, 0, step + 10, step, more=rows)
-    elif "--replay-fd" in args: send(0xa10f0009, 0, 0, step + 10, 0)
+    if "--record" in args: send(0xa10f0009, 10, 0, step + 10, step, 1, more=rows)
+    elif "--replay-fd" in args: send(0xa10f0009, 0, 0, step + 10, 0, 0)
     step += 10
 """
 
@@ -109,6 +109,7 @@ class ReplayTest(unittest.TestCase):
         self.assertRegex(name, r"^\d{8}-\d{6}\.a10replay$")
         head, _, body = (self.replays / name).read_bytes().partition(b"\n\n")
         self.assertIn(b"mission 6\n", head)
+        self.assertIn(b"result 1\n", head)
         steps = int(re.search(rb"steps (\d+)", head)[1])
         self.assertEqual(len(body), 20 * steps)
         screen = re.search(rb"screen (\S+)", head)[1].decode()

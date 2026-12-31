@@ -39,7 +39,7 @@ the runner over the input pipe:
 | D-pad right | Right | 6 | 0 | F8 |
 | RT | Num0 (cannon) | `;` (chaff) | E (ECM) | - |
 | LT | Tab | `'` (flare) | Tab | - |
-| Back | Esc (map) | J | Backspace | live map |
+| Back | Esc (live map) | J | Backspace | live map |
 | Start | [menu](menu.md) | menu | menu | menu |
 | Stick clicks | - | - | Z / X | - |
 

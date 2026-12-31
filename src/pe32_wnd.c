@@ -426,19 +426,19 @@ static void dialog_activate(pe32_u32 hdlg, pe32_u32 id, pe32_u32 ctl)
     pe32_wnd_post(hdlg, WM_COMMAND, id, ctl);
 }
 
-/* The in-flight map (Esc) is a modeless dialog; show the native map for it
- * once and turn the answer into the dialog's own command. */
+/* The in-flight map is a modeless dialog. The host has a map of its own: tell it,
+ * and close this one. */
 static pe32_u32 pause_handled;
 static int peek_idle;
 static pe32_u32 menu_driven;
 
 /* The mission's outcome so far, from the object the original dialog asks. */
-static int mission_result(void)
+int pe32_wnd_mission_result(void)
 {
 #if defined(__i386__)
     const pe32_u8 *info = *(const pe32_u8 **)0x45c3e8;
     int state = info ? *(const int *)(info + 0x48) : 0;
-    return state == 1 ? UI_RESULT_WON : state == -1 ? UI_RESULT_LOST : 0;
+    return state == 1 || state == -1 ? state : 0;
 #else
     return 0;
 #endif
@@ -447,7 +447,6 @@ static int mission_result(void)
 static void pause_dialog_poll(void)
 {
     pe32_u32 hdlg = modal_dialog;
-    int r;
     if (!ui_hook || !hdlg || hdlg == pause_handled || !lookup(hdlg) ||
         !lookup(hdlg)->visible ||
         !dialog_has_id(hdlg, 1055) || !dialog_has_id(hdlg, 1020) ||
@@ -455,19 +454,10 @@ static void pause_dialog_poll(void)
         return;
     }
     pause_handled = hdlg;
-    r = ui_hook(UI_SCREEN_PAUSE_MAP, (mission_pick >= 0 ? mission_pick : 0) | mission_result());
-    if (r == 1) {
+    if (ui_hook(UI_SCREEN_PAUSE_MAP, 0) == UI_PAUSE_RESUME) {
         dialog_activate(hdlg, 1, 0);
-        lookup(hdlg)->visible = 0;      /* resumed: keys go back to the game */
+        lookup(hdlg)->visible = 0;      /* keys go back to the game */
         pause_handled = 0;
-    } else if (r == 1020 || r == 1055) {
-        pe32_wnd_post(hdlg, WM_COMMAND, (pe32_u32)r, 0);
-        if (r == 1020) {
-            pause_handled = 0;          /* back to the map after a reload */
-        } else {
-            menu_driven = 0;            /* the menu returns once the mission ends */
-            mission_choice = -1;        /* and the list tells the host */
-        }
     }
 }
 

@@ -20,6 +20,7 @@ struct live_info {
 
 struct live_plan {
     uint32_t done, speed, viewed;
+    int result;                 /* 1 the mission is won, -1 lost */
     uint32_t labels[LIVE_POINT_LIMIT];
     bool scripts;               /* the simulator can use the database of the plan */
     struct live_info units[LIVE_UNIT_LIMIT];

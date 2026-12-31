@@ -5,6 +5,7 @@
 
 #include "host_input.h"
 #include "pe32_replay.h"
+#include "pe32_wnd.h"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -387,6 +388,7 @@ const u32 *pe32_map_report(u8 *image, u32 *size)
     head[LIVE_SYMBOLS] = load(global(DATABASE) + 0x404);
     head[LIVE_SPEED] = *(const u16 *)(global(SIMINFO) + SIM_SPEED);
     head[LIVE_VIEWED] = viewed;
+    head[LIVE_RESULT] = (u32)pe32_wnd_mission_result();
     for (int i = 0; i < LIVE_POINT_LIMIT; ++i)
         head[LIVE_LABELS + i] = ((const u16 *)(sim + LABELS))[i];
     report_size = LIVE_HEAD;

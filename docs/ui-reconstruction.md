@@ -82,34 +82,22 @@ with the mission from its command line.
   after Unload. No copy of the fuel was found in the simulator's memory, so it
   may have no effect. It is shown but not editable. The quantities come from the table at `0x45cbd8`.
 
-**In-flight Esc map** (dialog 186, `ui_pause_map_screen`, screen id 3):
-native screen with the `144` frame, the `MISMAP<n>` bitmap and the
-MAPRELOAD / ENDMISSION / MAPOK (Resume) buttons. Keys: Left/Right switch the
-button, Space presses it (action on release), Enter acts at once, Esc asks to
-end the mission; a native Yes/No box (the text is string 6000) guards End
-Mission. Dragging on the map shows the compass heading; no distance because
-the map scale is unknown.
+**In-flight Esc map** (dialog 186): replaced by the
+[Tactical Map](tactical-map.md#during-a-mission) of the running mission, which can
+also restart or end it.
 
-How it is wired:
-
-- Esc makes the game create modeless dialog 186 and run its own PeekMessage
-  loop (no frames, no GetMessage). `pause_dialog_poll` in `pe32_wnd.c` asks the
-  host for screen 3 from that loop and translates the answer.
+- The host keeps `Esc` to itself. If the game gets it (as `WM_CHAR`), it
+  creates modeless dialog 186 and runs its own PeekMessage loop (no frames, no
+  GetMessage). Should that dialog ever appear, `pause_dialog_poll` in
+  `pe32_wnd.c` closes it and tells the host, which opens its map.
 - The game's own Resume (`OnOK`, 0x40fca0) compares `FromHandle(GetFocus())`
   with its button members, which this emulation never attaches (no
-  `GetDlgItem`/`SetWindowLong` calls happen in `WM_INITDIALOG`). Resume is
+  `GetDlgItem`/`SetWindowLong` calls happen in `WM_INITDIALOG`). Closing is
   therefore done by calling the game's routine 0x419cd0 (this = the global at
-  0x45da40, argument 1) directly. Reload and End Mission post `WM_COMMAND`
-  with 1020 / 1055, which the game handles normally.
-- `IsDialogMessageA` is implemented for the original dialogs (arrows/Tab move
-  focus, Space and Enter activate, Esc cancels) and `PeekMessage` now polls
-  input, so the keyboard works there too.
+  0x45da40, argument 1) directly.
 - After End Mission the host ends the runner and shows the start screen. A
   second mission in the same process crashes inside A10Sim.dll (0x1000e380
   reads an unset object table).
-- Once a mission is decided, `MAPWIN` or `MAPLOSE` (`MAPTWIN`, `MAPTLOSE` in
-  training) lies over the map, with black as the transparent colour. The state
-  is at `+0x48` of the object at `0x45c3e8`: 1 won, -1 lost. The runner adds
-  it to its request (`UI_RESULT_WON`, `UI_RESULT_LOST`). Tested by writing
-  the state into a running game; the sounds of the original are not played.
+- Whether the mission is decided is at `+0x48` of the object at `0x45c3e8`: 1
+  won, -1 lost. The runner reports it to the map and to recordings.
 - Dialog 219 (pause/score, RESUME 1087) is not handled natively yet.

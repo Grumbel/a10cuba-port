@@ -49,6 +49,7 @@ bool live_plan_read(struct live_plan *live, Plan *plan, int mission, const uint3
     live->done = words[LIVE_DONE];
     live->speed = words[LIVE_SPEED];
     live->viewed = words[LIVE_VIEWED];
+    live->result = (int32_t)words[LIVE_RESULT];
     /* The simulator adds names of its own at the end of the table. */
     live->scripts = words[LIVE_SYMBOLS] >= plan->nsymbols;
     memcpy(live->labels, words + LIVE_LABELS, sizeof live->labels);

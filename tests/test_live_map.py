@@ -36,7 +36,7 @@ done, viewed, speed, step, paused, shown = 0, 0, 1, 0, 0, 0
 words, orders, frame = [], [], 0
 def report():
     labels = [V1, V2] + list(range(SIZE + 2, SIZE + 48))
-    body = [done, SIZE + 50, speed, viewed] + labels
+    body = [done, SIZE + 50, speed, viewed, {result}] + labels
     for number, (name, flags, current, path) in units.items():
         x, y, z = places[number]
         body += [number, flags, 3 if number == 7 else 1, x, y, z, 16384, 0, 300, current,
@@ -64,6 +64,7 @@ def listen(wait):
         if not data: return False
         kind, a, b, c = struct.unpack("<4I", data)
         if kind == 9 and a == 1: paused, step = b, b == 2
+        if kind == 1 and a == 27: print("escape", b, file=log, flush=True)
         if kind == 9 and a == 3:
             shown = b
             print("map", b, file=log, flush=True)
@@ -101,7 +102,7 @@ while True:
 
 @unittest.skipUnless(HOST.is_file(), "requires SDL host")
 class LiveMapTest(unittest.TestCase):
-    def fly(self, script, late=0):
+    def fly(self, script, late=0, result=0, mission=5):
         """Returns the orders the simulator got."""
         with tempfile.TemporaryDirectory(prefix="a10 live ") as name:
             tmp = Path(name)
@@ -115,18 +116,18 @@ class LiveMapTest(unittest.TestCase):
             log, runner = tmp / "log", tmp / "runner"
             log.write_text("")
             runner.write_text(f"#!{sys.executable}\n" + SIMULATOR.format(
-                late=late, symbols=symbols, log=str(log)))
+                late=late, result=result & 0xffffffff, symbols=symbols, log=str(log)))
             runner.chmod(0o755)
             (tmp / "script").write_text(script)
-            result = subprocess.run(
+            done = subprocess.run(
                 [HOST, "--game-dir", game, "--runner", runner, "--no-qemu",
-                 "--mission", "5", "--screen", "1280x800", "--config-dir", tmp / "config",
+                 "--mission", str(mission), "--screen", "1280x800", "--config-dir", tmp / "config",
                  "--script", tmp / "script"],
                 env=dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy",
                          SDL_RENDER_DRIVER="software"),
                 capture_output=True, text=True, check=False, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.stdout = result.stdout
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.stdout = done.stdout
             return [line.split() for line in log.read_text().splitlines()]
 
     def test_edit_and_return(self):
@@ -191,6 +192,36 @@ class LiveMapTest(unittest.TestCase):
         got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey P\nkey Tab\nkey Tab\nkey Delete\nkey A\nkey N\n"
                        "wait 5\nkey Escape\nwait 5\nquit\nwait 3\nquit\n")
         self.assertEqual([line for line in got if line[0] == "order"], [])
+
+    def test_escape_opens_the_map(self):
+        # The game does not get the key, or it would open its own map.
+        for key in ("key Escape", "pad back"):
+            with self.subTest(key=key):
+                got = self.fly(f"wait 3\n{key}\nwait 20\nkey Escape\nwait 5\nquit\n")
+                self.assertEqual(got, [["map", "1"], ["map", "0"]])
+
+    def test_escape_in_an_arena_opens_the_menu(self):
+        # They have no map. Continue is the menu's first entry.
+        got = self.fly("wait 3\nkey Escape\nwait 5\nkey Return\nwait 3\nkey Escape\nwait 3\n"
+                       "key Escape\nwait 3\nquit\n", mission=17)
+        self.assertEqual(got, [])
+
+    def test_restart_and_end(self):
+        opened, closed = ["map", "1"], ["map", "0"]
+        # Asks first; anything else takes that back.
+        got = self.fly("wait 3\nkey Escape\nwait 20\nkey Q\nkey G\nkey Q\nkey R\nwait 3\nkey R\n"
+                       "wait 9\nkey Escape\nwait 20\nkey Q\nwait 2\nkey Q\nwait 9\nkey G\nwait 9\n")
+        self.assertEqual(got, 2 * [opened, closed])
+
+    def test_result(self):
+        with tempfile.TemporaryDirectory() as name:
+            shots = []
+            for result in (0, 1, -1):
+                shot = Path(name) / "shot.bmp"
+                self.fly(f"wait 3\nkey Escape\nwait 20\nkey P\nwait 9\nsnapshot {shot}\nwait 2\n"
+                         "quit\nwait 3\nquit\n", result=result)
+                shots.append(shot.read_bytes())
+            self.assertEqual(len(set(shots)), 3)
 
     def test_ending_while_the_map_is_open(self):
         self.fly("wait 3\nkey Alt+T\nwait 20\nkey Pause\nwait 3\nkey Escape\nwait 5\nquit\n"

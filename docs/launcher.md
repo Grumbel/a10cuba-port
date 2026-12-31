@@ -71,11 +71,11 @@ the unpacking and explains what is wrong with a file it cannot use.
   `a10cuba-native/ui` in XDG data). `--ui-dir DIR` (env `A10_CUBA_UI_DIR`)
   selects them. `--ui-snapshot FILE` saves the first native frame as BMP and exits.
 - Protocol: the runner writes a frame header with magic `0xa10f0002`
-  `{screen, arg}`; the host runs the screen and answers with input record
-  type 7 `{7, screen, value}` (-2: no native screen). Screen 3 is the in-flight
-  map. Screen 1 is the game's mission list: the mission is over, and the host
+  `{screen, arg}`. Screen 3 is the game's in-flight map: the host answers with
+  input record type 7 `{7, 3, 1}`, which closes it, and opens the Tactical Map.
+  Screen 1 is the game's mission list: the mission is over, and the host
   ends the runner instead of answering.
-  `--ui-demo SCREEN --mission N` runs screen 2 (weapons) or 3 without the game.
+  `--ui-demo SCREEN --mission N` runs screen 2 (weapons) without the game.
 - The host passes the weapons as `--loadout W,...,FUEL`: the global weapon ids
   of the 11 stations and the fuel. The runner writes them into the object at
   `0x461d50` of the exe when it picks the mission. The original weapons dialog

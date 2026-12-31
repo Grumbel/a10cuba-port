@@ -715,6 +715,11 @@ static void draw_still(SDL_Texture *still)
     SDL_SetRenderLogicalPresentation(app.renderer, w, h, mode);
 }
 
+void app_want_menu(void)
+{
+    menu_wanted = true;
+}
+
 void app_run_menu(void)
 {
     SDL_Texture *still = NULL;

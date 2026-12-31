@@ -21,6 +21,7 @@ enum live_head {
     LIVE_SYMBOLS,       /* size of the simulator's symbol table */
     LIVE_SPEED,         /* 1 normal, 2 triple */
     LIVE_VIEWED,        /* unit the player looks at, or 0 */
+    LIVE_RESULT,        /* 1 the mission is won, -1 lost, 0 neither yet */
     LIVE_LABELS,        /* the symbols V1, V2, ... that name the waypoints in a script */
     LIVE_HEAD = LIVE_LABELS + LIVE_POINT_LIMIT
 };

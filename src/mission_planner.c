@@ -39,6 +39,7 @@ typedef enum {
     DO_NONE, DO_MISSION, DO_UNIT, DO_POINT, DO_STEP, DO_TOGGLE, DO_NEW, DO_DELETE,
     DO_SAVE, DO_FLY, DO_ENEMIES, DO_GRID, DO_FOLLOW,
     DO_PAUSE, DO_SPEED, DO_VIEW, DO_COCKPIT, DO_NEXT, DO_AUTOPILOT, DO_TAKE_OVER, DO_PICTURE,
+    DO_RESTART, DO_END
 } Action;
 
 typedef struct {
@@ -78,6 +79,7 @@ typedef struct {
     struct live_plan now;
     uint32_t orders;            /* the count at which all of them are carried out */
     bool reported, edited, paused, follow;
+    Action asked;               /* DO_RESTART or DO_END was pressed once */
     Uint64 step_time;
     uint32_t edited_unit;
     /* The simulator's picture of the selected unit, in a corner of the map. */
@@ -1064,7 +1066,10 @@ static float draw_plan_buttons(Planner *p, float x, float y)
 static float draw_live_buttons(Planner *p, float x, float y)
 {
     color(p, 255, 255, 255);
+    if (p->now.result > 0) color(p, 120, 230, 120);
+    else if (p->now.result < 0) color(p, 255, 120, 100);
     text_draw(p->renderer, x, y + BUTTON / 2.0f, TEXT + 1, FONT_BOLD,
+              p->now.result > 0 ? "Mission won" : p->now.result < 0 ? "Mission lost" :
               p->paused ? "Live map, paused" : "Live map");
     button(p, x + 156, y, 88, "Picture", DO_PICTURE, NULL, 0, p->inset);
     button(p, x + 248, y, 104, "Cockpit", DO_COCKPIT, NULL, 0, false);
@@ -1074,6 +1079,11 @@ static float draw_live_buttons(Planner *p, float x, float y)
     button(p, x + 152, y, 60, "3\u00d7", DO_SPEED, NULL, 2, !p->paused && p->now.speed == 2);
     button(p, x + 216, y, 66, "Follow", DO_FOLLOW, NULL, 0, p->follow);
     button(p, x + 286, y, 66, "Grid", DO_GRID, NULL, 0, p->grid);
+    y += BUTTON + 6;
+    button(p, x, y, 174, p->asked == DO_RESTART ? "Restart: press again" : "Restart the mission",
+           DO_RESTART, NULL, 0, p->asked == DO_RESTART);
+    button(p, x + 178, y, 174, p->asked == DO_END ? "End: press again" : "End the mission",
+           DO_END, NULL, 0, p->asked == DO_END);
     return y + BUTTON + 14;
 }
 
@@ -1382,7 +1392,9 @@ static void press(Planner *p, const Button *b)
     PlanPath *path;
     struct live_info *info = info_of(p, p->unit);
     int32_t value = 0;
+    const Action asked = p->asked;
     p->message[0] = 0;
+    p->asked = DO_NONE;
     switch (b->action) {
     case DO_MISSION:
         select_mission(p, step_mission(p, p->mission, b->arg));
@@ -1477,6 +1489,16 @@ static void press(Planner *p, const Button *b)
     case DO_COCKPIT:
         commit(p);
         p->live->order(LIVE_COCKPIT, 0, 0, NULL, 0);
+        p->running = false;
+        p->chosen = true;
+        break;
+    case DO_RESTART:
+    case DO_END:
+        if (asked != b->action) {
+            p->asked = b->action;
+            break;
+        }
+        p->live->finish(b->action == DO_RESTART);
         p->running = false;
         p->chosen = true;
         break;
@@ -1709,6 +1731,8 @@ static void key_down(Planner *p, SDL_Keycode key, bool ctrl)
     case SDLK_C: b.action = live ? DO_COCKPIT : DO_NONE; break;
     case SDLK_T: b.action = live ? DO_TAKE_OVER : DO_NONE; break;
     case SDLK_P: b.action = live ? DO_PICTURE : DO_NONE; break;
+    case SDLK_R: b.action = live ? DO_RESTART : DO_NONE; break;
+    case SDLK_Q: b.action = live ? DO_END : DO_NONE; break;
     case SDLK_N: b.action = live ? DO_NEXT : DO_NONE; break;
     case SDLK_A: b.action = live ? DO_AUTOPILOT : DO_NONE; break;
     case SDLK_HOME: frame_mission(p); p->follow = false; return;

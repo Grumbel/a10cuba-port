@@ -77,6 +77,8 @@ bool app_has_script(void);
 void app_notice(const char *text);
 /* Open the port's menu if it was asked for. For the flight's loop. */
 void app_run_menu(void);
+/* Open it at the next app_run_menu. */
+void app_want_menu(void);
 /* The menu's pictures for the window, or 0 while it is closed. */
 int app_overlays(GlOverlay out[3]);
 void app_draw_overlays(void);   /* with the SDL renderer */

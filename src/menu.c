@@ -69,10 +69,9 @@ static const char *const keyboard[] = {
     "1 - 7\tviews",
     "Arrows\tlook around",
     "Ctrl\tcockpit hand",
-    "Esc\tmap",
+    "Esc, Alt+T\ttactical map",
     "",
     "Pause\tthis menu, also Alt+M",
-    "Alt+T\ttactical map",
     "Alt+S  Alt+L\tquick save, load",
     "Alt+Enter\tfull screen",
     "Ctrl+R\trecenter the headset",
@@ -80,7 +79,7 @@ static const char *const keyboard[] = {
 
 static const struct { unsigned char vk; const char *text; } actions[] = {
     {0x0d, "lock/release"}, {0x20, "brakes"}, {'G', "gear"}, {'M', "master arm"},
-    {0x1b, "map (Esc)"}, {0x26, "look up"}, {0x28, "look down"}, {0x25, "look left"},
+    {0x1b, "tactical map (Esc)"}, {0x26, "look up"}, {0x28, "look down"}, {0x25, "look left"},
     {0x27, "look right"}, {0x09, "next target"}, {0x60, "cannon"}, {'F', "flaps down"},
     {'D', "flaps up"}, {'C', "gun rate"}, {'A', "autopilot"}, {'J', "jettison"},
     {'1', "cockpit"}, {'2', "instruments"}, {'3', "chase view"}, {'6', "tower view"},

@@ -8,7 +8,7 @@
  * REPLAY_WORDS 32-bit words {step, kind, a, b, c}. The runner keeps the log and
  * sends new entries after each step of the simulator; for a replay it gets them
  * from --replay-fd. docs/recordings.md. No SDL or libc here. */
-enum { REPLAY_WORDS = 5, REPLAY_LIMIT = 200000, REPLAY_CHECK_STEPS = 100,
+enum { REPLAY_WORDS = 5, REPLAY_HEAD = 6, REPLAY_LIMIT = 200000, REPLAY_CHECK_STEPS = 100,
        REPLAY_STEPS_PER_SECOND = 20 };
 
 /* Kinds below these are records of host_input.h: the map, and its orders. */
@@ -20,7 +20,8 @@ enum replay_kind {
 };
 
 /* From the runner: {REPLAY_MESSAGE, entries, whether the replay has differed,
- * steps so far, number of the first entry}, then the entries. They replace what
+ * steps so far, number of the first entry, 1 for a mission won or -1 for one
+ * lost}, then the entries. They replace what
  * the host has from that number on, which is 0 after a saved state is loaded. */
 #define REPLAY_MESSAGE 0xa10f0009u
 
