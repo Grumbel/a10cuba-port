@@ -86,7 +86,12 @@ static const char *COCKPIT_FS =
     "  vec3 c;\n"
     "  if (uv.x < -1.5) c = colour * (0.95 + 0.2 * lit);\n"
     "  else if (uv.x >= 0.0) c = texture(panel, uv).rgb * colour * (0.96 + 0.1 * lit);\n"
-    "  else c = colour * (0.62 + 0.16 * n.y - 0.08 * n.z + 0.5 * lit) * gain + shift;\n"
+    "  else {\n"
+    "    vec3 to_eye = normalize(eye - pos);\n"
+    "    float shine = 0.10 * pow(max(dot(n, normalize(sun + to_eye)), 0.0), 20.0);\n"
+    "    float edge = 0.05 * pow(1.0 - max(dot(n, to_eye), 0.0), 3.0) * (0.6 + 0.4 * n.y);\n"
+    "    c = (colour * (0.62 + 0.16 * n.y - 0.08 * n.z + 0.5 * lit) + shine + edge) * gain + shift;\n"
+    "  }\n"
     "  frag_color = vec4(c * alpha, alpha);\n"
     "}\n";
 
@@ -187,27 +192,160 @@ static void cone(Verts *to, Vec3 a, Vec3 b, float ra, float rb, int sides, Vec3 
     }
 }
 
-/* A beam along a line of points. WIDE and THICK are half of its size, UP is
- * where its thickness goes. */
-static void beam(Verts *to, const Vec3 *points, int count, Vec3 up, float wide, float thick,
-                 Vec3 colour)
+/* Four corners in turn, the last two in the colour LOW. */
+static void shade(Verts *to, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 high, Vec3 low)
 {
-    Vec3 before[4];
-    for (int i = 0; i < count; ++i) {
-        Vec3 along = unit(plus(points[i < count - 1 ? i + 1 : i], points[i ? i - 1 : i], -1));
-        Vec3 side = unit(cross(along, up)), high = cross(side, along);
-        Vec3 now[4];
-        for (int k = 0; k < 4; ++k)
-            now[k] = plus(plus(points[i], side, k == 0 || k == 3 ? -wide : wide),
-                          high, k < 2 ? -thick : thick);
-        if (i) block(to, before, now, colour);
-        memcpy(before, now, sizeof before);
+    int first = to->count;
+    flat(to, a, b, c, d, high);
+    if (to->full) return;
+    to->data[first + 2].colour = to->data[first + 4].colour = to->data[first + 5].colour = low;
+}
+
+/* Around a rectangle with round corners. */
+enum { ROUND = 4, AROUND = 4 * (ROUND + 1) };
+
+static void corner(int i, float wide, float high, float r, float at[2], float normal[2])
+{
+    int k = i / (ROUND + 1) % 4;
+    float t = ((float)k + (float)(i % (ROUND + 1)) / ROUND) * SDL_PI_F / 2;
+    normal[0] = cosf(t), normal[1] = sinf(t);
+    at[0] = (k == 0 || k == 3 ? 1.0f : -1.0f) * (wide - r) + r * normal[0];
+    at[1] = (k < 2 ? 1.0f : -1.0f) * (high - r) + r * normal[1];
+}
+
+static void lid(Verts *to, const Vert ring[AROUND], Vec3 normal)
+{
+    for (int i = 1; i < AROUND - 1; ++i) {
+        Vert v[3] = {ring[0], ring[i], ring[i + 1]};
+        for (int k = 0; k < 3; ++k) v[k].normal = normal, put(to, v[k]);
     }
+}
+
+/* A place on the way of a bar. WIDE and HIGH are half of its size there, UP is
+ * where its height goes. */
+typedef struct { Vec3 at, up; float wide, high; } Knot;
+
+static void bar(Verts *to, const Knot *knots, int count, float round, Vec3 colour)
+{
+    Vert last[AROUND];
+    for (int i = 0; i < count; ++i) {
+        const Knot *k = &knots[i];
+        Vec3 along = unit(plus(knots[i < count - 1 ? i + 1 : i].at, knots[i ? i - 1 : i].at, -1));
+        Vec3 side = unit(cross(along, k->up)), up = cross(side, along);
+        Vert now[AROUND];
+        for (int j = 0; j < AROUND; ++j) {
+            float at[2], n[2];
+            corner(j, k->wide, k->high, fminf(round, fminf(k->wide, k->high)), at, n);
+            now[j] = (Vert){plus(plus(k->at, side, at[0]), up, at[1]),
+                            plus(plus(vec(0, 0, 0), side, n[0]), up, n[1]), -1, 0, colour};
+        }
+        for (int j = 0; i && j < AROUND; ++j) {
+            int next = (j + 1) % AROUND;
+            put_quad(to, last[j], last[next], now[next], now[j]);
+        }
+        if (i == 0) lid(to, now, plus(vec(0, 0, 0), along, -1));
+        if (i == count - 1) lid(to, now, along);
+        memcpy(last, now, sizeof last);
+    }
+}
+
+/* A box with round edges. */
+static void soft_box(Verts *to, float x0, float y0, float z0, float x1, float y1, float z1, float r,
+                     Vec3 colour)
+{
+    float wide = fabsf(x1 - x0) / 2, high = fabsf(y1 - y0) / 2, deep = fabsf(z1 - z0) / 2;
+    Vec3 middle = {(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2};
+    Vert last[AROUND];
+    r = fminf(r, fminf(wide, fminf(high, deep)));
+    for (int i = 0; i < 2 * (ROUND + 1); ++i) {
+        bool front = i > ROUND;
+        float t = ((float)(i % (ROUND + 1)) / ROUND - (front ? 0 : 1)) * SDL_PI_F / 2;
+        float less = r * (1 - cosf(t)), z = (front ? 1.0f : -1.0f) * (deep - r) + r * sinf(t);
+        Vert now[AROUND];
+        for (int j = 0; j < AROUND; ++j) {
+            float at[2], n[2];
+            corner(j, wide - less, high - less, r - less, at, n);
+            now[j] = (Vert){plus(middle, vec(at[0], at[1], z), 1),
+                            vec(n[0] * cosf(t), n[1] * cosf(t), sinf(t)), -1, 0, colour};
+        }
+        for (int j = 0; i && j < AROUND; ++j) {
+            int next = (j + 1) % AROUND;
+            put_quad(to, last[j], last[next], now[next], now[j]);
+        }
+        if (i == 0) lid(to, now, vec(0, 0, -1));
+        if (i == 2 * ROUND + 1) lid(to, now, vec(0, 0, 1));
+        memcpy(last, now, sizeof last);
+    }
+}
+
+/* Turned on a lathe: how far along the axis, and the radius there. Edges of
+ * more than 40 degrees stay sharp. */
+static void turned_shape(Verts *to, Vec3 from, Vec3 axis, const float (*shape)[2], int count, int sides,
+                         Vec3 colour)
+{
+    float n[32][2];
+    axis = unit(axis);
+    Vec3 right = unit(cross(fabsf(axis.y) < 0.9f ? vec(0, 1, 0) : vec(1, 0, 0), axis));
+    Vec3 up = cross(axis, right);
+    count = SDL_min(count, 32);
+    for (int i = 0; i < count - 1; ++i) {
+        float along = shape[i + 1][0] - shape[i][0], out = shape[i + 1][1] - shape[i][1];
+        float far = fmaxf(hypotf(along, out), 1e-9f);
+        n[i][0] = -out / far, n[i][1] = along / far;
+    }
+    for (int i = 0; i < count - 1; ++i) {
+        float end[2][2];
+        for (int e = 0; e < 2; ++e) {
+            int k = SDL_clamp(i + (e ? 1 : -1), 0, count - 2);
+            bool smooth = n[i][0] * n[k][0] + n[i][1] * n[k][1] > 0.766f;
+            for (int d = 0; d < 2; ++d) end[e][d] = n[i][d] + (smooth ? n[k][d] : 0);
+        }
+        Vert last[2];
+        for (int j = 0; j <= sides; ++j) {
+            float t = 2 * SDL_PI_F * (float)j / (float)sides;
+            Vec3 out = plus(plus(vec(0, 0, 0), right, cosf(t)), up, sinf(t));
+            Vert now[2];
+            for (int e = 0; e < 2; ++e)
+                now[e] = (Vert){plus(plus(from, axis, shape[i + e][0]), out, shape[i + e][1]),
+                                unit(plus(plus(vec(0, 0, 0), axis, end[e][0]), out, end[e][1])), -1, 0, colour};
+            if (j) put_quad(to, last[0], now[0], now[1], last[1]);
+            memcpy(last, now, sizeof last);
+        }
+    }
+}
+
+static void bolt(Verts *to, Vec3 at, Vec3 out, float r, Vec3 colour)
+{
+    const float shape[][2] = {{-0.002f, r}, {r * 0.25f, r}, {r * 0.5f, r * 0.75f}, {r * 0.55f, 0}};
+    turned_shape(to, at, out, shape, 4, 12, colour);
+}
+
+/* STEPS places from each point to the next, on a smooth line. */
+static Vec3 on_curve(const Vec3 *p, int count, int steps, int i)
+{
+    int k = SDL_min(i / steps, count - 2);
+    float t = (float)(i - k * steps) / (float)steps, t2 = t * t, t3 = t2 * t;
+    const float w[4] = {(-t3 + 2 * t2 - t) / 2, (3 * t3 - 5 * t2 + 2) / 2, (-3 * t3 + 4 * t2 + t) / 2,
+                        (t3 - t2) / 2};
+    Vec3 at = {0, 0, 0};
+    for (int j = 0; j < 4; ++j) at = plus(at, p[SDL_clamp(k + j - 1, 0, count - 1)], w[j]);
+    return at;
+}
+
+/* A round tube on a smooth line. */
+static void tube(Verts *to, const Vec3 *p, int count, float r, Vec3 colour)
+{
+    enum { STEPS = 6 };
+    Knot knots[64];
+    int all = SDL_min((count - 1) * STEPS + 1, 64);
+    for (int i = 0; i < all; ++i) knots[i] = (Knot){on_curve(p, count, STEPS, i), {0.02f, 1, 0.03f}, r, r};
+    bar(to, knots, all, r, colour);
 }
 
 /* ---- The cockpit without instruments --------------------------------------- */
 
-static const Vec3 FRAME = {0.25f, 0.21f, 0.185f}, DARK = {0.13f, 0.13f, 0.135f};
+static const Vec3 FRAME = {0.25f, 0.21f, 0.185f}, DARK = {0.13f, 0.13f, 0.135f},
+                  SEAL = {0.055f, 0.055f, 0.058f}, BOLT = {0.33f, 0.29f, 0.26f};
 static const float SILL = -0.27f, HALF = 0.42f, CONSOLE = -0.50f, INNER = 0.25f, END = 0.57f,
                    FLOOR = -1.02f;
 
@@ -217,53 +355,141 @@ static Vec3 arch(float angle, float z, float lean, float high)
     return vec(HALF * cosf(angle), SILL + high * sinf(angle), z - lean * sinf(angle));
 }
 
-static void add_arch(Verts *to, float z, float lean, float high, float wide)
+static Vec3 arch_out(float angle, float high)
 {
-    enum { PARTS = 28 };
-    Vec3 before[4];
+    return unit(vec(cosf(angle) / HALF, sinf(angle) / high, 0));
+}
+
+/* A hoop of the frame. OUT is how far its middle is from the arch. */
+static void add_arch(Verts *to, float z, float lean, float high, float out, float wide, float thick,
+                     float round, Vec3 colour)
+{
+    enum { PARTS = 72 };
+    Knot knots[PARTS + 1];
     for (int i = 0; i <= PARTS; ++i) {
-        float a = SDL_PI_F * (float)i / PARTS;
-        Vec3 p = arch(a, z, lean, high), out = unit(vec(cosf(a), sinf(a), 0));
-        Vec3 along = unit(vec(0, -lean * sinf(a), 1)), now[4];
-        for (int k = 0; k < 4; ++k)
-            now[k] = plus(plus(p, along, k == 0 || k == 3 ? -wide : wide), out, k < 2 ? 0 : 0.035f);
-        if (i) block(to, before, now, FRAME);
-        memcpy(before, now, sizeof before);
+        float a = -0.04f + (SDL_PI_F + 0.08f) * (float)i / PARTS;
+        Vec3 up = arch_out(a, high);
+        knots[i] = (Knot){plus(arch(a, z, lean, high), up, out), up, wide, thick};
     }
+    bar(to, knots, PARTS + 1, round, colour);
+}
+
+/* The frame of the canopy, or of the glass in front of it, with its bolts. */
+static void add_hoop(Verts *to, float z, float lean, float high, float wide)
+{
+    add_arch(to, z, lean, high, 0.013f, wide, 0.013f, 0.007f, FRAME);
+    for (int i = 0; i < 21; ++i) {
+        float a = SDL_PI_F * (0.045f + 0.91f * (float)i / 20);
+        Vec3 out = arch_out(a, high);
+        bolt(to, arch(a, z, lean, high), plus(vec(0, 0, 0), out, -1), 0.0036f, BOLT);
+    }
+}
+
+static const Vec3 RAIL[] = {{0.42f, -0.27f, -0.92f}, {0.42f, -0.27f, -0.42f}, {0.42f, -0.27f, 0.08f},
+                            {0.419f, -0.27f, 0.55f}, {0.388f, -0.264f, 0.97f}, {0.225f, -0.22f, 1.45f}};
+
+/* Along the edge of the cockpit, moved by IN and DOWN. */
+static void add_side_rail(Verts *to, float side, float in, float down, float wide, float high, float round,
+                          Vec3 colour)
+{
+    enum { STEPS = 8, COUNT = 5 * STEPS + 1 };
+    Knot knots[COUNT];
+    for (int i = 0; i < COUNT; ++i) {
+        Vec3 at = on_curve(RAIL, 6, STEPS, i);
+        knots[i] = (Knot){{side * (at.x - in), at.y - down, at.z}, {0, 1, 0}, wide, high};
+    }
+    bar(to, knots, COUNT, round, colour);
 }
 
 static void add_canopy(Verts *to)
 {
-    const Vec3 up = {0, 1, 0};
-    add_arch(to, 0.62f, 0.20f, 0.60f, 0.022f);
-    add_arch(to, -0.85f, -0.10f, 0.62f, 0.04f);
+    enum { POST = 24 };
+    const float BOW = 0.62f, LEAN_BACK = 0.20f, HIGH = 0.60f;
+    /* The canopy closes behind the bow of the windscreen, with a seal between
+     * them. */
+    add_hoop(to, BOW, LEAN_BACK, HIGH, 0.017f);
+    add_arch(to, BOW - 0.021f, LEAN_BACK, HIGH, 0.018f, 0.008f, 0.013f, 0.003f, SEAL);
+    add_hoop(to, BOW - 0.042f, LEAN_BACK, HIGH, 0.014f);
+    add_arch(to, BOW + 0.006f, LEAN_BACK, HIGH, 0.036f, 0.026f, 0.006f, 0.003f, SEAL);
+    add_hoop(to, -0.85f, -0.10f, 0.62f, 0.036f);
+    add_arch(to, -0.81f, -0.10f, 0.62f, 0.022f, 0.008f, 0.013f, 0.003f, SEAL);
     for (int s = -1; s <= 1; s += 2) {
         float x = (float)s;
-        /* Posts of the flat pane in front, and the rails of the canopy. */
-        const Vec3 post[2] = {{x*0.17f, 0.285f, 0.440f}, {x*0.215f, -0.215f, 1.42f}};
-        const Vec3 rail[4] = {{x*HALF, SILL, -0.86f}, {x*HALF, SILL, 0.62f},
-                              {x*0.40f, SILL + 0.005f, 0.95f}, {x*0.225f, -0.22f, 1.44f}};
-        beam(to, post, 2, up, 0.016f, 0.02f, FRAME);
-        beam(to, rail, 4, up, 0.026f, 0.017f, FRAME);
+        /* Posts of the flat pane in front. They grow wider where they meet
+         * the bow and the nose. */
+        const Vec3 high = {x*0.1685f, 0.306f, 0.405f}, low = {x*0.215f, -0.225f, 1.43f};
+        const Vec3 up = unit(vec(x*0.35f, 1, 0.45f));
+        Knot post[POST + 1], seal[POST + 1];
+        for (int i = 0; i <= POST; ++i) {
+            float t = (float)i / POST, near = expf(-t * 11) + 0.7f * expf(-(1 - t) * 9);
+            Vec3 at = plus(plus(vec(0, 0, 0), high, 1 - t), low, t);
+            post[i] = (Knot){at, up, 0.0125f + 0.013f * near, 0.015f};
+            seal[i] = (Knot){plus(plus(at, up, 0.012f), plus(low, high, -1), 0.045f * (1 - t)), up,
+                             0.0170f + 0.012f * near, 0.005f};
+        }
+        bar(to, post, POST + 1, 0.007f, FRAME);
+        bar(to, seal, POST + 1, 0.003f, SEAL);
+        for (int i = 1; i < 9; ++i) {
+            float t = (float)i / 9;
+            Vec3 side = unit(cross(plus(low, high, -1), up)), down = unit(cross(plus(low, high, -1), side));
+            if (down.y > 0) down = plus(vec(0, 0, 0), down, -1);
+            bolt(to, plus(plus(plus(vec(0, 0, 0), high, 1 - t), low, t), down, 0.0158f), down, 0.0032f, BOLT);
+        }
+        /* The rail of the canopy, its seal, and the sill with the hooks. */
+        add_side_rail(to, x, 0, 0, 0.025f, 0.017f, 0.009f, FRAME);
+        add_side_rail(to, x, -0.003f, 0.021f, 0.021f, 0.006f, 0.003f, SEAL);
+        add_side_rail(to, x, -0.004f, 0.036f, 0.030f, 0.011f, 0.007f, grey(0.30f));
+        for (int i = 0; i < 4; ++i) {
+            float z = -0.62f + 0.33f * (float)i;
+            soft_box(to, x*0.386f, SILL - 0.052f, z - 0.021f, x*0.41f, SILL - 0.022f, z + 0.021f, 0.004f, grey(0.36f));
+            soft_box(to, x*0.383f, SILL - 0.040f, z - 0.008f, x*0.40f, SILL - 0.004f, z + 0.008f, 0.003f, grey(0.48f));
+        }
+        for (int i = 0; i < 14; ++i)
+            bolt(to, vec(x*0.395f, SILL, -0.72f + 0.095f * (float)i), vec(-x, 0, 0), 0.0032f, BOLT);
+        /* Feet of the bow. */
+        soft_box(to, x*0.394f, SILL - 0.012f, BOW - 0.075f, x*0.446f, SILL + 0.030f, BOW + 0.030f, 0.009f, FRAME);
+        for (int k = 0; k < 2; ++k)
+            bolt(to, vec(x*0.394f, SILL + 0.013f, BOW - 0.055f + 0.065f * (float)k), vec(-x, 0, 0), 0.005f, BOLT);
         /* Handles on the bow. */
-        cone(to, vec(x*0.405f, -0.17f, 0.565f), vec(x*0.385f, -0.05f, 0.53f), 0.008f, 0.008f, 8, DARK);
-        /* Walls. */
-        flat(to, vec(x*HALF, SILL, -0.86f), vec(x*HALF, SILL, 0.95f),
-             vec(x*0.44f, CONSOLE - 0.02f, 0.95f), vec(x*0.44f, CONSOLE - 0.02f, -0.86f), grey(0.27f));
-        flat(to, vec(x*0.44f, CONSOLE, 0.40f), vec(x*0.44f, CONSOLE, 0.95f),
-             vec(x*0.44f, FLOOR, 0.95f), vec(x*0.44f, FLOOR, 0.40f), grey(0.20f));
-        flat(to, vec(x*HALF, SILL, 0.95f), vec(x*0.225f, -0.22f, 1.44f),
-             vec(x*0.225f, FLOOR, 1.44f), vec(x*0.44f, FLOOR, 0.95f), grey(0.16f));
+        Vec3 grip[7];
+        for (int i = 0; i < 7; ++i) {
+            static const float in[7] = {-0.004f, 0.016f, 0.023f, 0.024f, 0.023f, 0.016f, -0.004f};
+            float a = 0.17f + 0.045f * (float)i;
+            Vec3 at = plus(arch(a, BOW - 0.042f, LEAN_BACK, HIGH), arch_out(a, HIGH), -in[i]);
+            grip[i] = vec(at.x * x, at.y, at.z);
+        }
+        tube(to, grip, 7, 0.0065f, DARK);
+        /* Walls, darker to the floor. */
+        shade(to, vec(x*0.425f, SILL - 0.04f, -0.88f), vec(x*0.425f, SILL - 0.04f, 0.95f),
+              vec(x*0.44f, CONSOLE - 0.02f, 0.95f), vec(x*0.44f, CONSOLE - 0.02f, -0.88f),
+              grey(0.28f), grey(0.19f));
+        shade(to, vec(x*0.44f, CONSOLE, 0.40f), vec(x*0.44f, CONSOLE, 0.95f),
+              vec(x*0.44f, FLOOR, 0.95f), vec(x*0.44f, FLOOR, 0.40f), grey(0.19f), grey(0.10f));
+        shade(to, vec(x*0.425f, SILL - 0.02f, 0.93f), vec(x*0.225f, -0.23f, 1.44f),
+              vec(x*0.225f, FLOOR, 1.44f), vec(x*0.44f, FLOOR, 0.95f), grey(0.16f), grey(0.09f));
         for (int i = 0; i < 5; ++i) {
             float z = -0.60f + 0.30f * (float)i;
-            box(to, x*0.425f, SILL - 0.01f, z - 0.01f, x*0.442f, CONSOLE, z + 0.01f, grey(0.31f));
+            soft_box(to, x*0.416f, CONSOLE - 0.01f, z - 0.011f, x*0.45f, SILL - 0.035f, z + 0.011f, 0.004f, grey(0.30f));
+            for (int k = 0; k < 2; ++k)
+                bolt(to, vec(x*0.416f, CONSOLE + 0.03f + 0.13f * (float)k, z), vec(-x, 0, 0), 0.003f, grey(0.42f));
+            /* Clamps of the cables. */
+            soft_box(to, x*0.396f, -0.376f, z - 0.006f, x*0.420f, -0.332f, z + 0.006f, 0.004f, grey(0.38f));
         }
-        cone(to, vec(x*0.405f, -0.33f, -0.80f), vec(x*0.405f, -0.33f, 0.72f), 0.008f, 0.008f, 8,
-             grey(0.18f));
+        /* Cables sag between the clamps. */
+        for (int k = 0; k < 2; ++k) {
+            Vec3 cable[10];
+            for (int i = 0; i < 10; ++i)
+                cable[i] = vec(x*0.407f, (k ? -0.364f : -0.345f) - (i & 1 ? 0 : 0.004f + 0.003f * (float)k),
+                               -0.75f + 0.15f * (float)i);
+            tube(to, cable, 10, k ? 0.006f : 0.0085f, grey(k ? 0.10f : 0.15f));
+        }
     }
-    /* The deck below the windscreen. */
+    /* The deck below the windscreen, and the lower frame of its flat pane. */
     flat(to, vec(-0.26f, -0.24f, 0.93f), vec(0.26f, -0.24f, 0.93f),
          vec(0.225f, -0.23f, 1.44f), vec(-0.225f, -0.23f, 1.44f), DARK);
+    const Knot nose[2] = {{{-0.23f, -0.222f, 1.44f}, {0, 1, 0}, 0.018f, 0.014f},
+                          {{0.23f, -0.222f, 1.44f}, {0, 1, 0}, 0.018f, 0.014f}};
+    bar(to, nose, 2, 0.008f, FRAME);
 }
 
 static void knob(Verts *to, float x, float y, float z, float r)
@@ -293,33 +519,36 @@ static void add_consoles(Verts *to)
         float x = (float)s;
         flat(to, vec(x*INNER, CONSOLE, -0.45f), vec(x*0.44f, CONSOLE, -0.45f),
              vec(x*0.44f, CONSOLE, END), vec(x*INNER, CONSOLE, END), grey(0.36f));
-        flat(to, vec(x*INNER, CONSOLE, -0.45f), vec(x*INNER, CONSOLE, END),
-             vec(x*INNER, FLOOR, END), vec(x*INNER, FLOOR, -0.45f), grey(0.25f));
-        /* Under the panel, below what the pilot sees of it. */
-        flat(to, vec(x*INNER, CONSOLE, END), vec(x*0.44f, CONSOLE, END),
-             vec(x*0.44f, -0.70f, 0.72f), vec(x*INNER, -0.70f, 0.72f), grey(0.30f));
-        beam(to, (const Vec3[2]){{x*INNER, CONSOLE, -0.45f}, {x*INNER, CONSOLE, END}}, 2,
-             vec(0, 1, 0), 0.006f, 0.005f, grey(0.46f));
+        shade(to, vec(x*INNER, CONSOLE, -0.45f), vec(x*INNER, CONSOLE, END),
+              vec(x*INNER, FLOOR, END), vec(x*INNER, FLOOR, -0.45f), grey(0.25f), grey(0.12f));
+        /* The end in front, below the panel. */
+        shade(to, vec(x*INNER, CONSOLE, END), vec(x*0.44f, CONSOLE, END),
+              vec(x*0.44f, FLOOR, END), vec(x*INNER, FLOOR, END), grey(0.20f), grey(0.10f));
+        const Knot edge[5] = {{{x*INNER, CONSOLE, -0.45f}, {0, 1, 0}, 0.007f, 0.006f},
+                              {{x*INNER, CONSOLE, END - 0.012f}, {0, 1, 0}, 0.007f, 0.006f},
+                              {{x*(INNER + 0.004f), CONSOLE, END - 0.003f}, {0, 1, 0}, 0.007f, 0.006f},
+                              {{x*(INNER + 0.013f), CONSOLE, END}, {0, 1, 0}, 0.007f, 0.006f},
+                              {{x*0.44f, CONSOLE, END}, {0, 1, 0}, 0.007f, 0.006f}};
+        bar(to, edge, 5, 0.005f, grey(0.42f));
     }
     for (size_t i = 0; i < SDL_arraysize(plates); ++i) {
         float x0 = 0.268f, x1 = 0.418f, side = plates[i].side;
         float z0 = plates[i].z0, z1 = plates[i].z1, top = CONSOLE + 0.006f;
-        box(to, side * x0, CONSOLE, z0, side * x1, top, z1, grey(0.23f));
+        soft_box(to, side * x0, CONSOLE - 0.002f, z0, side * x1, top, z1, 0.0025f, grey(0.23f));
         for (int k = 0; k < 4; ++k)
-            cone(to, vec(side * (k & 1 ? x0 + 0.007f : x1 - 0.007f), top, k & 2 ? z0 + 0.007f : z1 - 0.007f),
-                 vec(side * (k & 1 ? x0 + 0.007f : x1 - 0.007f), top + 0.0015f,
-                     k & 2 ? z0 + 0.007f : z1 - 0.007f), 0.0035f, 0.003f, 8, grey(0.5f));
+            bolt(to, vec(side * (k & 1 ? x0 + 0.007f : x1 - 0.007f), top, k & 2 ? z0 + 0.007f : z1 - 0.007f),
+                 vec(0, 1, 0), 0.0035f, grey(0.5f));
         for (int k = 0; k < 12; ++k) {
             float x = side * (x0 + (x1 - x0) * (0.16f + 0.227f * (float)(k % 4)));
             float z = z1 - (z1 - z0) * (0.2f + 0.3f * (float)(k / 4));
             if (plates[i].what[k] == 'k') knob(to, x, top, z, 0.0085f);
             else if (plates[i].what[k] == 't') toggle(to, x, top, z, (k * 7 + (int)i) % 3 != 0);
-            else box(to, x - 0.011f, top, z - 0.007f, x + 0.011f, top + 0.004f, z + 0.007f,
-                     (k + i) % 3 ? grey(0.12f) : vec(0.32f, 0.10f, 0.09f));
+            else soft_box(to, x - 0.011f, top - 0.001f, z - 0.007f, x + 0.011f, top + 0.004f, z + 0.007f, 0.0015f,
+                          (k + i) % 3 ? grey(0.12f) : vec(0.32f, 0.10f, 0.09f));
         }
     }
     /* Throttles. */
-    box(to, -0.418f, CONSOLE, 0.13f, -0.268f, CONSOLE + 0.03f, 0.42f, grey(0.20f));
+    soft_box(to, -0.418f, CONSOLE - 0.01f, 0.13f, -0.268f, CONSOLE + 0.03f, 0.42f, 0.008f, grey(0.20f));
     for (int k = 0; k < 2; ++k) {
         float x = -0.325f - 0.034f * (float)k;
         box(to, x - 0.004f, CONSOLE + 0.03f, 0.15f, x + 0.004f, CONSOLE + 0.031f, 0.40f, grey(0.05f));
@@ -332,21 +561,35 @@ static void add_stick_and_seat(Verts *to)
 {
     flat(to, vec(-0.44f, FLOOR, -0.9f), vec(0.44f, FLOOR, -0.9f), vec(0.44f, FLOOR, 1.44f),
          vec(-0.44f, FLOOR, 1.44f), grey(0.17f));
-    flat(to, vec(-0.45f, FLOOR, 1.42f), vec(0.45f, FLOOR, 1.42f), vec(0.45f, -0.23f, 1.42f),
-         vec(-0.45f, -0.23f, 1.42f), grey(0.10f));
+    flat(to, vec(-0.45f, FLOOR, 1.42f), vec(0.45f, FLOOR, 1.42f), vec(0.45f, -0.32f, 1.42f),
+         vec(-0.45f, -0.32f, 1.42f), grey(0.09f));
+    flat(to, vec(-0.225f, -0.32f, 1.42f), vec(0.225f, -0.32f, 1.42f), vec(0.225f, -0.23f, 1.42f),
+         vec(-0.225f, -0.23f, 1.42f), grey(0.09f));
     for (int s = -1; s <= 1; s += 2)
         flat(to, vec((float)s * 0.45f, FLOOR, 0.68f), vec((float)s * 0.45f, FLOOR, 1.44f),
-             vec((float)s * 0.45f, -0.23f, 1.44f), vec((float)s * 0.45f, -0.23f, 0.68f), grey(0.13f));
+             vec((float)s * 0.45f, -0.32f, 1.44f), vec((float)s * 0.45f, -0.32f, 0.68f), grey(0.13f));
     /* Behind the seat. */
-    box(to, -0.44f, FLOOR, -0.87f, 0.44f, SILL - 0.05f, -0.46f, grey(0.20f));
+    soft_box(to, -0.44f, FLOOR, -0.87f, 0.44f, SILL - 0.05f, -0.46f, 0.02f, grey(0.20f));
     for (int s = -1; s <= 1; s += 2) {
         float x = (float)s;
         /* Sides of the seat with their handles. */
-        box(to, x*0.205f, -0.80f, -0.34f, x*0.235f, -0.585f, 0.16f, grey(0.24f));
-        cone(to, vec(x*0.22f, -0.59f, 0.10f), vec(x*0.22f, -0.54f, 0.155f), 0.009f, 0.009f, 10,
-             vec(0.75f, 0.62f, 0.08f));
+        soft_box(to, x*0.205f, -0.82f, -0.34f, x*0.235f, -0.585f, 0.16f, 0.010f, grey(0.24f));
+        const Vec3 handle[4] = {{x*0.22f, -0.60f, 0.085f}, {x*0.22f, -0.565f, 0.105f},
+                                {x*0.22f, -0.545f, 0.135f}, {x*0.22f, -0.585f, 0.150f}};
+        tube(to, handle, 4, 0.007f, vec(0.75f, 0.62f, 0.08f));
+        /* Belts over the edge of the cushion. */
+        const Knot belt[5] = {{{x*0.19f, -0.66f, -0.22f}, {0, 1, 0}, 0.021f, 0.003f},
+                              {{x*0.165f, -0.652f, -0.12f}, {0, 1, 0}, 0.021f, 0.003f},
+                              {{x*0.13f, -0.644f, -0.02f}, {0, 1, 0}, 0.021f, 0.003f},
+                              {{x*0.10f, -0.646f, 0.06f}, {0, 1, 0}, 0.021f, 0.003f},
+                              {{x*0.09f, -0.656f, 0.10f}, {0, 1, 0}, 0.021f, 0.003f}};
+        bar(to, belt, 5, 0.002f, grey(0.30f));
+        soft_box(to, x*0.065f, -0.66f, 0.085f, x*0.115f, -0.642f, 0.125f, 0.004f, grey(0.50f));
     }
-    box(to, -0.205f, -0.78f, -0.30f, 0.205f, -0.66f, 0.17f, SEAT);
+    /* The cushion has a seam in the middle. */
+    soft_box(to, -0.205f, -0.78f, -0.30f, -0.001f, -0.65f, 0.17f, 0.022f, SEAT);
+    soft_box(to, 0.001f, -0.78f, -0.30f, 0.205f, -0.65f, 0.17f, 0.022f, SEAT);
+    soft_box(to, -0.20f, -0.79f, -0.30f, 0.20f, -0.675f, 0.155f, 0.02f, plus(vec(0, 0, 0), SEAT, 0.7f));
 }
 
 /* Turned to the left and back, in radians. */
@@ -364,24 +607,38 @@ static void add_held(Verts *to, const float held[VR_CONTROLS])
     for (int k = 0; k < 2; ++k) {
         /* The outer one is the left one. */
         float x = -0.325f - 0.034f * (float)(1 - k), z = 0.27f + 0.082f * held[CONTROL_THROTTLE_LEFT + k];
-        cone(to, vec(x, CONSOLE + 0.02f, z), vec(x, CONSOLE + 0.10f, z + 0.02f), 0.005f, 0.005f, 8, grey(0.5f));
-        const Vec3 low[4] = {{x-0.014f, CONSOLE+0.095f, z-0.008f}, {x+0.014f, CONSOLE+0.095f, z-0.008f},
-                             {x+0.014f, CONSOLE+0.095f, z+0.048f}, {x-0.014f, CONSOLE+0.095f, z+0.048f}};
-        const Vec3 high[4] = {{x-0.012f, CONSOLE+0.150f, z+0.010f}, {x+0.012f, CONSOLE+0.150f, z+0.010f},
-                              {x+0.012f, CONSOLE+0.142f, z+0.055f}, {x-0.012f, CONSOLE+0.142f, z+0.055f}};
-        block(to, low, high, grey(0.15f));
+        const Vec3 arm[3] = {{x, CONSOLE + 0.015f, z}, {x, CONSOLE + 0.06f, z + 0.010f}, {x, CONSOLE + 0.105f, z + 0.024f}};
+        tube(to, arm, 3, 0.0052f, grey(0.5f));
+        int first = to->count;
+        soft_box(to, x - 0.0145f, -0.028f, -0.026f, x + 0.0145f, 0.030f, 0.026f, 0.010f, grey(0.15f));
+        soft_box(to, x - 0.0125f, -0.030f, -0.018f, x + 0.0125f, 0.039f, 0.012f, 0.009f, grey(0.17f));
+        for (int i = 0; i < 2; ++i)
+            bolt(to, vec(x - 0.0145f, 0.012f - 0.022f * (float)i, 0.002f), vec(-1, 0, 0), 0.0055f, grey(0.32f));
+        for (int i = first; i < to->count && !to->full; ++i) {
+            to->data[i].at = plus(vec(0, CONSOLE + 0.122f, z + 0.030f), lean(to->data[i].at, 0, -0.25f), 1);
+            to->data[i].normal = lean(to->data[i].normal, 0, -0.25f);
+        }
     }
     for (int s = -1; s <= 1; s += 2) {
         float x = (float)s, z = -0.05f * held[CONTROL_RUDDER] * x;
-        box(to, x*0.07f, -0.90f, 1.02f + z, x*0.17f, -0.76f, 1.04f + z, grey(0.22f));
-        cone(to, vec(x*0.12f, -0.83f, 1.03f + z), vec(x*0.12f, -0.70f, 1.35f), 0.01f, 0.01f, 8, grey(0.25f));
+        soft_box(to, x*0.07f, -0.92f, 1.02f + z, x*0.17f, -0.77f, 1.045f + z, 0.010f, grey(0.17f));
+        for (int i = 0; i < 4; ++i)
+            soft_box(to, x*0.08f, -0.905f + 0.034f * (float)i, 1.013f + z, x*0.16f, -0.891f + 0.034f * (float)i,
+                     1.03f + z, 0.004f, grey(0.12f));
+        cone(to, vec(x*0.12f, -0.83f, 1.03f + z), vec(x*0.12f, -0.70f, 1.35f), 0.01f, 0.01f, 10, grey(0.20f));
     }
     /* Stick: the column and the grip, which leans forward, turn on the floor. */
     int first = to->count;
-    cone(to, vec(0, FLOOR + 0.10f, 0.47f), vec(0, -0.60f, 0.40f), 0.016f, 0.014f, 14, grey(0.33f));
-    cone(to, vec(0, -0.605f, 0.40f), vec(0, -0.590f, 0.40f), 0.028f, 0.024f, 16, grey(0.12f));
-    cone(to, vec(0, -0.590f, 0.40f), vec(0, -0.490f, 0.415f), 0.017f, 0.020f, 16, grey(0.14f));
-    cone(to, vec(0, -0.495f, 0.413f), vec(0, -0.465f, 0.405f), 0.024f, 0.021f, 16, grey(0.17f));
+    static const float column[][2] = {{0, 0.017f}, {0.28f, 0.0145f}, {0.31f, 0.0145f}, {0.31f, 0.020f}, {0.322f, 0.022f},
+                                      {0.334f, 0.020f}, {0.334f, 0}};
+    static const float hand[][2] = {{0, 0.024f}, {0.006f, 0.029f}, {0.013f, 0.028f}, {0.020f, 0.0185f}, {0.045f, 0.0175f},
+                                    {0.070f, 0.0195f}, {0.090f, 0.0190f}, {0.104f, 0.0200f}, {0.116f, 0.0235f},
+                                    {0.128f, 0.0245f}, {0.136f, 0.0225f}, {0.141f, 0.017f}, {0.142f, 0}};
+    turned_shape(to, vec(0, FLOOR + 0.10f, 0.47f), vec(0, 0.32f, -0.07f), column, 7, 24, grey(0.33f));
+    turned_shape(to, vec(0, -0.607f, 0.40f), vec(0, 1, 0.10f), hand, 13, 32, grey(0.14f));
+    /* Trigger and side button. */
+    soft_box(to, -0.005f, -0.515f, 0.425f, 0.005f, -0.488f, 0.442f, 0.004f, grey(0.30f));
+    bolt(to, vec(-0.021f, -0.495f, 0.408f), vec(-1, 0.2f, -0.3f), 0.005f, grey(0.45f));
     cone(to, vec(0.008f, -0.466f, 0.402f), vec(0.008f, -0.458f, 0.399f), 0.005f, 0.006f, 10,
          vec(0.62f, 0.10f, 0.08f));
     cone(to, vec(-0.009f, -0.466f, 0.402f), vec(-0.009f, -0.459f, 0.399f), 0.006f, 0.005f, 10,
@@ -394,7 +651,14 @@ static void add_held(Verts *to, const float held[VR_CONTROLS])
     }
     /* Its boot stays on the floor. */
     Vec3 top = plus(pivot, lean(vec(0, 0.10f, 0), side, back), 1);
-    cone(to, vec(0, FLOOR, 0.47f), top, 0.075f, 0.03f, 20, DARK);
+    float folds[14][2];
+    float tall = hypotf(hypotf(top.x, top.z - 0.47f), top.y - FLOOR);
+    for (int i = 0; i < 14; ++i) {
+        float t = (float)i / 13;
+        folds[i][0] = tall * t;
+        folds[i][1] = 0.078f - 0.052f * t + (i & 1 ? 0.0045f : -0.002f);
+    }
+    turned_shape(to, vec(0, FLOOR, 0.47f), plus(top, vec(0, FLOOR, 0.47f), -1), folds, 14, 32, DARK);
 }
 
 /* The back of the seat. The game's view to the rear leaves it out, as it would
@@ -403,11 +667,24 @@ static void add_seat_back(Verts *to)
 {
     for (int s = -1; s <= 1; s += 2) {
         float x = (float)s;
-        box(to, x*0.15f, -0.55f, -0.40f, x*0.20f, 0.10f, -0.33f, grey(0.24f));
+        /* Rails, wings of the head rest and the belts for the shoulders. */
+        soft_box(to, x*0.175f, -0.80f, -0.455f, x*0.225f, 0.17f, -0.40f, 0.008f, grey(0.24f));
+        for (int i = 0; i < 9; ++i)
+            bolt(to, vec(x*0.20f, -0.52f + 0.08f * (float)i, -0.40f), vec(0, 0, 1), 0.005f, grey(0.40f));
+        soft_box(to, x*0.115f, -0.05f, -0.40f, x*0.165f, 0.15f, -0.27f, 0.016f, grey(0.20f));
+        const Knot belt[5] = {{{x*0.07f, -0.03f, -0.255f}, {0, 0.3f, 1}, 0.021f, 0.003f},
+                              {{x*0.075f, -0.10f, -0.262f}, {0, 0, 1}, 0.021f, 0.003f},
+                              {{x*0.09f, -0.25f, -0.265f}, {0, 0, 1}, 0.021f, 0.003f},
+                              {{x*0.115f, -0.42f, -0.268f}, {0, 0, 1}, 0.021f, 0.003f},
+                              {{x*0.14f, -0.60f, -0.272f}, {0, 0, 1}, 0.021f, 0.003f}};
+        bar(to, belt, 5, 0.002f, grey(0.32f));
+        soft_box(to, x*0.063f, -0.29f, -0.27f, x*0.117f, -0.25f, -0.255f, 0.004f, grey(0.52f));
     }
-    box(to, -0.205f, -0.70f, -0.38f, 0.205f, -0.08f, -0.30f, SEAT);
-    box(to, -0.12f, -0.09f, -0.37f, 0.12f, 0.16f, -0.24f, DARK);
-    box(to, -0.24f, -0.80f, -0.46f, 0.24f, 0.24f, -0.38f, grey(0.24f));
+    soft_box(to, -0.19f, -0.72f, -0.40f, 0.19f, -0.42f, -0.27f, 0.035f, SEAT);
+    soft_box(to, -0.185f, -0.43f, -0.40f, 0.185f, -0.11f, -0.27f, 0.035f, SEAT);
+    soft_box(to, -0.105f, -0.075f, -0.38f, 0.105f, 0.135f, -0.255f, 0.030f, DARK);
+    soft_box(to, -0.16f, -0.80f, -0.45f, 0.16f, 0.20f, -0.37f, 0.014f, grey(0.21f));
+    soft_box(to, -0.13f, 0.16f, -0.47f, 0.13f, 0.225f, -0.36f, 0.020f, grey(0.26f));
 }
 
 /* ---- The instrument panel -------------------------------------------------- */

@@ -905,6 +905,11 @@ the look of the game: brown frames, grey panels, white knobs.
 * Stick, pedals and throttles (`add_held`) stand as the game has them: signed
   bytes of the aircraft, roll +0x23c, pitch +0x23e, rudder +0x240, and one for
   each engine at +0x2c3 and +0x2d5. The autopilot moves some of them, too.
+* Frames, walls, seat and controls are made of a few round shapes: `bar` (a
+  profile with round corners along a line), `soft_box`, `turned_shape` and
+  `tube`. The bow of the windscreen and that of the canopy are two hoops with a
+  seal between them; the posts grow wider at both ends; the rail lies on a sill
+  with hooks. These have a soft shine from the sun.
 * Side consoles and seat are only to look at. The game has no instruments there.
 * An eye of 2160x2160 takes 0.6 ms more on a Radeon RX 6700.
 * Eyes are drawn with four samples per pixel (`vr-smooth-edges`), at no
