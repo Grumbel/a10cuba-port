@@ -48,6 +48,8 @@ struct CockpitGl {
     bool horizon;
     float pitch, roll, pitch_by, roll_by;
     Vec3 sky, ground;
+    bool counted;
+    float drums[VR_DRUMS], drums_by[VR_DRUMS];
 };
 
 static const char *COCKPIT_VS =
@@ -828,6 +830,20 @@ static Vec3 of_picture(uint32_t rgb)
 }
 
 /* Before take_needles, which starts the time again. */
+static void take_drums(struct CockpitGl *c, const GlPanel *panel)
+{
+    float part = turned(c);
+    for (int i = 0; panel->drums && i < VR_DRUMS; ++i) {
+        float now = (float)SDL_clamp(panel->drums[i], 0, 999999) / (i <= DRUM_FUEL ? 10 : 1), at = c->drums[i] + part * c->drums_by[i];
+        float by = remainderf(now - at, 100000);
+        /* One that jumps does not turn for long. */
+        if (!c->counted || panel->still || fabsf(by) > 1000) at = now, by = 0;
+        c->drums[i] = at;
+        c->drums_by[i] = by;
+    }
+    c->counted = panel->drums != NULL;
+}
+
 static void take_horizon(struct CockpitGl *c, const GlPanel *panel)
 {
     bool known = panel->horizon && panel->horizon[0];
@@ -1163,6 +1179,130 @@ static void add_horizon(Verts *to, const Panel *p, const struct CockpitGl *c)
             add_bar(to, p, wing[bars[i][0]], wing[bars[i][1]], (float)s, white);
 }
 
+/* ---- Counters -------------------------------------------------------------- */
+
+/* The middle of the first digit of each window; the next is 14 to the right. */
+static const struct { float x, y; int which, first, count; } WINDOWS[] = {
+    {768.7f, 806, DRUM_ALTITUDE, 4, 5}, {1015, 1118, DRUM_FUEL, 4, 5},
+    {347.7f, 914.5f, DRUM_ROUNDS, 3, 4}, {505.3f, 1158, DRUM_CHAFF, 2, 3},
+    {645.8f, 1158, DRUM_FLARES, 2, 3}, {41, 1110.5f, DRUM_RIPPLE, 1, 1}, {67, 1110.5f, DRUM_RIPPLE, 0, 1},
+    {429, 1110.5f, DRUM_INTERVAL, 1, 1}, {455, 1110.5f, DRUM_INTERVAL, 0, 1},
+    {583, 1165, DRUM_RELEASE, 1, 1}, {609, 1165, DRUM_RELEASE, 0, 1},
+};
+/* Half of a window, and from one digit to the next one below. */
+static const float WINDOW_WIDE = 6, WINDOW_HIGH = 8.2f, NEXT_DIGIT = 17;
+
+/* Strokes from place to place, x and y from the middle, as the game's digits
+ * look. */
+static const signed char DIGITS[10][36] = {
+#define END 99, 99
+#define UP 98, 98
+    {-3,-6, 3,-6, 4,-4, 4,4, 3,6, -3,6, -4,4, -4,-4, -3,-6, END},
+    {-2,-4, 0,-6, 0,6, UP, -2,6, 2,6, END},
+    {-4,-4, -3,-6, 3,-6, 4,-4, 4,-2, -4,4, -4,6, 4,6, END},
+    {-4,-4, -3,-6, 3,-6, 4,-4, 4,-2, 2,0, -1,0, UP, 2,0, 4,2, 4,4, 3,6, -3,6, -4,4, END},
+    {2,6, 2,-6, -4,2, 4,2, END},
+    {4,-6, -4,-6, -4,-1, 2,-1, 4,1, 4,4, 3,6, -3,6, -4,4, END},
+    {4,-5, 2,-6, -2,-6, -4,-4, -4,4, -3,6, 3,6, 4,4, 4,1, 3,-1, -4,-1, END},
+    {-4,-6, 4,-6, 4,-4, -1,2, -1,6, END},
+    {3,0, 4,-2, 4,-4, 3,-6, -3,-6, -4,-4, -4,-2, -3,0, 3,0, 4,2, 4,4, 3,6, -3,6, -4,4, -4,2, -3,0, END},
+    {-4,5, -2,6, 2,6, 4,4, 4,-4, 3,-6, -3,-6, -4,-4, -4,-1, -3,1, 4,1, END},
+#undef END
+#undef UP
+};
+
+/* On a drum: it stands out in the middle of its window. */
+static Vert drum_vert(const Panel *p, float x, float y, float dy, float base, Vec3 colour)
+{
+    float t = dy / WINDOW_HIGH;
+    Vert v = art_vert(p, x, y + dy, base + 0.0010f - 0.0009f * t * t, 1);
+    v.u = -2;
+    v.colour = plus(vec(0, 0, 0), colour, 1 - (t > 0 ? 0.50f : 0.28f) * t * t);
+    v.normal = unit(plus(v.normal, vec(0, 1, 0), -0.8f * t));
+    return v;
+}
+
+static void add_digit(Verts *to, const Panel *p, float x, float y, float base, int digit, float down, Vec3 colour)
+{
+    const signed char *at = DIGITS[digit];
+    const float wide = 0.62f;
+    for (; at[0] != 99 && at[2] != 99; at += 2) {
+        if (at[0] == 98 || at[2] == 98) continue;
+        float x0 = at[0], y0 = (float)at[1] + down, dx = at[2] - x0, dy = (float)at[3] + down - y0;
+        float first = 0, last = 1, far = hypotf(dx, dy);
+        for (int s = -1; s <= 1; s += 2) {
+            /* Only what is in the window. */
+            float a = (float)s * y0 - WINDOW_HIGH, b = (float)s * dy;
+            if (b > 0) last = fminf(last, -a / b);
+            else if (b < 0) first = fmaxf(first, -a / b);
+            else if (a > 0) last = -1;
+        }
+        if (first >= last) continue;
+        float ex = dx / far * wide, ey = dy / far * wide;
+        int count = 1 + (int)(fabsf(dy) * (last - first) / 3);
+        Vert before[2];
+        for (int i = 0; i <= count; ++i) {
+            float t = first + (last - first) * (float)i / (float)count;
+            /* Strokes overlap a little at the corners. */
+            float more = i == 0 ? -0.5f : i == count ? 0.5f : 0, cx = x + x0 + dx * t + ex * more;
+            float cy = SDL_clamp(y0 + dy * t + ey * more, -WINDOW_HIGH, WINDOW_HIGH);
+            Vert now[2] = {drum_vert(p, cx - ey, y, cy + ex, base + 0.0002f, colour),
+                           drum_vert(p, cx + ey, y, cy - ex, base + 0.0002f, colour)};
+            if (i) put_quad(to, before[0], now[0], now[1], before[1]);
+            memcpy(before, now, sizeof before);
+        }
+    }
+}
+
+/* A bar of the frame of a window, between two corners. */
+static void add_rail(Verts *to, const Panel *p, float x0, float y0, float x1, float y1, float base, float level)
+{
+    Vert low[4], high[4];
+    const float at[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+    for (int i = 0; i < 4; ++i) {
+        low[i] = art_vert(p, at[i][0], at[i][1], base, level * 0.55f);
+        high[i] = art_vert(p, at[i][0], at[i][1], base + 0.0013f, level);
+        low[i].u = high[i].u = -2;
+    }
+    put_quad(to, high[0], high[1], high[2], high[3]);
+    for (int i = 0; i < 4; ++i) put_quad(to, low[i], low[(i + 1) % 4], high[(i + 1) % 4], high[i]);
+}
+
+static void add_counters(Verts *to, const Panel *p, const struct CockpitGl *c)
+{
+    enum { ROWS = 6 };
+    for (size_t i = 0; i < SDL_arraysize(WINDOWS); ++i) {
+        float x = WINDOWS[i].x, y = WINDOWS[i].y, base = dial_height(x, y);
+        float value = c->drums[WINDOWS[i].which] + turned(c) * c->drums_by[WINDOWS[i].which];
+        value = fmodf(value + 100000, 100000);
+        float right = x + 14 * (float)(WINDOWS[i].count - 1) + 7, high = WINDOW_HIGH;
+        add_rail(to, p, x - 9, y - high - 2, right + 2, y - high, base, 0.36f);
+        add_rail(to, p, x - 9, y + high, right + 2, y + high + 2, base, 0.62f);
+        add_rail(to, p, x - 9, y - high, x - 6, y + high, base, 0.46f);
+        add_rail(to, p, right - 1, y - high, right + 2, y + high, base, 0.54f);
+        for (int k = 0; k < WINDOWS[i].count; ++k, x += 14) {
+            if (k) add_rail(to, p, x - 8, y - high, x - 6, y + high, base, 0.32f);
+            Vert last[2];
+            for (int row = 0; row <= ROWS; ++row) {
+                float dy = high * (2 * (float)row / ROWS - 1);
+                Vert now[2] = {drum_vert(p, x - WINDOW_WIDE, y, dy, base, grey(0.58f)),
+                               drum_vert(p, x + WINDOW_WIDE, y, dy, base, grey(0.58f))};
+                if (row) put_quad(to, last[0], last[1], now[1], now[0]);
+                memcpy(last, now, sizeof last);
+            }
+            /* A drum turns while the one to its right goes from 9 to 0. */
+            int one = 1;
+            for (int n = WINDOWS[i].first - k; n > 0; --n) one *= 10;
+            float whole = floorf(value / (float)one), rest = value - whole * (float)one;
+            float turn = fmaxf(0, rest - (float)(one - 1));
+            for (int n = 0; n < 2; ++n)
+                if (n == 0 || turn > 0)
+                    add_digit(to, p, x, y, base, (int)fmodf(whole + (float)n, 10),
+                              ((float)n - turn) * NEXT_DIGIT, c->needle_colour);
+        }
+    }
+}
+
 /* ---- Drawing --------------------------------------------------------------- */
 
 int cockpit_gl_open(GlView *v)
@@ -1231,6 +1371,7 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     for (int i = 0; i < panel->width * panel->height; i += 7)
         hash = (hash ^ (panel->pixels[i] >> 24 == 255)) * 16777619u;
     c->texture = panel->texture ? panel->texture : own_texture(v, panel);
+    take_drums(c, panel);
     take_horizon(c, panel);
     take_needles(c, panel);
     take_switches(c, panel);
@@ -1271,6 +1412,7 @@ static void draw_needles(GlView *v)
     float art = (float)c->width / ART_WIDTH, part = turned(c);
     Panel p = {.c = c, .art = art, .size = DISTANCE / (float)c->focal * art};
     if (c->horizon) add_horizon(&to, &p, c);
+    if (c->counted) add_counters(&to, &p, c);
     for (int i = 0; i < c->needle_count; ++i)
         if (c->needles[i].length)
             add_needle(&to, &p, &c->needles[i], c->from[i] + part * c->by[i], c->needle_colour);

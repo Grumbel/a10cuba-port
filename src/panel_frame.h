@@ -18,7 +18,8 @@ enum { PANEL_COLUMNS, PANEL_ROWS,
                          * less where that view begins (pe32_panel.h) */
        PANEL_SWITCHES,  /* shorts */
        PANEL_HORIZON = PANEL_SWITCHES + VR_SWITCHES / 2,    /* 4 shorts */
-       PANEL_HEAD = PANEL_HORIZON + 2 };
+       PANEL_DRUMS = PANEL_HORIZON + 2,
+       PANEL_HEAD = PANEL_DRUMS + VR_DRUMS };
 enum { PANEL_WORD_LIMIT = PANEL_HEAD + 3 * VR_NEEDLES + (VR_PANEL_HEIGHT + 31) / 32 +
                           VR_WIDTH / 2 * VR_PANEL_HEIGHT };
 

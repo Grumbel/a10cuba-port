@@ -37,11 +37,15 @@ static const u32 LINES[] = {0x4cc46, 0x4ccad, 0x4ceb4, 0x4d132, 0x4d39e}, PLACES
 enum { LAMP_CLASS = 0x9b7b8, STATE = 8 };
 /* The ball of the horizon, and what it was last drawn for. */
 enum { BALL = 0x13aa, BALL_ART = 0x12, BALL_PITCH = 0x2a, BALL_ROLL = 0x2c };
+/* Counters: the height in tenths, the call that gives the fuel gauge its total,
+ * and shorts of the aircraft, the last one a byte, in the order of vr_protocol.h. */
+enum { HEIGHT = 0x28, FUEL_CALL = 0xd698, FUEL = 0x4e730 };
+static const u16 COUNTS[] = {0x226, 0x22e, 0x230, 0x21a, 0x21c, 0x232};
 static const u16 SWITCHES[] = {0x5b6, 0x5ee, 0x65e, 0x67a, 0x6b2};
 
 static struct {
     int hidden;                 /* in our picture. -1: this cannot be done */
-    int count;
+    int count, fuel;
     const u8 *objects[VR_NEEDLES];
     struct vr_needle list[VR_NEEDLES];
 } needles;
@@ -131,6 +135,13 @@ static void __attribute__((cdecl)) line(u32 pixels, u32 pitch, u32 x0, u32 y0, u
         ((drawer)(whole.image + LINE))(pixels, pitch, x0, y0, x1, y1);
 }
 
+static void __attribute__((thiscall)) fuel(u8 *gauge, u32 left, u32 right, u32 total)
+{
+    typedef void (__attribute__((thiscall)) *method)(u8 *, u32, u32, u32);
+    if (gauge >= whole.panel && gauge < whole.panel + PANEL_BYTES) needles.fuel = (int)total;
+    ((method)(whole.image + FUEL))(gauge, left, right, total);
+}
+
 static int calls(const u8 *at, const u8 *target)
 {
     return at[0] == 0xe8 && load(at + 1) == (u32)target - (u32)(at + 5);
@@ -144,6 +155,8 @@ static void install_needles(u8 *image)
         if (load(image + TURNS[i].slot) != (u32)(image + TURNS[i].method)) return;
     for (u32 i = 0; i < 5; ++i) if (!calls(image + LINES[i], image + LINE)) return;
     for (u32 i = 0; i < 2; ++i) if (!calls(image + PLACES[i], image + PLACE)) return;
+    if (!calls(image + FUEL_CALL, image + FUEL)) return;
+    store(image + FUEL_CALL + 1, (u32)fuel - (u32)(image + FUEL_CALL + 5));
     for (u32 i = 0; i < 4; ++i) store(image + TURNS[i].slot, (u32)turns[i]);
     for (u32 i = 0; i < 5; ++i) store(image + LINES[i] + 1, (u32)line - (u32)(image + LINES[i] + 5));
     for (u32 i = 0; i < 2; ++i) store(image + PLACES[i] + 1, (u32)place - (u32)(image + PLACES[i] + 5));
@@ -349,6 +362,13 @@ int pe32_panel_get(struct pe32_panel_view *view)
     view->horizon[1] = (short)load16(whole.panel + BALL + BALL_PITCH);
     view->horizon[2] = (short)load16(whole.panel + BALL + BALL_ROLL);
     view->horizon[3] = 0;
+    int height = (int)load(whole.aircraft + HEIGHT) % 1000000;
+    view->drums[DRUM_ALTITUDE] = height < 0 ? height + 1000000 : height;
+    view->drums[DRUM_FUEL] = needles.fuel;
+    for (u32 i = 0; i < sizeof COUNTS / 2; ++i) {
+        const u8 *at = whole.aircraft + COUNTS[i];
+        view->drums[DRUM_ROUNDS + i] = COUNTS[i] == 0x232 ? (signed char)*at : load16(at);
+    }
     for (int i = 0; i < needles.count; ++i)
         needles.list[i].length = (short)(load16(needles.objects[i] + SHOWN) ?
                                          load16(needles.objects[i] + LENGTH) : 0);

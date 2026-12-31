@@ -891,6 +891,12 @@ the look of the game: brown frames, grey panels, white knobs.
   360°). As in the game (0x77940, 0x78b40) 45° of pitch are the radius of the
   ball, there is a mark every 10°, and the ring around it only rolls. Sky and
   ground are the colours 0xe0 and 0xe4. The airplane stands before it.
+* The counters are drums with digits of our own (`WINDOWS`, `DIGITS`). They
+  roll between two steps of the game, each while the one to its right goes from
+  9 to 0. The values are from the aircraft: height at +0x28 in tenths, rounds
+  +0x226, chaff +0x22e, flares +0x230, ripple +0x21a and +0x21c, release +0x232.
+  The total of the fuel, in tenths, is the third argument of the call at
+  0xd698.
 * White knobs that never move are in `GRIPS`.
 * `add_surroundings` joins the panel with the walls and the rails: a round lip
   along the glare shield without the steps of its pixels, boards at both sides
@@ -987,7 +993,7 @@ effects need more flight testing.
   renderer](#scene-renderer) draws the world from sky to ground, the
   canopy and the HUD. Still to do:
   - [x] Needles of our own.
-  - [ ] Cockpit instruments: drums and lamps of our own.
+  - [ ] Cockpit instruments: lamps and labels of the weapon stations of our own.
   - [ ] Stick and throttles of the [cockpit in 3D](#the-cockpit-in-3d) that
     move.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and

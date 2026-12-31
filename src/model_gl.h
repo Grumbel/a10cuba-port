@@ -62,6 +62,7 @@ typedef struct {
     uint32_t needle_colour;
     const short *switches;      /* VR_SWITCHES of them */
     const short *horizon;       /* 4, as in vr_protocol.h */
+    const int *drums;           /* VR_DRUMS of them */
     uint32_t sky, ground;       /* colours of that */
 } GlPanel;
 void gl_flight_panel(GlView *view, const GlPanel *panel);

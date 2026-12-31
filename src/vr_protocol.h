@@ -34,6 +34,10 @@ struct vr_needle { short x, y, dx, dy, inner, length; };
 enum { SWITCH_HUD_MODE, SWITCH_RELEASE_MODE, SWITCH_FUEL_DOOR, SWITCH_GUN_RATE, SWITCH_MASTER_ARM,
        VR_SWITCHES = 6 };
 
+/* Counters. The altitude, without its millions, and the fuel are in tenths. */
+enum { DRUM_ALTITUDE, DRUM_FUEL, DRUM_ROUNDS, DRUM_CHAFF, DRUM_FLARES, DRUM_RIPPLE,
+       DRUM_INTERVAL, DRUM_RELEASE, VR_DRUMS };
+
 struct vr_mailbox {
     unsigned state;
     struct vr_eye eyes[2];
@@ -55,6 +59,7 @@ struct vr_mailbox {
     int want_needles, needle_count;
     struct vr_needle needles[VR_NEEDLES];
     short switches[VR_SWITCHES];
+    int drums[VR_DRUMS];
     short horizon[4];           /* whether known, pitch, roll (65536 for 360 degrees), 0 */
 };
 

@@ -386,6 +386,15 @@ class SceneTests(unittest.TestCase):
                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
             pictures = [picture(path)[1] for path in paths]
 
+        # The counter has 1350 rounds. A little above the middle a 1 has a
+        # stroke in the middle, a 3 at the right, a 5 at the left, a 0 at both.
+        digits = []
+        for middle in (580, 603, 626, 648):
+            strokes = [min(pictures[0](x, 957)) > 190 for x in range(middle - 10, middle + 11)]
+            digits.append((any(strokes[:7]), any(strokes[8:13]), any(strokes[14:])))
+        self.assertEqual(digits, [(False, True, False), (False, False, True),
+                                  (True, False, False), (True, False, True)])
+
         def changed(first, xs):
             places = [(x, y) for y in range(960, 1040, 2) for x in xs]
             return sum(max(abs(a - b) for a, b in zip(pictures[first](*p), pictures[first + 1](*p))) > 40
