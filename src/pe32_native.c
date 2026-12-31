@@ -1347,6 +1347,7 @@ static void __attribute__((fastcall)) stereo_prepare(u8 *renderer)
         copy_bytes(stereo.centre, pose + 0x14, sizeof stereo.centre);
         int delta[3];
         if (vr) {
+            if (!stereo.second_pass) copy_bytes((u8 *)vr->base, pose + 2, sizeof vr->base);
             vr_rotate(pose, delta);
         }
         for (int i = 0; i < 3; ++i) {
@@ -1417,6 +1418,7 @@ static void __attribute__((fastcall)) vr_shell(u8 *model)
         if (shell && model == (u8 *)read32(stereo.image + 0xb1208)) model = shell;
         u8 *pose = stereo.image + 0xb1920;
         int delta[3];
+        if (!stereo.second_pass) pe32_scene_shell(model, pose + 2);
         vr_rotate(pose, delta);
         for (int i = 0; i < 3; ++i) write32(pose + 20 + i * 4, delta[i]);
     }

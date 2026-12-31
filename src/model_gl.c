@@ -1331,17 +1331,57 @@ static void flight_scene(GlView *v, const GlMesh *gpu, int width, int height,
     v->gl.Disable(GL_DEPTH_TEST);
 }
 
-int gl_flight_eye(GlView *v, int width, int height, const unsigned char *palette,
-                  const uint32_t *words, unsigned count)
+/* The colour that distant things fade to, as in the shader. */
+static void flight_air(GlView *v, const unsigned char *palette, const uint32_t *words)
 {
-    if (flight_mesh(v, &v->stream, width, height, words, count, LAYER_FIRST, LAYER_END) != 0)
+    float day = flight_daylight(words);
+    v->air = (Vec3){0.50f * day, 0.70f * day, 0.92f * day};
+    if (v->sky_index >= 0) {
+        const unsigned char *c = palette + 4 * v->sky_index;
+        v->air = (Vec3){c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f};
+    }
+}
+
+static int flight_eye(GlView *v, int width, int height, const unsigned char *palette,
+                      const uint32_t *words, unsigned count, int end)
+{
+    if (flight_mesh(v, &v->stream, width, height, words, count, LAYER_FIRST, end) != 0)
         return -1;
+    flight_air(v, palette, words);
     v->gl.Viewport(0, 0, width, height);
     v->gl.ClearColor(0, 0, 0, 1);
     v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     flight_scene(v, &v->stream, width, height, palette, words, true, true);
     flight_end(v);
     return gl_ok(v, "flight eye");
+}
+
+int gl_flight_eye(GlView *v, int width, int height, const unsigned char *palette,
+                  const uint32_t *words, unsigned count)
+{
+    return flight_eye(v, width, height, palette, words, count, LAYER_END);
+}
+
+int gl_flight_backdrop(GlView *v, int width, int height, const unsigned char *palette,
+                       const uint32_t *words, unsigned count)
+{
+    return flight_eye(v, width, height, palette, words, count, LAYER_WORLD);
+}
+
+int gl_flight_scene_eye(GlView *v, int width, const GlEye *eye)
+{
+    gl_bind_vao(v);
+    int result = scene_gl_draw_eye(v, width, eye, v->air);
+    flight_end(v);
+    return result;
+}
+
+void gl_flight_scene_camera(const GlView *v, float rows[9], float air[3])
+{
+    scene_gl_camera(v, rows);
+    air[0] = v->air.x;
+    air[1] = v->air.y;
+    air[2] = v->air.z;
 }
 
 void gl_flight_overlay(GlView *v, const GlOverlay *overlays, int count)
@@ -1412,6 +1452,11 @@ void gl_flight_use_scene(GlView *v, bool on)
     v->scene_on = on;
 }
 
+bool gl_flight_has_scene(const GlView *v)
+{
+    return v->scene_on;
+}
+
 /* Sky and ground of the game, the world by scene_gl.c, and the cockpit's
  * frame of the game over it. */
 static int world_scene(GlView *v, int width, int height, const unsigned char *palette,
@@ -1420,15 +1465,10 @@ static int world_scene(GlView *v, int width, int height, const unsigned char *pa
     if (flight_mesh(v, &v->front, width, height, words, count, LAYER_SHELL, LAYER_END) != 0 ||
         flight_mesh(v, &v->stream, width, height, words, count, LAYER_FIRST, LAYER_WORLD) != 0)
         return -1;
-    float day = flight_daylight(words);
-    Vec3 air = {0.50f * day, 0.70f * day, 0.92f * day};     /* as in the shader */
-    if (v->sky_index >= 0) {
-        const unsigned char *c = palette + 4 * v->sky_index;
-        air = (Vec3){c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f};
-    }
+    flight_air(v, palette, words);
     flight_scene(v, &v->stream, width, height, palette, words, true, false);
     v->gl.Clear(GL_DEPTH_BUFFER_BIT);
-    if (scene_gl_draw(v, width, height, words, air) != 0) return -1;
+    if (scene_gl_draw(v, width, height, words, v->air) != 0) return -1;
     v->gl.Clear(GL_DEPTH_BUFFER_BIT);
     flight_scene(v, &v->front, width, height, palette, words, true, false);
     return 0;

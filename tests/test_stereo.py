@@ -41,6 +41,9 @@ class StereoTests(unittest.TestCase):
                 # A software eye or a GL-only desktop can look very similar.
                 for eye in (0, 1):
                     self.assertRegex(result.stderr, rb"VR eye %d: .*OpenGL polygons" % eye)
+            if "--new-renderer" in args:
+                for eye in (0, 1):
+                    self.assertRegex(result.stderr, rb"VR eye %d: .*\(scene\)" % eye)
             data = path.read_bytes()
         start, = struct.unpack_from("<I", data, 10)
         width, height, _, bits = struct.unpack_from("<iiHH", data, 18)
@@ -58,6 +61,15 @@ class StereoTests(unittest.TestCase):
     def test_vr_opengl_views(self):
         self.check_vr_views("--opengl")
 
+    def test_vr_scene_views(self):
+        # The game's cockpit is too large. Ours is a third of it, so that the
+        # dashboard is where the panel is and the arch in front of both.
+        arch, panel = self.check_vr_views("--new-renderer")
+        far, same = self.check_vr_views("--opengl")
+        self.assertAlmostEqual(panel, same, delta=1)
+        self.assertAlmostEqual(arch, 3 * far, delta=4)
+        self.assertGreater(arch, panel)
+
     def check_vr_views(self, *options):
         def preview(pose, mirror):
             return self.eyes("--vr-sim", pose, *options, "--vr-mirror", mirror,
@@ -68,11 +80,10 @@ class StereoTests(unittest.TestCase):
                         if row[4*x:4*x+4] != row[4*x-4:4*x])
 
         left, right = preview("0,0,0", "2d")
-        # A nearby panel has more disparity than the arch above it.
-        arch = first_change(left[160], 40, 130) - first_change(right[160], 40, 130)
+        arch = first_change(left[160], 40, 170) - first_change(right[160], 40, 170)
         panel = first_change(left[600], 210, 290) - first_change(right[600], 210, 290)
         self.assertGreater(arch, 0)
-        self.assertGreater(panel, arch)
+        self.assertGreater(panel, 0)
         # Looking right moves the blue attitude indicator out of the centre.
         def blue_pixels(rows):
             return sum(row[x] > 180 and row[x+2] < 80
@@ -81,12 +92,16 @@ class StereoTests(unittest.TestCase):
         self.assertGreater(blue_pixels(left), 100)
         turned, _ = preview("55,-10,0", "both")
         self.assertEqual(blue_pixels(turned), 0)
+        return arch, panel
 
     def test_vr_high_resolution(self):
         self.check_vr_high_resolution("--original")
 
     def test_vr_opengl_high_resolution(self):
         self.check_vr_high_resolution("--opengl")
+
+    def test_vr_scene_high_resolution(self):
+        self.check_vr_high_resolution("--new-renderer")
 
     def check_vr_high_resolution(self, *options):
         pair = self.eyes(*options, "--vr-sim", "0,0,0,2160x2360", size=(2160, 2360),

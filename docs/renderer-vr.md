@@ -344,8 +344,7 @@ nix run .#a10cuba -- --mission 1 --screen 1920x1080
 ```
 
 The [scene renderer](#scene-renderer) builds on this path and is the default
-where OpenGL 3.3 is available; `--opengl` selects this path alone, and the
-headset always uses it. `--original` or the menu
+where OpenGL 3.3 is available; `--opengl` selects this path alone. `--original` or the menu
 selects the game's own spans. The runner is always started with `--opengl`
 and stops capturing polygons when the host sends option 2 (`src/host_input.h`).
 
@@ -741,6 +740,21 @@ image to the requested output while preserving the field of view.
   the tint bit at `+0x92` identifies the HUD glass. The host draws the
   live panel 75 cm ahead, approximates the tint and projects additional
   markings over the forward view at optical infinity.
+* With the [scene renderer](#scene-renderer) the polygon streams of the eyes
+  only supply sky, hills and ground. The host draws the world and the
+  cockpit's shell straight into the swapchain image for the pose of that
+  headset frame (`gl_flight_scene_eye`), without rounding, so the canopy moves
+  with the panel. In the older paths each eye moves in steps of a camera unit
+  (30 mm) and only with the game's 20 frames per second; that was the wobble
+  of the cockpit. The sky's picture can be a frame older than the scene. The
+  mailbox has the camera it was drawn with (`base`), and the host turns it to
+  the camera of the scene. Where it does not reach, the colour of the haze
+  shows.
+* The shell `a10cpito4` spans 2293 units, the A-10 seen from outside 574,
+  which is 17.5 m and right. So the game's cockpit is four times too large,
+  which only two eyes can see. At a quarter of its size the dashboard would
+  be 57 cm ahead and the panel, at 75 cm, seem to lie behind it. The host
+  draws the shell at a third: dashboard 76 cm, arch about 47 cm ahead.
 * For every valid headset frame the host projects the latest eye images
   into the runtime's asymmetric frusta at the recommended swapchain sizes.
   Rotation since the game draw is applied before submission. The
@@ -777,10 +791,13 @@ proximity sensor.
 The initial headset path worked on hardware. Live SteamVR resolution
 changes, comfort, panel distance and aircraft scale still need hardware
 testing. This path targets the main
-single-window cockpit. The panel is flat, and the world and canopy have
-the game's integer position precision. Translation updates with each
-new pair. A fast turn can expose the edge of the last image before
-the next one arrives. Other view modes, targeting symbology and special
+single-window cockpit. The panel is flat, and with `--opengl`
+and `--original` the world and canopy have the game's integer position
+precision and move with each new pair. A fast turn can expose the edge of
+the last image, with the scene renderer that of the sky, before the next one
+arrives. The scene renderer was only run with `--vr-sim`: moving the head
+in 6 mm steps moves canopy and panel evenly, and an eye of 2160x2160 takes
+about 1 ms on a Radeon RX 6700. Other view modes, targeting symbology and special
 effects need more flight testing.
 
 ## Options for stereo
@@ -806,13 +823,6 @@ effects need more flight testing.
 
 ## TODO for the OpenGL renderer
 
-- [ ] Investigate VR cockpit wobble. `vr_transform` rounds each eye's
-  translation independently to whole camera units (30.48 mm at the
-  current scale). The instrument panel retains fractional positions.
-  Trace the canopy vertices before projection and try drawing the shell
-  in OpenGL with the latest floating-point eye poses. Check that slow
-  head movements keep the canopy aligned with the panel and preserve
-  eye separation.
 - [ ] Fully reverse engineer and document the game's data formats.
   Mesh LODs, face lists, footer colours, the A-10 damage meshes, the
   control-surface vertex classes and the landing-gear parts are decoded
@@ -825,8 +835,8 @@ effects need more flight testing.
 - [ ] Rebuild the entire renderer in OpenGL. The [scene
   renderer](#scene-renderer) draws terrain, objects, shadows and markings.
   Still to do:
-  - [ ] Draw both eyes with it, with head poses from display time.
-  - [ ] Sky, hills, ground plane and canopy without the polygon stream.
+  - [ ] Sky, hills and ground plane without the polygon stream, and on the
+    desktop the canopy.
   - [ ] Cockpit instruments and HUD.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour. Interpolate object transforms between simulation updates for

@@ -46,7 +46,7 @@ static int usage(const char *program, int status)
             "                     lines). The game supports up to 2040 columns.\n"
             "  --scale N          window size 640x480 * N (default 2)\n"
             "  --new-renderer     draw the world from its meshes in OpenGL 3.3 (default\n"
-            "                     where available; the headset uses --opengl)\n"
+            "                     where available)\n"
             "  --opengl           draw the polygons that the game selects in OpenGL\n"
             "  --original         the game's own 3D view\n"
             "  --stereo           side-by-side views (default 1280x480, scale 1)\n"

@@ -160,6 +160,7 @@ struct GlView {
     GlMesh stream, front;
     struct SceneGl *scene;      /* scene_gl.c */
     bool scene_on;
+    Vec3 air;                   /* the colour of the distance */
     unsigned rgb_prog;
     int u_rgb_gain, u_rgb_shift;
     Mesh frame;
@@ -209,6 +210,10 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count);
 /* Draw into the current framebuffer, over a cleared depth buffer. The view is
  * the head of a polygon stream (live_frame.h). AIR is the colour of the haze. */
 int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view, Vec3 air);
+/* The same for an eye of the headset, with the cockpit's shell over it. */
+int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye, Vec3 air);
+/* The rows of the matrix from the world to the camera. */
+void scene_gl_camera(const GlView *v, float rows[9]);
 /* From a colour in the open to the same behind the HUD's glass. */
 void scene_gl_glass(const GlView *v, float gain[3], float shift[3]);
 

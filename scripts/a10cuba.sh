@@ -28,7 +28,7 @@ usage() {
     '  --screen auto|WxH  window size (auto: as last time, or --scale)' \
     '  --scale N          window size 640x480 * N (default 2)' \
     '  --new-renderer     draw the world from its meshes in OpenGL 3.3 (default' \
-    '                     where available; the headset uses --opengl)' \
+    '                     where available)' \
     '  --opengl           draw the polygons that the game selects in OpenGL' \
     '  --original         the 3D view as the game draws it' \
     '  --vr               start with the headset on (Ctrl+R to recenter)' \

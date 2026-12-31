@@ -33,6 +33,22 @@ int gl_flight_present(GlView *view, const SDL_FRect *dest, int width, int height
  * frames show it in place of the stream's polygons while it is in use. */
 int gl_flight_scene(GlView *view, const uint32_t *words, unsigned count);
 void gl_flight_use_scene(GlView *view, bool on);
+bool gl_flight_has_scene(const GlView *view);
+/* An eye in the space of the seat, which is the game's camera: the rows of its
+ * axes (right, up, forward), its place in world units, and the tangents. */
+typedef struct {
+    float axes[9], offset[3];
+    float left, right, down, up;
+} GlEye;
+/* For the headset: only sky, hills and ground, as in gl_flight_eye. */
+int gl_flight_backdrop(GlView *view, int width, int height, const unsigned char *palette,
+                       const uint32_t *words, unsigned count);
+/* Draw the scene and the cockpit's shell over what is in the current
+ * framebuffer, which needs a depth buffer. */
+int gl_flight_scene_eye(GlView *view, int width, const GlEye *eye);
+/* The camera of the scene, rows from the world to the seat, and the colour of
+ * the distance. */
+void gl_flight_scene_camera(const GlView *view, float rows[9], float air[3]);
 /* Pictures over the flight, premultiplied RGBA with its place in window
  * pixels. They are drawn by gl_flight_present until count is 0. */
 typedef struct {

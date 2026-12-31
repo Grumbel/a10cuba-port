@@ -195,7 +195,7 @@ says what is where. Sky, ground plane, canopy and instruments still come
 from the game. See the [notes](docs/renderer-vr.md#scene-renderer).
 
 `--opengl` ("OpenGL" in the menu) draws the polygons that the game selects
-instead. The headset always does that for now.
+instead. All three work in the headset as well.
 
 Press **3** for chase view and **1** to return to the cockpit. OpenGL 3.3
 projects and clips the live scenery and aircraft at the window's pixel
@@ -209,7 +209,7 @@ both sides of the panel on wide screens. The game still draws the
 instruments and HUD at the cockpit art resolution. See the
 [rendering notes](docs/renderer-vr.md#desktop-opengl-flight).
 
-`--original` works in the headset as well. `--opengl` insists on OpenGL and
+`--opengl` insists on OpenGL and
 stops with an error without it. `--stereo` and `--eye-offset` always use the
 software renderer.
 

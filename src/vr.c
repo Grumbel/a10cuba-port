@@ -49,6 +49,8 @@ static struct {
     struct vr_mailbox *box;
     struct vr_eye rendered[2], current[2];
     int running, recenter_requested, sim, ready;
+    int scene;      /* the world pictures have only sky and ground, and turn with BASE */
+    float base[9];
     int panel_width, panel_height, panel_top, panel_focal;
     int presence, present, visible; /* XR_EXT_user_presence, session state */
     int worn, shown;
@@ -414,41 +416,44 @@ static void update_panel(void)
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
 }
 
+/* One depth buffer serves both eyes and their world pictures, even when the
+ * runtime recommends different sizes. */
+static void attach_depth(int w, int h)
+{
+    if (w > vr.depth_w || h > vr.depth_h) {
+        vr.depth_w = SDL_max(w, vr.depth_w);
+        vr.depth_h = SDL_max(h, vr.depth_h);
+        glBindRenderbuffer(GL_RENDERBUFFER, vr.depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, vr.depth_w, vr.depth_h);
+    }
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, vr.depth);
+}
+
 /* Both polygon and span streams draw into the same eye textures. Row
  * zero maps to texture coordinate v=0 for the late projection pass. */
-static int draw_world(int index)
+static int draw_world(int index, int scene)
 {
     const struct vr_eye *eye = &vr.box->eyes[index];
     unsigned words = vr.box->live_count[index];
     if (words && !vr.flight) return SDL_SetError("Unexpected VR polygon stream");
     const struct vr_eye *last = &vr.rendered[index];
-    if (last->width != eye->width || last->height != eye->height) {
-        upload(vr.world[index], eye->width, eye->height, NULL);
+    int resized = last->width != eye->width || last->height != eye->height;
+    if (resized) upload(vr.world[index], eye->width, eye->height, NULL);
+    if (resized || scene != vr.scene) {
         fprintf(stderr, "VR eye %d: %dx%d world, %dx%d output (%s)\n", index,
                 eye->width, eye->height, vr.targets[index].w, vr.targets[index].h,
-                words ? "OpenGL polygons" : "spans");
+                scene ? "scene" : words ? "OpenGL polygons" : "spans");
     }
     glBindFramebuffer(GL_FRAMEBUFFER, vr.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, vr.world[index], 0);
-    if (words) {
-        /* Both eyes draw in sequence. One depth buffer covers both, even
-         * when the runtime recommends different sizes. */
-        int w = SDL_max(vr.box->eyes[0].width, vr.box->eyes[1].width);
-        int h = SDL_max(vr.box->eyes[0].height, vr.box->eyes[1].height);
-        if (w != vr.depth_w || h != vr.depth_h) {
-            glBindRenderbuffer(GL_RENDERBUFFER, vr.depth);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
-            vr.depth_w = w;
-            vr.depth_h = h;
-        }
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, vr.depth);
-    }
+    if (words) attach_depth(eye->width, eye->height);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         return SDL_SetError("Cannot allocate VR eye texture");
     glDisable(GL_FRAMEBUFFER_SRGB);
     if (words) {
-        int ok = gl_flight_eye(vr.flight, eye->width, eye->height, vr.box->palette,
-                               vr.box->world[index].words, words) == 0;
+        int ok = (scene ? gl_flight_backdrop : gl_flight_eye)(
+            vr.flight, eye->width, eye->height, vr.box->palette,
+            vr.box->world[index].words, words) == 0;
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         return ok;
@@ -522,7 +527,11 @@ static int update_views(void)
 
     unsigned state = __atomic_load_n(&box->state, __ATOMIC_ACQUIRE);
     if (state == VR_READY) {
-        if (!draw_world(0) || !draw_world(1)) return 0;
+        int scene = vr.flight && gl_flight_has_scene(vr.flight) &&
+                    box->live_count[0] && box->live_count[1];
+        if (!draw_world(0, scene) || !draw_world(1, scene)) return 0;
+        vr.scene = scene;
+        for (int i = 0; i < 9; ++i) vr.base[i] = box->base[i] / 16384.f;
         memcpy(vr.rendered, box->eyes, sizeof vr.rendered);
         vr.panel_top = box->panel_top;
         vr.panel_focal = box->panel_focal;
@@ -565,9 +574,21 @@ static void mirror_eye(int i)
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, vr.fbo);
 }
 
+/* The world and the canopy for the present pose of the eye. */
+static int draw_scene(int i, int width)
+{
+    const struct vr_eye *now = &vr.current[i];
+    XrFovf f = vr.views[i].fov;
+    GlEye eye = {.left = tanf(f.angleLeft), .right = tanf(f.angleRight),
+                 .down = tanf(f.angleDown), .up = tanf(f.angleUp)};
+    for (int k = 0; k < 9; ++k) eye.axes[k] = now->axes[k] / 16384.f;
+    for (int k = 0; k < 3; ++k) eye.offset[k] = now->offset[k] / 256.f;
+    return gl_flight_scene_eye(vr.flight, width, &eye) == 0;
+}
+
 /* Project the original eye's image plane into the newest asymmetric frustum.
- * Translation is already in the world image. Only the finite cockpit plane
- * and dialogs need the current translation during late composition. */
+ * Translation is already in the world image, or does not matter for sky and
+ * ground. The scene, the instruments and dialogs use the present pose. */
 static int draw_eye(int i, GLuint image, int width, int height, const struct vr_picture *picture,
                     int mirror)
 {
@@ -584,8 +605,24 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glColor4f(1, 1, 1, 1);
     glViewport(0, 0, width, height);
-    glClearColor(0, 0, 0, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
+    int scene = vr.scene && vr.ready && !dialog;
+    float turn[16] = {[0] = 1, [5] = 1, [10] = 1, [15] = 1}, air[3] = {0};
+    if (scene) {
+        /* The scene can be a frame ahead of the sky. */
+        float base[9];
+        gl_flight_scene_camera(vr.flight, base, air);
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) {
+                turn[col*4+row] = 0;
+                for (int k = 0; k < 3; ++k) turn[col*4+row] += base[3*row+k] * vr.base[3*col+k];
+            }
+        }
+        attach_depth(width, height);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            return SDL_SetError("Cannot attach a depth buffer for the headset");
+    }
+    glClearColor(air[0], air[1], air[2], 1);
+    glClear(GL_COLOR_BUFFER_BIT | (scene ? GL_DEPTH_BUFFER_BIT : 0));
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     glFrustum(.01*tanf(f.angleLeft), .01*tanf(f.angleRight),
@@ -600,10 +637,18 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
     }
     if (!dialog && vr.ready) {
         glLoadMatrixf(camera);
+        glMultMatrixf(turn);
         glMultMatrixf(basis);
         float scale = 1.f / old->focal;
         glTranslatef((old->width/2 - old->center_x)*scale, 0, 0);
         quad(vr.world[i], old->width*scale, old->center_y*scale, old->height*scale, 1);
+    }
+    if (scene) {
+        glDisable(GL_TEXTURE_2D);
+        int ok = draw_scene(i, width);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+        if (!ok) return 0;
+        glEnable(GL_TEXTURE_2D);
     }
     glLoadMatrixf(camera);
     glEnable(GL_BLEND);

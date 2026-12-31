@@ -26,6 +26,7 @@ struct vr_eye {
 struct vr_mailbox {
     unsigned state;
     struct vr_eye eyes[2];
+    short base[9];       /* from the world to the seat, Q14 rows, for this pair */
     /* A nonzero count selects a live_frame.h polygon stream. Otherwise
      * each row starts with a count, then {right edge:16, colour:16}. */
     unsigned live_count[2];

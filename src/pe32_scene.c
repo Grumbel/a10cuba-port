@@ -29,6 +29,8 @@ enum { FACE_HIDDEN = 2, FACE_BYTES = 0x14, FILE_FACE_BYTES = 0x12 };
 static struct { u32 hash[2], used; } slots[SCENE_SLOTS];
 static u32 message[3 + SCENE_WORD_LIMIT], size, frame;
 static u32 objects[2048][SCENE_OBJECT_WORDS];
+static const u8 *shell;        /* the cockpit's, if drawn since the last message */
+static u16 shell_axes[9];
 
 static u32 load(const u8 *at)
 {
@@ -167,12 +169,20 @@ static void read_pose(u8 *image, const u8 *object, u32 kind, s32 slot, u32 *out)
         out[6 + i] = load(pose + 0x14 + 4 * i) - load(image + CAMERA_POSITION + 4 * i);
 }
 
+void pe32_scene_shell(const u8 *object, const u8 *axes)
+{
+    shell = object;
+    for (u32 i = 0; i < 9; ++i) shell_axes[i] = load16(axes + 2 * i);
+}
+
 void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
 {
     const u8 *database = pointer(image + DATABASE), *scenario = pointer(image + SCENARIO);
     /* The host never got the meshes of an unsent message. */
     if (size) pe32_scene_reset();
     size = 0;
+    const u8 *cockpit = shell;
+    shell = 0;
     if (!database || !scenario || load16(pixmap + 0x58) > 4) return;
     const u8 *palette = pointer(image + PALETTES + 4 * load16(pixmap + 0x58));
     if (!palette || !pointer(palette + 0x5c) || !pointer(palette + 0x60)) return;
@@ -224,6 +234,25 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
             u32 kind = class == SHADOW_CLASS ? SCENE_SHADOW : flat ? SCENE_FLAT :
                        class == TERRAIN_CLASS ? SCENE_TERRAIN : SCENE_SOLID;
             read_pose(image, object, kind, slot, objects[count++]);
+        }
+    }
+    const u8 *mesh = cockpit ? pointer(cockpit + OBJECT_NEAREST) : 0;
+    if (mesh && count < sizeof objects / sizeof *objects) {
+        int fresh;
+        u32 words = write_mesh(image, cockpit, mesh, colours, head + at,
+                               SCENE_WORD_LIMIT - sizeof objects / 4 - at);
+        s32 slot = words ? find_slot(head + at, words, &fresh) : -1;
+        if (slot >= 0) {
+            if (fresh) {
+                head[at] = (u32)slot;
+                at += words;
+                ++meshes;
+            }
+            u32 *out = objects[count++];
+            out[0] = (u32)slot | SCENE_SHELL << 16;
+            put_shorts(out + 1, (const u8 *)shell_axes, 9);
+            for (u32 i = 0; i < 3; ++i)
+                out[6 + i] = load(cockpit + OBJECT_POSE + 0x14 + 4 * i);
         }
     }
     for (u32 i = 0; i < count; ++i)

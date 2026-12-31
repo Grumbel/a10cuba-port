@@ -21,7 +21,10 @@
  *
  * Object: {slot | kind << 16, 9 shorts and a zero, x, y, z}. The shorts are
  * the local axes X, Y, Z in the world (Q14), the position is relative to the
- * camera. Flat and shadow objects are in the order to paint them. */
+ * camera. Flat and shadow objects are in the order to paint them.
+ * While a headset asks for frames there is also the cockpit's shell. It is
+ * upright and has a camera of its own at zero, whose rows are in place of the
+ * axes. They lead to the seat's space (vr_protocol.h). */
 #define SCENE_FRAME 0xa10f0007u
 
 enum {
@@ -44,7 +47,7 @@ enum {
 #define SCENE_GLOW 0x2000000u
 
 enum { SCENE_TERRAIN, SCENE_FLAT, SCENE_SHADOW, SCENE_SOLID,
-       SCENE_BILLBOARD /* turned to the camera */, SCENE_KINDS };
+       SCENE_BILLBOARD /* turned to the camera */, SCENE_SHELL, SCENE_KINDS };
 enum { SCENE_OBJECT_WORDS = 9, SCENE_MESH_WORDS = 4 };
 enum { SCENE_SLOTS = 4096, SCENE_COLOUR_LIMIT = 2048, SCENE_WORD_LIMIT = 1 << 20,
        SCENE_VERTEX_LIMIT = 8192, SCENE_FACE_LIMIT = 8192, SCENE_INDEX_LIMIT = 65535 };

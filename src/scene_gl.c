@@ -32,6 +32,7 @@ struct SceneGl {
     SceneObject *objects;
     int count;
     float camera[9], sun[3];
+    const GlEye *eye;           /* while drawing for the headset */
     Vec3 gain[4], shift[4];     /* as at SCENE_TINT: in the open, behind glass, glowing */
     /* For building a mesh. */
     Mesh faces;
@@ -304,19 +305,36 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
     return gl_ok(v, "scene upload");
 }
 
+/* The game's cockpit is far too large (four times its A-10). That shows only
+ * with two eyes. This puts the dashboard right behind the instruments, which
+ * vr.c draws 75 cm ahead. */
+static const float SHELL_SIZE = 1 / 3.0f;
+
 /* From the model to the eye, in columns. */
 static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[16])
 {
-    const float *c = s->camera;
+    static const float upright[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    int shell = o->kind == SCENE_SHELL;     /* has a camera, no axes */
+    const float *c = shell ? o->axes : s->camera, *axes = shell ? upright : o->axes;
     memset(m, 0, 16 * sizeof *m);
     for (int row = 0; row < 3; ++row, c += 3) {
         for (int axis = 0; axis < 3; ++axis) {
-            const float *a = o->axes + 3 * axis;
+            const float *a = axes + 3 * axis;
             m[4 * axis + row] = c[0] * a[0] + c[1] * a[1] + c[2] * a[2];
         }
         m[12 + row] = c[0] * o->x + c[1] * o->y + c[2] * o->z;
     }
     m[15] = 1;
+    if (shell) for (int i = 0; i < 15; ++i) m[i] *= SHELL_SIZE;
+    if (!s->eye) return;
+    for (int column = 0; column < 4; ++column) {
+        float *p = m + 4 * column, q[3];
+        for (int i = 0; i < 3; ++i) q[i] = p[i] - (column == 3 ? s->eye->offset[i] : 0);
+        for (int row = 0; row < 3; ++row) {
+            const float *a = s->eye->axes + 3 * row;
+            p[row] = a[0] * q[0] + a[1] * q[1] + a[2] * q[2];
+        }
+    }
 }
 
 /* BIAS moves the depth, not the picture: below 1 is nearer. */
@@ -339,7 +357,7 @@ static void draw_kinds(GlView *v, unsigned kinds, float bias)
         float light[3];
         for (int k = 0; k < 3; ++k) {
             const float *a = o->axes + 3 * k;
-            light[k] = o->kind == SCENE_BILLBOARD ? sun[k] :
+            light[k] = o->kind == SCENE_BILLBOARD || o->kind == SCENE_SHELL ? sun[k] :
                        a[0] * sun[0] + a[1] * sun[1] + a[2] * sun[2];
         }
         v->gl.Uniform3f(s->u_sun, light[0], light[1], light[2]);
@@ -354,24 +372,16 @@ static void draw_kinds(GlView *v, unsigned kinds, float bias)
     }
 }
 
-int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view, Vec3 air)
+/* The colours for what use_view has set up. */
+static void draw_scene(GlView *v, Vec3 air, float points)
 {
     struct SceneGl *s = v->scene;
-    float near_z = (float)(view[2] & 0xffff);
-    v->gl.UseProgram(s->prog);
-    /* As in flight_scene. */
-    v->gl.Uniform3f(s->u_origin, -(int16_t)view[0] * 0.25f - 0.5f,
-                    -(int16_t)(view[0] >> 16) * 0.25f + 0.5f, 0);
-    /* Things come closer than the game's near plane, such as the runway. */
-    v->gl.Uniform3f(s->u_focal, (int16_t)view[1] * near_z * 0.25f,
-                    (int16_t)(view[1] >> 16) * near_z * 0.25f, near_z * 0.25f);
-    v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
     v->gl.Uniform3f(s->u_gain, s->gain[0].x, s->gain[0].y, s->gain[0].z);
     v->gl.Uniform3f(s->u_shift, s->shift[0].x, s->shift[0].y, s->shift[0].z);
     v->gl.Uniform3f(s->u_glow_gain, s->gain[2].x, s->gain[2].y, s->gain[2].z);
     v->gl.Uniform3f(s->u_glow_shift, s->shift[2].x, s->shift[2].y, s->shift[2].z);
     v->gl.Uniform3f(s->u_air, air.x, air.y, air.z);
-    v->gl.Uniform1f(s->u_points, fmaxf(1.0f, v->fbo_h / 480.0f));
+    v->gl.Uniform1f(s->u_points, fmaxf(1.0f, points));
     v->gl.ActiveTexture(GL_TEXTURE0);
     v->gl.BindTexture(GL_TEXTURE_2D, s->colour_tex);
     for (unsigned i = 0; i < 6; ++i)
@@ -392,8 +402,50 @@ int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view, Vec3 a
     draw_kinds(v, 1u << SCENE_SHADOW, 0.9996f);
     draw_kinds(v, solids, 1.0f);
     v->gl.DepthMask(1);
+}
+
+int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view, Vec3 air)
+{
+    struct SceneGl *s = v->scene;
+    float near_z = (float)(view[2] & 0xffff);
+    v->gl.UseProgram(s->prog);
+    /* As in flight_scene. */
+    v->gl.Uniform3f(s->u_origin, -(int16_t)view[0] * 0.25f - 0.5f,
+                    -(int16_t)(view[0] >> 16) * 0.25f + 0.5f, 0);
+    /* Things come closer than the game's near plane, such as the runway. */
+    v->gl.Uniform3f(s->u_focal, (int16_t)view[1] * near_z * 0.25f,
+                    (int16_t)(view[1] >> 16) * near_z * 0.25f, near_z * 0.25f);
+    v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
+    draw_scene(v, air, v->fbo_h / 480.0f);
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene");
+}
+
+int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye, Vec3 air)
+{
+    struct SceneGl *s = v->scene;
+    float across = eye->right - eye->left;
+    v->gl.UseProgram(s->prog);
+    /* The picture in tangents, from its top left corner. */
+    v->gl.Uniform3f(s->u_origin, -eye->left, eye->up, 0);
+    v->gl.Uniform3f(s->u_focal, 1, -1, 0.25f);
+    v->gl.Uniform3f(s->u_scale, 2 / across, -2 / (eye->up - eye->down), 0);
+    s->eye = eye;
+    /* Dots are as large as in the game's 640 pixels for a right angle. */
+    draw_scene(v, air, width / across / 320);
+    v->gl.Clear(GL_DEPTH_BUFFER_BIT);
+    v->gl.ColorMask(0, 0, 0, 0);
+    draw_kinds(v, 1u << SCENE_SHELL, 1.0002f);
+    v->gl.ColorMask(1, 1, 1, 1);
+    draw_kinds(v, 1u << SCENE_SHELL, 1.0f);
+    s->eye = NULL;
+    v->gl.Disable(GL_DEPTH_TEST);
+    return gl_ok(v, "scene for an eye");
+}
+
+void scene_gl_camera(const GlView *v, float rows[9])
+{
+    memcpy(rows, v->scene->camera, sizeof v->scene->camera);
 }
 
 void scene_gl_glass(const GlView *v, float gain[3], float shift[3])
