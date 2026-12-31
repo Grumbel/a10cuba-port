@@ -37,11 +37,10 @@ void pe32_wnd_set_rows(int (*row)(int mission));
  * -1 cancelled, -2 no native screen available). */
 typedef int (*pe32_wnd_ui_fn)(int screen, int arg);
 void pe32_wnd_set_ui(pe32_wnd_ui_fn ui);
-/* Called with a mission index when a mission is chosen after one has been
- * played; the process may restart itself and never return. */
-void pe32_wnd_set_restart(void (*restart)(int mission));
-/* Weapon entry index chosen for station k (0..10) on the native screen. */
-void pe32_wnd_set_station(int k, int index);
+/* Weapons and fuel of the player's aircraft: 11 global weapon ids, one per
+ * station, then the fuel in little-endian order. */
+#define PE32_LOADOUT_SIZE 15
+void pe32_wnd_set_loadout(const unsigned char data[PE32_LOADOUT_SIZE]);
 int pe32_wnd_listbox_count(pe32_u32 hwnd);
 void pe32_wnd_listbox_select(pe32_u32 hwnd, int index);
 

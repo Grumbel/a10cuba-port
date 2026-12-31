@@ -65,23 +65,30 @@ class StartMenuTest(unittest.TestCase):
             (b"STR ", 1000, b"\7Prelude"), (b"STR ", 1002, b"\5Third"),
             (b"Bref", 1002, "Heading 128° “now”.\rGo".encode("mac_roman"))]))
 
-    def run_host(self, script, *args, status=0):
-        """Returns what each start of the runner flew: (directory, options)."""
+    def run_host(self, script, *args, status=0, frames=None):
+        """Returns what each start of the runner flew: (directory, mission).
+
+        The mission ends after FRAMES pictures, if given."""
         if not HOST.exists():
             self.skipTest(f"{HOST} has not been built")
         (self.tmp / "script").write_text(script)
         log = self.tmp / "log"
         log.write_text("")
         runner = self.tmp / "runner"
-        # Frames of 640x480 until the host ends the process.
+        # Frames of 640x480, then the game's mission list, which is not
+        # answered: the host ends the process.
         runner.write_text(f"""#!{sys.executable}
 import os, struct, sys
 with open({str(log)!r}, "a") as log:
     print(*sys.argv[1:], sep="\\t", file=log)
 frame = struct.pack("<III", 0xa10f0001, 640, 480) + bytes(1024 + 640 * 480)
 with os.fdopen(3, "wb") as pipe:
-    while True:
+    for _ in range({frames or 10**9}):
         pipe.write(frame)
+    pipe.write(struct.pack("<III", 0xa10f0002, 1, 0))
+    pipe.flush()
+    os.read(4, 1 << 20)
+    while os.read(4, 1 << 20): pass
 """)
         runner.chmod(0o755)
         result = subprocess.run(
@@ -96,10 +103,13 @@ with os.fdopen(3, "wb") as pipe:
         self.assertEqual(result.returncode, status, result.stderr)
         self.stdout = result.stdout
         flights = []
+        self.loadouts = []
         for line in log.read_text().splitlines():
             args = line.split("\t")
             mission = (args[args.index("--mission") + 1]
                        if "--mission" in args else None)
+            self.loadouts.append(args[args.index("--loadout") + 1]
+                                 if "--loadout" in args else None)
             flights.append((Path(args[0]).parent.name, mission))
         return flights
 
@@ -222,13 +232,60 @@ with os.fdopen(3, "wb") as pipe:
                           "key E\nwait 3\nkey Return\nwait 5\nquit\n"),
             [("game", "20")])
 
+    def test_end_mission_returns_to_the_start_screen(self):
+        self.install()
+        # Each mission ends by itself; the start screen has it selected.
+        flights = self.run_host("key Down\nkey Return\nwait 40\nkey Down\n"
+                                "key Return\nwait 40\nquit\n", frames=10)
+        self.assertEqual(flights, [("game", "2"), ("game", "3")])
+        flights = self.run_host("wait 40\nkey Down\nkey Return\nwait 40\nquit\n",
+                                "--theater", "germany", "--mission", "1", frames=10)
+        self.assertEqual(flights, [("flown-germany", "5"), ("flown-germany", "6")])
+
+    def test_weapons(self):
+        self.install()
+        bitmap = struct.pack("<2sIIIIiiHHIIiiII", b"BM", 58, 0, 54, 40, 1, 1, 1, 24, 0,
+                             4, 0, 0, 0, 0) + bytes(4)
+        for name in ("140", "WEPDESCDS"):
+            path = self.data / f"ui/bmp/{name}.bmp"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(bitmap)
+        loads = self.data / "game/LoadOuts"
+        loads.mkdir(exist_ok=True)
+        usual = (1, 6, 3, 9, 15, 0, 15, 9, 3, 6, 1)
+        (loads / "Default.lod").write_bytes(struct.pack("<11BI", *usual, 1350))
+        (loads / "Default01Air.lod").write_bytes(struct.pack("<11BI", *usual, 1500))
+        default = ",".join(map(str, usual)) + ","
+        fly = "key Return\nwait 40\n"
+        # Without a choice each mission has its default.
+        self.run_host(fly + 4 * "key Down\n" + fly + "quit\n", frames=10)
+        self.assertEqual(self.loadouts, [default + "1350", default + "1500"])
+        # Another weapon at station 1; Cancel; the choice belongs to that mission.
+        change = "key W\nwait 2\nkey Left\n"
+        self.run_host(change + "key Return\nwait 2\n" + fly +
+                      "key Down\n" + change + "key Escape\nwait 2\n" + fly +
+                      "key Up\n" + fly + "key Right\n" + fly + "quit\n", frames=10)
+        self.assertEqual(self.loadouts[0].split(",")[1:],
+                         (default + "1350").split(",")[1:])
+        self.assertNotEqual(self.loadouts[0], default + "1350")
+        self.assertEqual(self.loadouts[1:], [default + "1350", self.loadouts[0],
+                                             default + "1500"])
+        # Restart, entry 8 of the menu, keeps them. D is the default again.
+        restart = "key Pause\n" + 7 * "key Down\n" + "key Return\nkey Return\nwait 10\n"
+        flights = self.run_host("key W\nwait 2\nkey U\nkey Return\nwait 2\n"
+                                "key Return\nwait 10\n" + restart + "quit\n")
+        self.assertEqual(flights, [("game", "1")] * 2)
+        self.assertEqual(self.loadouts, ["0," * 11 + "1350"] * 2)
+        self.run_host("key W\nwait 2\nkey U\nkey Return\nwait 2\nkey W\nwait 2\n"
+                      "key D\nkey Return\nwait 2\n" + fly + "quit\n", frames=10)
+        self.assertEqual(self.loadouts, [default + "1350"])
+
     def test_command_line(self):
         self.install()
         fly = "wait 5\nquit\n"
         self.assertEqual(self.run_host(fly, "--theater", "germany", "--mission",
                                        "2"), [("flown-germany", "6")])
         self.assertEqual(self.run_host(fly, "--mission", "3"), [("game", "3")])
-        self.assertEqual(self.run_host(fly, "--no-menu"), [("game", None)])
         self.assertEqual(self.run_host(fly, "--mission", "20"), [("game", "20")])
         self.run_host(fly, "--mission", "21", status=2)
         self.run_host(fly, "--theater", "germany", "--mission", "4", status=2)

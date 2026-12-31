@@ -75,7 +75,7 @@ class SavestateTest(unittest.TestCase):
     def run_host(self, script, *args, driver="software"):
         (self.tmp / "script").write_text(script)
         result = subprocess.run(
-            [HOST, "--no-menu", "--mission", "1", "--config-dir", self.tmp / "config",
+            [HOST, "--mission", "1", "--config-dir", self.tmp / "config",
              "--script", self.tmp / "script", *args],
             env=dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy",
                      SDL_RENDER_DRIVER=driver),

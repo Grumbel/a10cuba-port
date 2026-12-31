@@ -8,6 +8,8 @@
 
 struct start_options {
     const char *data;           /* unpacked games */
+    const char *game_dir;       /* A-10 Cuba! */
+    const char *ui_dir;         /* its bitmaps */
     const char *importer;       /* a10import.py, or null */
     const char *const *find;    /* folders to search, null-terminated */
     bool search;                /* search them now if games are missing */
@@ -15,7 +17,6 @@ struct start_options {
 };
 
 struct start_choice {
-    int game;                   /* selected in the list */
     const char *theater;        /* null for A-10 Cuba! */
     int mission;                /* from 1 */
     bool plan;                  /* edit the flight paths first */

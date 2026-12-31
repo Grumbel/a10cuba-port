@@ -62,17 +62,8 @@ static pe32_u32 queue_head, queue_tail;
 #define LB_GETCURSEL_MSG 0x188u
 static int mission_choice = -1, mission_pick = -1;
 static int (*row_hook)(int mission);
-#define CB_GETCURSEL_MSG 0x147u
-static int cb_answer[11], cb_next, cb_answers_valid;
-/* Station k's entry index from the native weapons screen. */
-void pe32_wnd_set_station(int k, int index)
-{
-    if (k >= 0 && k < 11) {
-        cb_answer[k] = index;
-        cb_answers_valid = 1;
-        cb_next = 0;
-    }
-}
+static unsigned char loadout[PE32_LOADOUT_SIZE];
+static int has_loadout;
 static pe32_u32 game_window, focus, active, capture, quit_pending, quit_code;
 static pe32_u32 modal_dialog;
 static int auto_accept;
@@ -82,9 +73,35 @@ void pe32_wnd_set_idle(pe32_wnd_idle_fn idle) { idle_hook = idle; }
 void pe32_wnd_set_auto_accept(int enable) { auto_accept = enable; }
 static pe32_wnd_ui_fn ui_hook;
 void pe32_wnd_set_ui(pe32_wnd_ui_fn ui) { ui_hook = ui; }
-static void (*restart_hook)(int);
-static int mission_played;
-void pe32_wnd_set_restart(void (*restart)(int)) { restart_hook = restart; }
+
+void pe32_wnd_set_loadout(const unsigned char data[PE32_LOADOUT_SIZE])
+{
+    int i;
+    for (i = 0; i < PE32_LOADOUT_SIZE; i++) {
+        loadout[i] = data[i];
+    }
+    has_loadout = 1;
+}
+
+/* The game keeps what its weapons dialog has set in one object, which the
+ * simulator reads when a mission starts: a vtable, 11 weapon ids, a byte of
+ * padding and the fuel. Its constructor has a set of its own. */
+static void apply_loadout(void)
+{
+#if defined(__i386__)
+    unsigned char *object = (unsigned char *)0x461d50;
+    int i;
+    if (!has_loadout || *(pe32_u32 *)object != 0x44df90u) {
+        return;
+    }
+    for (i = 0; i < 11; i++) {
+        object[4 + i] = loadout[i];
+    }
+    for (i = 0; i < 4; i++) {
+        object[16 + i] = loadout[11 + i];
+    }
+#endif
+}
 
 
 static struct wnd *lookup(pe32_u32 hwnd)
@@ -324,11 +341,6 @@ static pe32_u32 PE32_WINAPI user_send_message_a(pe32_u32 hwnd, pe32_u32 msg,
     if (!w && msg == LB_GETCURSEL_MSG && mission_pick >= 0) {
         return (pe32_u32)mission_row(mission_pick);
     }
-    /* OK in the weapons dialog reads the eleven station combos the same way;
-     * answer with the loadout chosen on the native screen. */
-    if (!w && msg == CB_GETCURSEL_MSG && cb_answers_valid) {
-        return (pe32_u32)cb_answer[cb_next++ % 11];
-    }
     return w ? call_proc(w->proc, hwnd, msg, wparam, lparam) : 0;
 }
 
@@ -441,8 +453,7 @@ static void pause_dialog_poll(void)
             pause_handled = 0;          /* back to the map after a reload */
         } else {
             menu_driven = 0;            /* the menu returns once the mission ends */
-            mission_played = 1;
-            mission_choice = -1;        /* the next mission is chosen on screen */
+            mission_choice = -1;        /* and the list tells the host */
         }
     }
 }
@@ -486,11 +497,12 @@ static pe32_u32 PE32_WINAPI user_peek_message_a(pe32_u32 *dst, pe32_u32 hwnd,
     return 1;
 }
 
-/* Answer the live dialog the way the launcher wants: the native screens
- * for the mission list and weapons, otherwise the default button. */
+/* Answer the live dialog the way the launcher wants: the mission it asked
+ * for in the mission list, otherwise the default button. */
 static void drive_dialog(void)
 {
     pe32_u32 cmd = 1, k;                /* IDOK */
+    const int list = dialog_has_id(modal_dialog, 1057);
     if (dialog_has_id(modal_dialog, 1055)) {
         return;                         /* the in-flight map has its own screen */
     }
@@ -503,35 +515,12 @@ static void drive_dialog(void)
             cmd = 3;
         }
     }
-    for (k = 0; k < 256; k++) {         /* mission list: native screen */
-        if (ui_hook && mission_choice < 0 && windows[k].used &&
-            windows[k].parent == modal_dialog && windows[k].id == 1057) {
-            int r = ui_hook(1, mission_pick >= 0 ? mission_pick : 0);
-            if (r >= 0x100) {           /* WEAPONS: open that dialog */
-                mission_pick = r & 0xff;
-                cmd = 1057;
-            } else if (r >= 0) {
-                mission_pick = r;
-                if (mission_played && restart_hook) {
-                    restart_hook(r);
-                }
-            } else if (r == -1) {
-                cmd = 2;                /* IDCANCEL: back to the menu */
-            }
-            break;
-        }
+    /* The list again: the mission is over. The simulator cannot start a
+     * second one in this process, so the host takes over and ends it. */
+    if (ui_hook && mission_choice < 0 && list) {
+        ui_hook(1, mission_pick >= 0 ? mission_pick : 0);
     }
-    for (k = 0; k < 256; k++) {         /* weapons loadout: native screen */
-        if (ui_hook && mission_choice < 0 && windows[k].used &&
-            windows[k].parent == modal_dialog && windows[k].id == 1025) {
-            int r = ui_hook(2, mission_pick >= 0 ? mission_pick : 0);
-            if (r == -1) {
-                cmd = 2;                /* IDCANCEL: keep the loadout */
-            }
-            break;
-        }
-    }
-    if (mission_choice >= 0) {          /* mission list: pick one */
+    if (mission_choice >= 0 && list) {  /* mission list: pick one */
         for (k = 0; k < 256; k++) {
             pe32_u32 lb = HWND_BASE + (pe32_u32)k;
             if (windows[k].used && windows[k].parent == modal_dialog &&
@@ -544,9 +533,10 @@ static void drive_dialog(void)
                 /* LBN_SELCHANGE so the dialog updates its details. */
                 pe32_wnd_post(modal_dialog, WM_COMMAND,
                               (1u << 16) | windows[k].id, lb);
-                mission_choice = -1;
             }
         }
+        mission_choice = -1;            /* the next list means the mission is over */
+        apply_loadout();
     }
     pe32_wnd_post(modal_dialog, WM_COMMAND, cmd, 0);
 }

@@ -55,13 +55,12 @@ The output is copyrighted and stays in the ignored `data/` directory.
 
 ## Status
 
-**Mission screen** (dialog 185): native (`src/ui_layout.c` logic,
-`src/ui_screens.c` rendering). Keys, gamepad and mouse work. Cancel returns
-to the main menu, which is still auto-driven. See `docs/launcher.md` for the
-runner/host protocol.
+**Mission screen** (dialog 185): replaced by the start screen
+(`src/start_menu.c`), see `docs/launcher.md`. The runner answers the dialog
+with the mission from its command line.
 
-**Weapons loadout** (dialog 188): native, opened from the mission screen
-(Weapons button, `W`, gamepad Y). Findings:
+**Weapons loadout** (dialog 188): native, opened from the start screen
+(Weapons button, `W`, gamepad LB). Findings:
 
 - `LoadOuts/*.lod` header: 11 bytes of global weapon ids (one per station,
   symmetric 1 2 3 4 5 6 5 4 3 2 1 pylon types), a little-endian dword of fuel
@@ -72,12 +71,17 @@ runner/host protocol.
   16 Mk84 Paveway, 17 Mk20.
 - Each pylon type shows a subset in the order of its `WEPSTAnDS` strip
   (212x15 entries); the combo item index is the strip entry.
-- The game's OK handler reads the 11 combos with `CB_GETCURSEL` sent to
-  hwnd 0 (the MFC objects are unattached), in station order. The runner answers
-  those from the native screen (`pe32_wnd_set_station`), as it does for the
-  mission list's `LB_GETCURSEL`.
-- Not verified: that the sim really uses the chosen loadout in flight; fuel is
-  shown but not editable, LOAD/SAVE and quantities are not implemented.
+- The dialog edits an object at `0x461d50`: ids from `+4`, fuel at `+0x10`. The
+  simulator gets its address when a mission starts. The runner writes there
+  instead of answering the dialog (`--loadout`).
+- The constructor of that object (`0x417680`) has a set of its own (Sidewinder,
+  AGM-65B, Mk82, 2000 lb). Missions flew with it before the port passed the
+  `.lod` file of the mission. What the original does without a visit to the
+  weapons screen has not been checked.
+- Verified in flight: the HUD names the chosen weapon of a station, and none
+  after Unload. No copy of the fuel was found in the simulator's memory, so it
+  may have no effect. It is shown but not editable; LOAD/SAVE and quantities are
+  not implemented.
 
 **In-flight Esc map** (dialog 186, `ui_pause_map_screen`, screen id 3):
 native screen with the `144` frame, the `MISMAP<n>` bitmap and the
@@ -101,8 +105,9 @@ How it is wired:
 - `IsDialogMessageA` is implemented for the original dialogs (arrows/Tab move
   focus, Space and Enter activate, Esc cancels) and `PeekMessage` now polls
   input, so the keyboard works there too.
-- After End Mission the main menu is shown again and driven by the launcher
-  (it is still auto-driven). Starting a second mission in the same process
-  crashes inside A10Sim.dll (0x1000e380 reads an unset object table), so that
-  path is not usable yet.
+- After End Mission the host ends the runner and shows the start screen. A
+  second mission in the same process crashes inside A10Sim.dll (0x1000e380
+  reads an unset object table).
+- The original marks a won or lost mission on this map (`MAPWIN`, `MAPLOSE`,
+  from `+0x48` of the object at `0x45c3e8`). The native one does not yet.
 - Dialog 219 (pause/score, RESUME 1087) is not handled natively yet.

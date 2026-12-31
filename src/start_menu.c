@@ -9,6 +9,7 @@
 #include "app_hooks.h"
 #include "arenas.h"
 #include "briefing.h"
+#include "loadout.h"
 #include "text.h"
 #include "ui_screens.h"
 
@@ -17,7 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { WIDTH = 640, HEIGHT = 400, GAMES = 5, ARENAS = 4, MAX_MISSIONS = 16,
+enum { WIDTH = 640, HEIGHT = 400, GAMES = 5, ARENAS = 4, TRAINING = 4, MAX_MISSIONS = 16,
        ROW = 16, TEXT_ROWS = 20 };
 
 /* Sizes in the 640x400 units of this screen. */
@@ -30,7 +31,7 @@ typedef struct {
     char titles[MAX_MISSIONS][40];
 } Game;
 
-typedef enum { DO_NONE, DO_GAME, DO_MISSION, DO_ADD, DO_PLAN, DO_FLY } Action;
+typedef enum { DO_NONE, DO_GAME, DO_MISSION, DO_ADD, DO_WEAPONS, DO_PLAN, DO_FLY } Action;
 
 typedef struct {
     SDL_FRect box;
@@ -40,7 +41,7 @@ typedef struct {
 
 typedef struct {
     SDL_Renderer *renderer;
-    const char *data, *importer;
+    const char *data, *game_dir, *ui_dir, *importer;
     const char *const *find;    /* folders to look for games in, null-terminated */
     Game games[GAMES];
     int game, scroll, lines;
@@ -99,6 +100,18 @@ static bool from_mac(const Menu *m)
     return m->game != 0 && m->game != ARENAS;
 }
 
+/* The selected mission as an entry of the game's list, from 1. The missions
+ * of a theater follow the training there. */
+static int list_entry(Menu *m)
+{
+    return current(m)->selected + 1 + (from_mac(m) ? TRAINING : m->game == ARENAS ? ARENA_FIRST : 0);
+}
+
+static const char *theater(Menu *m)
+{
+    return from_mac(m) ? current(m)->name : NULL;
+}
+
 static char *load_text(const Menu *m, const char *game, const char *file)
 {
     char path[4096];
@@ -141,7 +154,7 @@ static void show_mission(Menu *m)
         SDL_asprintf(&m->briefing, "%s%s", from_mac(m) && !g->ready ? need_mac : need_cuba,
                      from_mac(m) && !g->ready && !m->games[0].ready ? need_both : "");
     } else if (m->game == 0) {
-        snprintf(name, sizeof name, "%s/ui/bmp/MISDESC%d.bmp", m->data, g->selected);
+        snprintf(name, sizeof name, "%s/bmp/MISDESC%d.bmp", m->ui_dir, g->selected);
         SDL_Surface *surface = SDL_LoadBMP(name);
         if (surface) m->briefing = read_picture(surface);
         if (surface && !m->briefing) {
@@ -160,12 +173,13 @@ static void show_mission(Menu *m)
     }
 }
 
+static const char *const names[GAMES][2] = {
+    {"cuba", "A-10 Cuba!"}, {"germany", "Germany"}, {"redflag", "Red Flag"},
+    {"quickstart", "Quick Start"}, {"arenas", "Network arenas"}};
+
 /* See which games are there. */
 static void refresh(Menu *m)
 {
-    static const char *const names[GAMES][2] = {
-        {"cuba", "A-10 Cuba!"}, {"germany", "Germany"}, {"redflag", "Red Flag"},
-        {"quickstart", "Quick Start"}, {"arenas", "Network arenas"}};
     char path[4096];
     for (int i = 0; i < GAMES; ++i) {
         Game *g = &m->games[i];
@@ -173,7 +187,7 @@ static void refresh(Menu *m)
         g->label = names[i][1];
         g->count = 0;
         if (i == 0) {
-            snprintf(path, sizeof path, "%s/game/A10Cuba.exe", m->data);
+            snprintf(path, sizeof path, "%s/A10Cuba.exe", m->game_dir);
             g->ready = SDL_GetPathInfo(path, NULL);
             for (; g->ready && g->count < MAX_MISSIONS; ++g->count) {
                 snprintf(g->titles[g->count], sizeof g->titles[0], "%s", cuba_titles[g->count]);
@@ -349,6 +363,26 @@ static bool can_plan(Menu *m)
     return can_fly(m) && m->game != ARENAS;
 }
 
+/* The game's own weapons screen, for the selected mission. */
+static void choose_weapons(Menu *m)
+{
+    struct loadout loadout;
+    int accepted = 0, entry = list_entry(m);
+    loadout_get(m->game_dir, theater(m), entry, &loadout);
+    SDL_SetRenderDrawColor(m->renderer, 0, 0, 0, 255);
+    SDL_SetRenderLogicalPresentation(m->renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    int done = ui_weapons_screen(m->renderer, m->ui_dir, m->game_dir, entry - 1, loadout.stations,
+                                 &loadout.fuel, &accepted);
+    if (done > 0 && accepted) loadout_set(m->game_dir, theater(m), entry, &loadout);
+    if (done == 0) m->running = false;
+    if (done < 0) {
+        m->failed = true;
+        SDL_free(m->briefing);
+        m->briefing = SDL_strdup("The pictures of the weapons screen are missing.\n\n"
+                                 "Add the files of A-10 Cuba! again.");
+    }
+}
+
 static void draw(Menu *m)
 {
     Game *g = current(m);
@@ -390,6 +424,9 @@ static void draw(Menu *m)
         }
     }
     push_button(m, 10, 124, "Add game file", !m->process, DO_ADD);
+    push_button(m, 144, 180, loadout_changed(theater(m), list_entry(m)) ? "Weapons (changed)"
+                                                                        : "Weapons",
+                can_fly(m), DO_WEAPONS);
     push_button(m, 334, 150, "Edit flight paths", can_plan(m), DO_PLAN);
     push_button(m, 494, 136, "Fly", can_fly(m), DO_FLY);
     if ((m->log[0] || m->process) && !m->failed) {
@@ -402,9 +439,9 @@ static void draw(Menu *m)
     } else {
         color(m, 150, 154, 150);
         text_draw(r, 10, 370, SMALL, FONT_PLAIN, m->pad ?
-                  "D-pad or stick: choose   A: fly   Y: edit flight paths   X: add game file   "
+                  "D-pad: choose   A: fly   LB: weapons   Y: edit flight paths   X: add game file   "
                   "Right stick: scroll   Start: menu" :
-                  "Arrows: choose   Enter: fly   E: edit flight paths   A: add game file   "
+                  "Arrows: choose   Enter: fly   W: weapons   E: edit flight paths   A: add game file   "
                   "Alt+M: menu   Esc: quit");
     }
 }
@@ -425,6 +462,9 @@ static void act(Menu *m, Action action, int arg)
         return;
     case DO_ADD:
         if (!m->process) SDL_ShowOpenFileDialog(file_chosen, m, app.window, NULL, 0, NULL, false);
+        return;
+    case DO_WEAPONS:
+        if (can_fly(m)) choose_weapons(m);
         return;
     case DO_PLAN:
     case DO_FLY:
@@ -453,6 +493,7 @@ static void key_down(Menu *m, SDL_Keycode key)
     case SDLK_RETURN:
     case SDLK_KP_ENTER:
     case SDLK_SPACE: act(m, DO_FLY, 0); break;
+    case SDLK_W: act(m, DO_WEAPONS, 0); break;
     case SDLK_E: act(m, DO_PLAN, 0); break;
     case SDLK_A: act(m, DO_ADD, 0); break;
     case SDLK_ESCAPE: m->running = false; break;
@@ -521,6 +562,7 @@ static void handle(Menu *m, SDL_Event *e)
         case SDL_GAMEPAD_BUTTON_DPAD_LEFT: key_down(m, SDLK_LEFT); break;
         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: key_down(m, SDLK_RIGHT); break;
         case SDL_GAMEPAD_BUTTON_SOUTH: key_down(m, SDLK_RETURN); break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: key_down(m, SDLK_W); break;
         case SDL_GAMEPAD_BUTTON_NORTH: key_down(m, SDLK_E); break;
         case SDL_GAMEPAD_BUTTON_WEST: key_down(m, SDLK_A); break;
         case SDL_GAMEPAD_BUTTON_EAST: key_down(m, SDLK_ESCAPE); break;
@@ -535,12 +577,14 @@ int start_menu_run(const struct start_options *o, struct start_choice *choice)
 {
     static Uint32 file_event;
     Menu m = {.running = true, .renderer = app.renderer, .data = o->data,
+              .game_dir = o->game_dir, .ui_dir = o->ui_dir,
               .importer = o->importer, .find = o->find};
     bool missing = false;
     if (!file_event) file_event = SDL_RegisterEvents(1);
     m.file_event = file_event;
-    m.game = SDL_clamp(choice->game, 0, GAMES - 1);
-    /* The list in the game has both kinds of A-10 Cuba! missions. */
+    for (int i = 1; choice->theater && i < ARENAS; ++i)
+        if (!strcmp(names[i][0], choice->theater)) m.game = i;
+    /* The arenas count on from the missions of A-10 Cuba!. */
     if (!from_mac(&m) && choice->mission) m.game = arena_of(choice->mission - 1) < 0 ? 0 : ARENAS;
     m.games[m.game].selected =
         SDL_max(choice->mission - 1 - (m.game == ARENAS ? ARENA_FIRST : 0), 0);
@@ -568,7 +612,6 @@ int start_menu_run(const struct start_options *o, struct start_choice *choice)
     }
     app.busy = false;
     if (m.process) SDL_DestroyProcess(m.process);
-    choice->game = m.game;
     choice->theater = from_mac(&m) ? current(&m)->name : NULL;
     choice->mission = current(&m)->selected + 1 + (m.game == ARENAS ? ARENA_FIRST : 0);
     choice->plan = m.result == DO_PLAN;

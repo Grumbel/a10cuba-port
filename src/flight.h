@@ -4,6 +4,8 @@
 #ifndef A10_FLIGHT_H
 #define A10_FLIGHT_H
 
+#include "loadout.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -12,10 +14,9 @@ struct flight_options {
     bool use_qemu;
     const char *game_dir;       /* A10Cuba.exe and A10Sim.dll */
     void (*title)(int mission, char *text, size_t size);    /* or null */
-    const char *ui_dir;         /* native mission and weapons screens, or null */
-    int mission;                /* list entry from 1, or 0 for the list */
-    bool keep_loadout;          /* with the weapons of the last flight */
-    bool cancel_leaves;         /* Cancel in the mission list ends the flight */
+    const char *ui_dir;         /* bitmaps for the in-flight map, or null */
+    int mission;                /* list entry from 1 */
+    const struct loadout *loadout;  /* or null for the game's own */
     int eyes, eye_offset;       /* 2 for --stereo */
     int max_frames;             /* tests: stop after so many, 0: never */
     const char *snapshot;       /* tests: save the last one */

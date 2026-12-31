@@ -393,11 +393,7 @@ static struct {
     bool report_new;
     Uint64 next_step;
     int mission;                /* list entry, from 1 */
-    int replay;                 /* choose the mission with these weapons again */
 } run;
-
-/* Weapons of the last flight. */
-static int stations[UI_STATIONS], fuel, loaded = -1;
 
 static void send_key(unsigned vk, bool down)
 {
@@ -449,7 +445,7 @@ static bool sync_options(void)
 static bool start_runner(void)
 {
     const struct flight_options *o = run.o;
-    char exe[4096], dll[4096], mission_arg[16], screen_arg[24], offset_arg[16];
+    char exe[4096], dll[4096], mission_arg[16], screen_arg[24], offset_arg[16], loadout_arg[64];
     const char *args[32];
     int pipes[4][2], n = 0;
     unsigned w, h;
@@ -474,10 +470,13 @@ static bool start_runner(void)
     args[n++] = "5";
     args[n++] = "--state-fd";
     args[n++] = "7";
-    if (run.mission > 0 && !run.replay) {
-        snprintf(mission_arg, sizeof mission_arg, "%d", run.mission);
-        args[n++] = "--mission";
-        args[n++] = mission_arg;
+    snprintf(mission_arg, sizeof mission_arg, "%d", run.mission);
+    args[n++] = "--mission";
+    args[n++] = mission_arg;
+    if (o->loadout) {
+        loadout_format(o->loadout, loadout_arg, sizeof loadout_arg);
+        args[n++] = "--loadout";
+        args[n++] = loadout_arg;
     }
     args[n++] = "--screen";
     args[n++] = screen_arg;
@@ -887,54 +886,19 @@ static bool native_screen(void)
     const char *ui_dir = run.o->ui_dir;
     int value = -2, got = -1;
     run.screen[0] = 0;
+    /* The game is back at its mission list. Another mission needs another
+     * runner, and the start screen has the list. */
+    if (screen == UI_SCREEN_MISSIONS) return false;
     run.saving = 0;
     release_all();
     app.menu_opened = NULL;     /* the runner is waiting for the answer */
     app.redraw = NULL;
     SDL_SetRenderLogicalPresentation(app.renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-    if (screen == UI_SCREEN_MISSIONS && ui_dir) {
-        app.menu.flying = app.menu.can_map = app.menu.can_save = false;
-        if (run.replay) {
-            /* Restart: the weapons first, then the mission. */
-            value = run.replay == 2 ? 0x100 | (run.mission - 1) : run.mission - 1;
-            --run.replay;
-            got = 1;
-        } else {
-            got = ui_mission_screen(app.renderer, ui_dir, run.mission > 0 ? run.mission - 1 : arg,
-                                    &value);
-        }
-        if (got > 0 && value >= 0) run.mission = (value & 0xff) + 1;
-        if (got > 0 && value == -1 && run.o->cancel_leaves) {
-            app.request = APP_START;
-            return false;
-        }
-    } else if (screen == UI_SCREEN_PAUSE_MAP && ui_dir) {
+    if (screen == UI_SCREEN_PAUSE_MAP && ui_dir)
         got = ui_pause_map_screen(app.renderer, ui_dir, arg, &value);
-    } else if (screen == UI_SCREEN_WEAPONS && ui_dir) {
-        int accepted = 0, backup[UI_STATIONS], backup_fuel;
-        if (loaded != arg) {    /* new mission: its default */
-            ui_weapons_default(run.o->game_dir, arg, stations, &fuel);
-            loaded = arg;
-        }
-        memcpy(backup, stations, sizeof backup);
-        backup_fuel = fuel;
-        if (run.replay) {
-            got = accepted = 1;
-        } else {
-            got = ui_weapons_screen(app.renderer, ui_dir, run.o->game_dir, arg, stations, &fuel,
-                                    &accepted);
-        }
-        if (got > 0 && !accepted) {
-            memcpy(stations, backup, sizeof stations);
-            fuel = backup_fuel;
-        }
-        for (int k = 0; got > 0 && k < UI_STATIONS; k++)
-            send_input(run.input_fd, INPUT_UI_RESULT, 0x100u | (uint32_t)k, (uint32_t)stations[k]);
-        value = accepted ? 1 : -1;
-    }
     app.menu_opened = menu_opened;
     app.redraw = redraw;
-    if (got == 0) return false;
+    if (got == 0 || (got > 0 && value == UI_PAUSE_END)) return false;
     if (got < 0) value = -2;    /* use the original dialog */
     /* The window or the settings can have changed before the next mission. */
     run.window_w = -1;
@@ -1263,7 +1227,6 @@ bool flight_run(const struct flight_options *options, int *mission)
     run.o = options;
     run.mission = *mission = options->mission;
     run.polygons = run.cockpit = -1;
-    if (options->keep_loadout && options->ui_dir && loaded == options->mission - 1) run.replay = 2;
     run.words = malloc(LIVE_WORDS * sizeof *run.words);
     run.report = malloc(LIVE_WORD_LIMIT * sizeof *run.report);
     app.open_map = app.to_cockpit = false;

@@ -9,6 +9,7 @@
 #include "app_hooks.h"
 #include "flight.h"
 #include "game_files.h"
+#include "loadout.h"
 #include "planner.h"
 #include "screen_tiers.h"
 #include "start_menu.h"
@@ -69,18 +70,17 @@ static int usage(const char *program, int status)
             "                     (default $A10_CUBA_DATA_DIR or ./data/disc/A-10Cuba)\n"
             "  --mission N        start mission N right away (1-16: 4 training\n"
             "                     missions, then 12; 17-20: the network arenas,\n"
-            "                     alone). With --theater from 1\n"
+            "                     alone). With --theater from 1. Without it the\n"
+            "                     start screen comes first\n"
             "  --theater NAME     Mac missions: germany, redflag or quickstart\n"
             "  --plan             edit the flight paths first\n"
             "  --plan-new         the same, from the original paths\n"
-            "  --ui-dir DIR       bitmaps for the native mission and weapons screens\n"
-            "                     (default $A10_CUBA_UI_DIR); without them the\n"
-            "                     original dialogs are used\n"
+            "  --ui-dir DIR       bitmaps for the weapons screen and the in-flight map\n"
+            "                     (default $A10_CUBA_UI_DIR)\n"
             "  --data DIR         unpacked games, for the start screen, theaters\n"
             "                     and plans\n"
             "  --importer FILE    a10import.py, to add game files\n"
             "  --find DIR         folder to search for game files, repeatable\n"
-            "  --no-menu          begin with the mission list, not the start screen\n"
             "  --config-dir DIR   settings (default $XDG_CONFIG_HOME/a10cuba)\n"
             "  --show-paths       print the directories and exit\n"
             "\n"
@@ -106,7 +106,7 @@ static struct {
     const char *find[17];
     int folders;
     const char *theater;        /* null for A-10 Cuba! */
-    int mission;                /* list entry from 1, 0: the list */
+    int mission;                /* list entry from 1, 0: not chosen yet */
     bool plan, plan_new;
     char problem[256];          /* why it cannot be flown, or empty */
     char derived[4096], theater_dir[4096], plan_file[4096], ui_dir[4096];
@@ -208,20 +208,22 @@ static const char *plan_game(const char *base)
 static bool play(struct flight_options *flight, bool start)
 {
     struct start_choice choice = {0};
+    struct loadout loadout;
     const bool has_start = game.data && game.importer;
     bool search = true, ok = true;
     enum app_request next = start ? APP_START : game.plan ? APP_PLAN : APP_GO_ON;
     const char *directory = NULL;
     app.menu.can_plan = game.data != NULL;
-    flight->cancel_leaves = has_start;
     while (next != APP_QUIT) {
         app.request = APP_GO_ON;
         app.menu.can_start = has_start && next != APP_START;
         if (next == APP_START) {
             if (!has_start) break;
-            struct start_options o = {game.data, game.importer, game.find, search, game.problem};
+            struct start_options o = {game.data, game.game_dir, flight->ui_dir, game.importer,
+                                      game.find, search, game.problem};
             app.menu.can_plan = false;
             if (game.mission) {     /* go on where the player has been */
+                choice.theater = game.theater;
                 choice.mission = game.theater ? game.mission - TRAINING : game.mission;
             }
             int chosen = start_menu_run(&o, &choice);
@@ -259,7 +261,8 @@ static bool play(struct flight_options *flight, bool start)
             int flown;
             flight->game_dir = directory;
             flight->mission = game.mission;
-            flight->keep_loadout = next == APP_RESTART;
+            flight->loadout = loadout_get(game.game_dir, game.theater, game.mission, &loadout)
+                                  ? &loadout : NULL;
             app.request = APP_GO_ON;
             app.menu.can_start = has_start;
             app.menu.can_plan = game.data && (game.theater || arena_of(game.mission - 1) < 0);
@@ -274,7 +277,7 @@ static bool play(struct flight_options *flight, bool start)
             app.request = APP_START;
             ok = true;
         }
-        /* The game's own way out leads back to the start as well. */
+        /* End Mission leads back to the start as well. */
         next = app.request != APP_GO_ON ? app.request : has_start ? APP_START : APP_QUIT;
     }
     return ok;
@@ -293,7 +296,7 @@ static int ui_demo(int screen, const char *ui_dir)
     } else if (screen == UI_SCREEN_PAUSE_MAP) {
         rc = ui_pause_map_screen(app.renderer, ui_dir, game.mission, &value);
     } else {
-        rc = ui_mission_screen(app.renderer, ui_dir, game.mission, &value);
+        return 2;
     }
     printf("screen %d rc=%d value=%d accepted=%d\n", screen, rc, value, accepted);
     return rc == 1 ? 0 : 1;
@@ -308,7 +311,7 @@ int main(int argc, char **argv)
     const char *screen = "auto", *mirror = NULL;
     enum headset headset = HEADSET_OFF;
     int demo = 0, scale = 0;
-    bool stereo = false, no_menu = false;
+    bool stereo = false;
     unsigned width = 0, height = 0;
 
     if (argc == 2 && !strcmp(argv[1], "--openvr-wear")) return vr_wear_report();
@@ -367,7 +370,6 @@ int main(int argc, char **argv)
             else if (!strcmp(a, "--fullscreen")) options.fullscreen = true;
             else if (!strcmp(a, "--plan")) game.plan = true;
             else if (!strcmp(a, "--plan-new")) game.plan = game.plan_new = true;
-            else if (!strcmp(a, "--no-menu")) no_menu = true;
             else {
                 fprintf(stderr, "Unknown option or missing value: %s\n", a);
                 return usage(argv[0], 2);
@@ -462,7 +464,8 @@ int main(int argc, char **argv)
     } else if (headset != HEADSET_OFF && !app_set_headset(headset)) {
         fprintf(stderr, "The headset was asked for and does not work. Not starting.\n");
     } else {
-        bool start = game.data && game.importer && !no_menu && !game.mission && !game.plan;
+        bool start = game.data && game.importer && !game.mission && !game.plan;
+        if (!start && !game.plan && !game.mission) game.mission = 1;
         if (play(&flight, start) && !app.failed) status = 0;
     }
     app_close();

@@ -110,7 +110,7 @@ class GameTests(unittest.TestCase):
             check=False)
 
     def test_missing_games_are_explained(self):
-        result = self.launch("--no-menu")
+        result = self.launch("--mission", "1")
         self.assertEqual(result.returncode, 1)
         self.assertIn("--import", result.stderr)
         self.assertIn(".iso", result.stderr)
@@ -139,10 +139,9 @@ class GameTests(unittest.TestCase):
         result = self.launch()      # the screen itself explains what to add
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--importer", result.stdout)
-        self.assertNotIn("--no-menu", result.stdout)
         result = self.launch("--game-dir", self.disc, "--vr")
         self.assertIn(f"--game-dir {self.disc} ", result.stdout)
-        self.assertIn("--vr --no-menu", result.stdout)
+        self.assertIn("--vr", result.stdout)
 
 
 if __name__ == "__main__":

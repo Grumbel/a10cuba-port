@@ -9,9 +9,6 @@
 /* Native replacements for the game's dialogs, drawn from the original
  * bitmaps extracted by tools/extract_ui_assets.py into ui_dir/bmp. */
 
-/* Run the mission list. Returns 1 when finished: *value is the chosen list
- * index (0-based) or -1 for cancel. Returns 0 if the window was closed and
- * -1 if the assets are missing. */
 /* Test aid: when set, the next screen saves its first frame there as a BMP
  * and returns immediately with the initial selection. */
 extern const char *ui_snapshot_path;
@@ -19,9 +16,6 @@ extern const char *ui_snapshot_path;
 /* Titles and briefings of a Mac theater (tools/a10import.py), or null. They
  * take the place of the 12 campaign missions. */
 extern const char *ui_theater_dir;
-
-int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
-                      int *value);
 
 /* Read the default loadout of a mission list entry from the game's
  * LoadOuts directory. Returns 0 on success; on failure sel is all empty. */

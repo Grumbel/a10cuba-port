@@ -2,7 +2,14 @@
 
 `nix run .` opens the start screen (`src/start_menu.c`). It lists A-10 Cuba!
 and the Mac theaters with their missions and briefings, and starts a mission
-directly or through the [Tactical Map](tactical-map.md).
+directly or through the [Tactical Map](tactical-map.md). It is the only mission
+list: End Mission in the game leads back to it, with the mission still selected.
+
+"Weapons" (`W`, LB on a gamepad) opens the game's weapons screen for the
+selected mission. Without a choice a mission flies with its own file from
+`LoadOuts`, a mission of a theater with that of the Cuba mission at the same
+place. Choices are kept per mission until the program ends
+(`src/loadout.c`), also for "Restart the mission".
 
 ## One program
 
@@ -13,15 +20,14 @@ directly or through the [Tactical Map](tactical-map.md).
 |---|---|
 | Options, and the way from screen to screen | `src/sdl_host.c` |
 | Window, [menu](menu.md), headset, sound, scripts | `src/app.c`, `src/menu.c` |
-| Start screen, map, lists | `src/start_menu.c`, `src/mission_planner.c`, `src/ui_screens.c` |
+| Start screen, map, weapons | `src/start_menu.c`, `src/mission_planner.c`, `src/ui_screens.c` |
 | A flight: the i386 runner as a child process | `src/flight.c` |
 | Game directories for theaters and plans | `src/game_files.c` |
 
 The screens get events and show pictures through `src/app_hooks.h`. There
 `app.c` adds the menu, full screen and the headset, so they work everywhere.
-Cancel in the mission list and the end of a game lead back to the start
-screen. A flight for a theater or a plan uses a hard-linked copy of the game
-directory with its own databases (`flown-THEATER`, `planned`, and
+The end of a mission leads back to the start screen. A flight for a theater or
+a plan uses a hard-linked copy of the game directory with its own databases (`flown-THEATER`, `planned`, and
 `planned-THEATER` in XDG data). The installed game is never written to.
 
 `--script FILE` plays input for tests; `src/app.c` lists the commands.
@@ -42,29 +48,27 @@ the unpacking and explains what is wrong with a file it cannot use.
 
 ## Options
 
-`--mission`, `--plan`, `--theater`, `--game-dir` and `--no-menu` skip the start
-screen.
+`--mission`, `--plan` and `--theater` skip the start screen.
 
 - `--plan` opens the [Tactical Map](tactical-map.md) first.
 - `--theater NAME` flies `germany`, `redflag` or `quickstart` from the
   [Mac game](mac-attack.md#flying-the-theaters-in-the-native-port).
 - `--mission N` picks list entry N (1-16: Training 1-4, then Missions 01-12,
-  so 5 is Airstrike and 16 is Canyon Run) and skips the mission screen.
-  17-20 are the [network arenas](arenas.md), flown alone.
-  Without it the runner shows a native mission screen (`src/ui_screens.c`)
-  instead of the original dialog; the other menu dialogs are auto-accepted.
+  so 5 is Airstrike and 16 is Canyon Run). 17-20 are the [network arenas](arenas.md), flown alone.
 - Native screens use bitmaps extracted from the exe by
   `tools/extract_ui_assets.py` (done once by the launcher into
   `a10cuba-native/ui` in XDG data). `--ui-dir DIR` (env `A10_CUBA_UI_DIR`)
-  selects them; without it the old auto-accept behaviour is used.
-  `--ui-snapshot FILE` saves the first native frame as BMP and exits.
+  selects them. `--ui-snapshot FILE` saves the first native frame as BMP and exits.
 - Protocol: the runner writes a frame header with magic `0xa10f0002`
   `{screen, arg}`; the host runs the screen and answers with input record
-  type 7 `{7, screen, value}` (value = list index, -1 cancel, -2 no UI;
-  0x100|index = open the weapons screen for that list entry). The weapons
-  screen (screen 2) first sends type 7 records `{7, 0x100|station, entry}`
-  for the 11 stations, then `{7, 2, 1}` (OK) or `{7, 2, -1}` (cancel).
-  `--ui-demo SCREEN --mission N` runs one screen without the game.
+  type 7 `{7, screen, value}` (-2: no native screen). Screen 3 is the in-flight
+  map. Screen 1 is the game's mission list: the mission is over, and the host
+  ends the runner instead of answering.
+  `--ui-demo SCREEN --mission N` runs screen 2 (weapons) or 3 without the game.
+- The host passes the weapons as `--loadout W,...,FUEL`: the global weapon ids
+  of the 11 stations and the fuel. The runner writes them into the object at
+  `0x461d50` of the exe when it picks the mission. The original weapons dialog
+  sets the same object, and the simulator reads it.
 - With `--sync-gamepad`, request 0 uses the same protocol without showing a
   screen. The host samples the sticks and sends axis records (type 4)
   before replying with `{7, 0, present, 0}`. Each mission starts with a
@@ -80,9 +84,5 @@ screen.
 A10Sim.dll cannot build a second simulation in the same process: after End
 Mission the old view still lists destroyed entities and the next activation
 uses manager objects that are not initialised yet (SIGSEGV at DLL offset
-0x3d6a2). The runner therefore re-executes itself (`/proc/self/exe`, same
-arguments plus `--mission N`, same frame/input/audio descriptors) when a
-mission is chosen after one has been played. The host keeps its pipes and just
-sees the new process's frames. "Restart the mission" in the menu starts a new
-runner and answers its weapons and mission lists with the last choice. The weapon loadout screen is shown before the
-restart; applying it in flight is still unverified.
+0x3d6a2). Each mission therefore gets a new runner, also "Restart the mission"
+in the menu.

@@ -1,7 +1,7 @@
 # In-game menu
 
 **Pause**, **Alt+M** or **Start** (or Guide) on a gamepad opens and closes the
-port's own menu, on the start screen, the Tactical Map, the game's lists and in
+port's own menu, on the start screen, the Tactical Map, the weapons screen and in
 flight. F11 and F12 were not free: they select weapon stations. Esc keeps its
 meaning in the game, the in-flight map.
 

@@ -137,7 +137,7 @@ Mac theaters in flight.
 | Add, drag and delete waypoints, up to 20 | yes |
 | Altitude, speed, target type, terrain following, take-off, landing | yes |
 | Assign paths to any friendly aircraft | yes, and to enemies |
-| Weapons and fuel for each A-10 | no; only the player's, on the game's own screen |
+| Weapons and fuel for each A-10 | no; only the player's, with "Weapons" on the start screen |
 | Place pilots, choose or switch the A-10 to fly | no |
 | Orders during the mission, on a map with live positions | yes |
 | Watch other units | yes |

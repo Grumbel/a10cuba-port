@@ -824,10 +824,6 @@ static u32 audio_last_ms, audio_carry;
 static s32 ui_result;
 static int ui_ready;
 
-/* Screen size the next mission restart should use, as "WxH" (empty: keep the
- * current --screen). The host sends its window size whenever it changes. */
-static char requested_screen[24];
-
 /* Reserve a full-width DirectDraw surface once. The art stays centred on
  * it, while the 3D pixmap and the frame sent to SDL use only the active
  * centre strip. Commit a pending width at the start of a draw, never
@@ -841,40 +837,11 @@ static u32 view_inset(void)
     return viewport.width ? (A10_SCREEN_MAX_WIDTH - viewport.width) / 2 : 0;
 }
 
-static int format_screen(char *out, u32 width, u32 height)
-{
-    char tmp[12];
-    int n = 0, len;
-    u32 parts[2];
-    int p;
-    parts[0] = width;
-    parts[1] = height;
-    for (p = 0; p < 2; ++p) {
-        u32 v = parts[p];
-        len = 0;
-        do {
-            tmp[len++] = (char)('0' + v % 10);
-            v /= 10;
-        } while (v && len < 10);
-        while (len) {
-            out[n++] = tmp[--len];
-        }
-        if (p == 0) {
-            out[n++] = 'x';
-        }
-    }
-    out[n] = 0;
-    return n;
-}
-
 static void request_screen(u32 width, u32 height)
 {
-    u32 screen_width, screen_height;
     if (!width || !height) return;
     if (viewport.height)
         viewport.pending = a10_view_width(width, height, viewport.height);
-    a10_screen_for_window(width, height, &screen_width, &screen_height);
-    format_screen(requested_screen, screen_width, screen_height);
 }
 
 /* A10Cuba.exe knows two screen modes, 640x480 and 1024x768 (the "Screen Size"
@@ -2136,10 +2103,6 @@ static void host_input_poll(void)
     n = 1;
     while (!pe32_map_full() && (n = syscall3(SYS_READ, (u32)input_fd, (u32)rec, sizeof rec)) >= 16) {
         for (i = 0; i + 16 <= n; i += 16) {
-            if (rec[i / 4] == INPUT_UI_RESULT && (rec[i / 4 + 1] & 0x100)) {
-                pe32_wnd_set_station((s32)(rec[i / 4 + 1] & 0xff), (s32)rec[i / 4 + 2]);
-                continue;
-            }
             if (rec[i / 4] == INPUT_SCREEN) {
                 request_screen(rec[i / 4 + 1], rec[i / 4 + 2]);
                 continue;
@@ -2211,47 +2174,6 @@ static void audio_pump(void)
 }
 
 /* Ask the host to run a native screen and wait for its answer. */
-static int saved_argc;
-static char **saved_argv;
-
-/* A10Sim.dll cannot build a second simulation in the same process: the
- * previous mission's views and managers are left dangling and the next
- * activation crashes. Start the next mission in a fresh process instead,
- * keeping the frame, input and audio descriptors, and skip to the mission. */
-static void restart_mission(int index)
-{
-    static char *args[28];
-    static char number[12];
-    int n = 0, i, len = 0;
-    u32 v = (u32)index + 1;
-    char tmp[12];
-    do {
-        tmp[len++] = (char)('0' + v % 10);
-        v /= 10;
-    } while (v);
-    for (i = 0; i < len; ++i) {
-        number[i] = tmp[len - 1 - i];
-    }
-    number[len] = 0;
-    for (i = 0; i < saved_argc && n < 20; ++i) {
-        if ((strings_equal(saved_argv[i], "--mission") ||
-             (requested_screen[0] && strings_equal(saved_argv[i], "--screen"))) &&
-            i + 1 < saved_argc) {
-            ++i;
-            continue;
-        }
-        args[n++] = saved_argv[i];
-    }
-    args[n++] = (char *)"--mission";
-    args[n++] = number;
-    if (requested_screen[0]) {
-        args[n++] = (char *)"--screen";
-        args[n++] = requested_screen;
-    }
-    args[n] = 0;
-    (void)syscall3(11, (u32)"/proc/self/exe", (u32)args, 0);
-}
-
 static int host_ui(int screen, int arg)
 {
     u32 header[3];
@@ -2395,6 +2317,28 @@ static u32 parse_number(const char *s)
     return v;
 }
 
+/* "W,W,...,FUEL": 11 weapon ids and the fuel. */
+static int parse_loadout(const char *s, unsigned char out[PE32_LOADOUT_SIZE])
+{
+    int i;
+    for (i = 0; i < 12; ++i) {
+        u32 value;
+        if (*s < '0' || *s > '9') return 0;
+        value = parse_number(s);
+        while (*s >= '0' && *s <= '9') ++s;
+        if (*s != (i < 11 ? ',' : 0)) return 0;
+        if (*s) ++s;
+        if (i < 11) {
+            if (value > 17) return 0;
+            out[i] = (unsigned char)value;
+        } else {
+            int k;
+            for (k = 0; k < 4; ++k) out[11 + k] = (unsigned char)(value >> 8 * k);
+        }
+    }
+    return 1;
+}
+
 static void stub_report(const char *dll, const char *name)
 {
     print_error("stub called: ");
@@ -2415,6 +2359,8 @@ static const char runner_usage[] =
     "  --run-entry       link and run the EXE\n"
     "  --mission N       start mission N without the mission screen. 1-16 are\n"
     "                    in the game's list, 17-20 the network arenas\n"
+    "  --loadout W,...,FUEL\n"
+    "                    with --mission: weapon ids of the 11 stations, and fuel\n"
     "  --opengl          stream live polygons to the SDL host\n"
     "  --stereo          draw side by side (--screen is per eye)\n"
     "  --vr-fd FD        shared OpenXR mailbox from the SDL host, which can ask\n"
@@ -2439,8 +2385,6 @@ int pe32_main(int argc, char **argv)
     int module_count = 0, link = 0, execute = 0, mission = -1, i;
     int opengl = 0, resizable = 0, stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
     unsigned screen_width = 0, screen_height = 0;
-    saved_argc = argc;
-    saved_argv = argv;
     pe32_heap_set_backend(map_heap_pages, unmap_heap_pages);
     pe32_winmm_set_clock(monotonic_milliseconds);
     pe32_proc_set_backend(exit_process, sleep_milliseconds);
@@ -2455,7 +2399,7 @@ int pe32_main(int argc, char **argv)
             return 0;
         }
     }
-    if (argc < 2 || argc > 24) {
+    if (argc < 2 || argc > 28) {
         print_error(runner_usage);
         return 2;
     }
@@ -2503,12 +2447,18 @@ int pe32_main(int argc, char **argv)
         } else if (strings_equal(argv[i], "--mission") && i + 1 < argc) {
             mission = (int)parse_number(argv[++i]) - 1;
             pe32_wnd_set_mission(mission);
+        } else if (strings_equal(argv[i], "--loadout") && i + 1 < argc) {
+            unsigned char loadout[PE32_LOADOUT_SIZE];
+            if (!parse_loadout(argv[++i], loadout)) {
+                print_error("PE32: --loadout must be 11 weapon ids from 0 to 17 and the fuel\n");
+                return 2;
+            }
+            pe32_wnd_set_loadout(loadout);
         } else if (strings_equal(argv[i], "--input-fd") && i + 1 < argc) {
             input_fd = (s32)parse_number(argv[++i]);
             pe32_sys_prefer_joystick();
             pe32_user_set_input_poll(host_input_poll);
             pe32_wnd_set_ui(host_ui);
-            pe32_wnd_set_restart(restart_mission);
         } else if (strings_equal(argv[i], "--sync-gamepad")) {
             pe32_winmm_set_joystick_sync(host_sync_gamepad);
         } else if (strings_equal(argv[i], "--screen") && i + 1 < argc) {

@@ -1,7 +1,7 @@
 # Network arenas, flown alone
 
 A-10 Cuba! has four arenas for network games. The port starts them for one
-player: "Network arenas" on the start screen, the end of the mission list, or
+player: "Network arenas" on the start screen or
 `--mission 17` to `20`.
 
 | Entry | Arena | Mission group in `CubaNetModels.db` |

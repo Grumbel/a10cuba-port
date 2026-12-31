@@ -53,7 +53,6 @@ usage() {
     '  --theater NAME     fly the Mac missions of germany (1-8), redflag (1-4)' \
     '                     or quickstart (1-2); --mission N then counts from 1.' \
     '                     Works with --plan. NAME can also be a file to import' \
-    '  --no-menu          begin with the mission list, not the start screen' \
     '' \
     'Other options are passed to a10-sdl-host (see a10cuba -- --help).' \
     'Controls: keyboard and mouse as in the original; gamepad layers are' \
@@ -87,7 +86,7 @@ while (($#)); do
       esac
       shift 2
       ;;
-    --plan|--plan-new|--no-menu) menu=; host_args+=("$1"); shift ;;
+    --plan|--plan-new) menu=; host_args+=("$1"); shift ;;
     --)
       shift
       if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -131,13 +130,7 @@ if [[ -e $theater ]]; then
 fi
 
 own_game_dir=$game_dir
-if [[ -n $game_dir ]]; then
-  # Nothing else to choose from: begin with the mission list.
-  if [[ -n $menu ]]; then host_args+=(--no-menu); fi
-  menu=
-else
-  game_dir=$data/game
-fi
+if [[ -z $game_dir ]]; then game_dir=$data/game; fi
 
 if [[ -n $theater ]]; then
   case ${theater,,} in
@@ -152,7 +145,7 @@ if [[ -n $theater ]]; then
 fi
 
 # The start screen explains and adds missing files itself.
-if [[ -z $menu ]]; then
+if [[ -z $menu || -n $own_game_dir ]]; then
   titles=$data/theaters/$theater/titles.txt
   if [[ ( -z $own_game_dir && ! -f $game_dir/A10Cuba.exe ) ||
         ( -n $theater && ! -f $titles ) ]]; then
@@ -170,11 +163,11 @@ if [[ -z $menu ]]; then
   fi
 fi
 
-# Native screens (mission list ...) use bitmaps extracted from the exe once.
+# Native screens (weapons ...) use bitmaps extracted from the exe once.
 ui_dir=${A10_CUBA_UI_DIR:-$data/ui}
-if [[ ! -f "$ui_dir/bmp/142.bmp" && -f $game_dir/A10Cuba.exe ]]; then
+if [[ ! -f "$ui_dir/bmp/140.bmp" && -f $game_dir/A10Cuba.exe ]]; then
   python3 "$ui_tools/extract_ui_assets.py" "$game_dir/A10Cuba.exe" --out "$ui_dir" >/dev/null ||
-    printf 'Could not extract UI assets; using the original dialogs.\n' >&2
+    printf 'Could not extract the pictures of the weapons screen and the in-flight map.\n' >&2
 fi
 
 find_args=()

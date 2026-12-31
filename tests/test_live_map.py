@@ -119,7 +119,7 @@ class LiveMapTest(unittest.TestCase):
             runner.chmod(0o755)
             (tmp / "script").write_text(script)
             result = subprocess.run(
-                [HOST, "--game-dir", game, "--runner", runner, "--no-qemu", "--no-menu",
+                [HOST, "--game-dir", game, "--runner", runner, "--no-qemu",
                  "--mission", "5", "--screen", "1280x800", "--config-dir", tmp / "config",
                  "--script", tmp / "script"],
                 env=dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy",

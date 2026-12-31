@@ -6,9 +6,8 @@ an old state and deleting one (Delete, X on a gamepad) ask first. **Alt+S** and
 **Alt+L** save and load at once; this quick save has a place of its own. F5 and
 F9 were not free, they select weapon stations.
 
-States stay in memory. You can still load them after the mission has ended or
-from the game's mission list, but they are gone when you restart the mission
-from the menu, go to the start screen or quit. There is room for 32; each
+States stay in memory. They are gone when you end or restart the mission, go to
+the start screen or quit. There is room for 32; each
 takes about 10 MB.
 
 The Mac game cannot save missions either; see [live-map.md](live-map.md#saving-a-mission).

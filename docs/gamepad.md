@@ -1,7 +1,7 @@
 # Gamepad and joystick
 
 **Connect the gamepad before starting a mission.** With `nix run .` you
-can connect it on the start screen or the mission list. With `--mission N`, connect it before
+can connect it on the start screen. With `--mission N`, connect it before
 launching. Check the terminal for `Flight controls: joystick 0` and the
 SDL device name, or `Flight controls: mouse`. If you connect a pad after
 the game has picked the mouse, start a new mission to change devices.
