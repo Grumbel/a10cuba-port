@@ -492,11 +492,12 @@ int pe32_panel_get(struct pe32_panel_view *view)
 
 int pe32_panel_has_marks(const u8 *mask, u32 width, u32 height, u32 margin)
 {
-    u32 art = width - 2 * margin;
     for (u32 y = 0; y < height; ++y) {
-        const u8 *shown = mask + y * width + margin, *kinds = whole.mask + ((u32)whole.top + y) * art;
+        const u8 *shown = mask + y * width, *kinds = whole.mask + ((u32)whole.top + y) * (width - 2 * margin);
         /* The art goes a little beyond the outline of the panel. */
-        for (u32 x = 0; x < art; ++x) if (shown[x] == LIVE_OVERLAY && kinds[x] != LIVE_PANEL) return 1;
+        for (u32 x = 0; x < width; ++x)
+            if (shown[x] == LIVE_OVERLAY &&
+                (x < margin || x >= width - margin || kinds[x - margin] != LIVE_PANEL)) return 1;
     }
     return 0;
 }

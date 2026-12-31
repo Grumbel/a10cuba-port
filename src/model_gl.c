@@ -1557,9 +1557,40 @@ static void draw_tv(GlView *v, float width, float height)
     v->gl.DrawArrays(GL_TRIANGLES, 0, 18);
 }
 
+/* The game's picture and what belongs to which layer. ONLY_TEXTS: nothing but
+ * what is drawn over the view. */
+static bool use_layers(GlView *v, int width, int height, const unsigned char *pixels,
+                       const unsigned char *mask, unsigned revision, bool only_texts)
+{
+    static const unsigned char nothing = LIVE_WORLD;
+    const bool same = v->layers == revision && v->layers_texts == only_texts;
+    unsigned char *texts = NULL;
+    if (!pixels || !mask) {
+        pixels = mask = &nothing;
+        width = height = 1;
+    } else if (only_texts && !same) {
+        texts = malloc((size_t)width * (size_t)height);
+        if (!texts) return false;
+        for (int i = 0; i < width * height; ++i) texts[i] = mask[i] == LIVE_OVERLAY ? LIVE_OVERLAY : 0;
+        mask = texts;
+    }
+    for (int i = 0; i < 2; ++i) {
+        v->gl.ActiveTexture(GL_TEXTURE0 + 1 + i);
+        v->gl.BindTexture(GL_TEXTURE_2D, v->flight_tex[i]);
+        if (same) continue;
+        tex_params(v);
+        v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED,
+                         GL_UNSIGNED_BYTE, i == 0 ? pixels : mask);
+    }
+    free(texts);
+    v->layers = revision;
+    v->layers_texts = only_texts;
+    return true;
+}
+
 int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
                       const unsigned char *palette, const unsigned char *pixels,
-                      const unsigned char *mask, unsigned tint,
+                      const unsigned char *mask, unsigned revision, unsigned tint,
                       const uint32_t *words, unsigned count, const char *snapshot)
 {
     int w, h;
@@ -1576,19 +1607,11 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
      * only have its texts then. */
     bool cockpit = v->scene_on && scene_gl_has_cockpit(v);
     bool smooth = cockpit && bind_smooth(v, dw, dh);
-    unsigned char *texts = cockpit ? malloc((size_t)width * (size_t)height) : NULL;
-    if (texts) {
-        for (int i = 0; i < width * height; ++i) texts[i] = mask[i] == LIVE_OVERLAY ? LIVE_OVERLAY : 0;
-        mask = texts;
-    }
     v->gl.Viewport(0, 0, dw, dh);
     v->gl.ClearColor(0, 0, 0, 0);
     v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (v->scene_on) {
-        if (scene_gl_draw(v, width, height, words) != 0) {
-            free(texts);
-            return -1;
-        }
+        if (scene_gl_draw(v, width, height, words) != 0) return -1;
         if (smooth) resolve(v);
     } else {
         if (flight_mesh(v, &v->stream, width, height, words, count) != 0)
@@ -1614,14 +1637,7 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     }
     v->gl.ActiveTexture(GL_TEXTURE0);
     v->gl.BindTexture(GL_TEXTURE_2D, v->color);
-    for (int i = 0; i < 2; ++i) {
-        v->gl.ActiveTexture(GL_TEXTURE0 + 1 + i);
-        v->gl.BindTexture(GL_TEXTURE_2D, v->flight_tex[i]);
-        tex_params(v);
-        v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED,
-                         GL_UNSIGNED_BYTE, i == 0 ? pixels : mask);
-    }
-    free(texts);
+    if (!use_layers(v, width, height, pixels, mask, revision, cockpit)) return SDL_SetError("out of memory"), -1;
     draw_quad(v, -1, -1, 1, 1, 0, 0, 1, 1);
     if (v->scene_on && !cockpit) draw_tv(v, (float)width, (float)height);
     if (v->scene_on) hud_gl_draw(v, width, height, palette);

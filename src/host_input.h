@@ -25,7 +25,9 @@ enum host_option {
     OPTION_SAVE = 4,        /* keep a copy of the game */
     OPTION_COCKPIT = 5,     /* with OPTION_POLYGONS 2: send the instruments, too
                              * (panel_frame.h) */
-    OPTION_SPEED = 6        /* the clock runs so many times as fast, for replays */
+    OPTION_SPEED = 6,       /* the clock runs so many times as fast, for replays */
+    OPTION_HIDDEN = 7       /* the window does not show the flight, but what the
+                             * headset does */
 };
 
 /* From the runner: {STATE_MESSAGE, its own process if it was just loaded or 0,

@@ -1507,6 +1507,7 @@ static struct {
     int off;                /* the host shows the software picture */
     int scene;              /* it wants the world as well */
     int cockpit;            /* and what the instruments show */
+    int hidden;             /* but not the picture (OPTION_HIDDEN) */
     int has_panel;          /* in this view */
     u16 mask;               /* colour of the panel in the spans, 0 without one */
     u32 count, words[LIVE_WORDS];
@@ -2030,12 +2031,12 @@ static void capture_mask(u8 *image, u8 *p, const u8 *pixels, u32 pitch,
 }
 
 /* What the instruments show for a cockpit in 3D in the window (panel_frame.h). */
-static void send_panel(u32 width, u32 height)
+static int send_panel(u32 width, u32 height)
 {
     static u32 message[3 + PANEL_WORD_LIMIT];
     struct pe32_panel_view all;
     u32 art = width - 2 * a10_cockpit_margin(width, height);
-    if (!pe32_panel_get(&all) || (u32)all.width != art || (u32)all.top + height > (u32)all.height) return;
+    if (!pe32_panel_get(&all) || (u32)all.width != art || (u32)all.top + height > (u32)all.height) return 0;
     u32 *head = message + 3, *to = head + PANEL_HEAD;
     head[PANEL_COLUMNS] = art;
     head[PANEL_ROWS] = (u32)all.height;
@@ -2053,6 +2054,17 @@ static void send_panel(u32 width, u32 height)
     message[1] = (u32)(to - head);
     message[2] = (u32)all.needle_count;
     write_all(frame_fd, message, (u32)(to - message) * sizeof *message);
+    return 1;
+}
+
+/* Whether a host that draws the world and OURS, the cockpit, would show nothing of
+ * the picture. */
+static int is_bare(int ours, const u8 *mask, u32 width, u32 height)
+{
+    if (live.hidden) return 1;
+    if (live.has_panel) return ours && !pe32_panel_has_marks(mask, width, height, a10_cockpit_margin(width, height));
+    for (u32 i = 0; i < width * height; ++i) if (mask[i] == LIVE_OVERLAY) return 0;
+    return 1;
 }
 
 /* Hand the cockpit art, centred in the frame of the given width, and its
@@ -2232,6 +2244,7 @@ static void host_input_poll(void)
                     pe32_scene_reset();
                 }
                 if (rec[i / 4 + 1] == OPTION_COCKPIT) live.cockpit = rec[i / 4 + 2] != 0;
+                if (rec[i / 4 + 1] == OPTION_HIDDEN) live.hidden = rec[i / 4 + 2] != 0;
                 if (rec[i / 4 + 1] == OPTION_SAVE) save_wanted = 1;
                 if (rec[i / 4 + 1] == OPTION_SPEED) set_clock_speed(rec[i / 4 + 2]);
                 if (rec[i / 4 + 1] == OPTION_MAP) pe32_map_record(rec + i / 4);
@@ -2392,20 +2405,23 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     const u32 *scene = pe32_scene_message(&scene_size);
     if (scene && polygons) write_all(frame_fd, scene, scene_size * sizeof *scene);
     else if (scene) pe32_scene_reset();     /* the host lacks its meshes */
-    if (scene && polygons && !vr_desktop && cockpit_wanted() && live.has_panel)
-        send_panel(width, frame->height);
+    if (scene && polygons) {
+        int ours = cockpit_wanted() && live.has_panel && send_panel(width, frame->height);
+        live.count = LIVE_PROJECTION;
+        if (is_bare(ours, mask, width, frame->height)) header[0] = A10_BARE_FRAME;
+    }
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
-    for (y = 0; y < frame->height; y++) {
+    for (y = 0; header[0] != A10_BARE_FRAME && y < frame->height; y++) {
         const u8 *row = pixels + y * pitch;
         write_all(frame_fd, row, width);
         if (eyes == 2) write_all(frame_fd, row + A10_SCREEN_MAX_WIDTH, width);
     }
-    if (header[0] == A10_LIVE_FRAME) {
+    if (polygons) {
         u32 info[2] = {live.count, live.target[0x92]};
         write_all(frame_fd, info, sizeof info);
         write_all(frame_fd, live.words, live.count * sizeof *live.words);
-        write_all(frame_fd, mask, width * frame->height);
+        if (header[0] != A10_BARE_FRAME) write_all(frame_fd, mask, width * frame->height);
     }
     live.target = 0;
     audio_pump();

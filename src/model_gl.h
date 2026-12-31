@@ -25,9 +25,11 @@ SDL_GLContext gl_view_context(const GlView *view);
 /* Render into the current colour/depth framebuffer, top row at v=0. */
 int gl_flight_eye(GlView *view, int width, int height, const unsigned char *palette,
                   const uint32_t *words, unsigned count);
+/* PIXELS and MASK can be null if nothing of them would show over the scene.
+ * REVISION tells them from those of the last call. */
 int gl_flight_present(GlView *view, const SDL_FRect *dest, int width, int height,
                       const unsigned char *palette, const unsigned char *pixels,
-                      const unsigned char *mask, unsigned tint,
+                      const unsigned char *mask, unsigned revision, unsigned tint,
                       const uint32_t *words, unsigned count, const char *snapshot);
 /* The world (scene_frame.h) without the message's three words. The next
  * frames show it in place of the stream's polygons while it is in use. */

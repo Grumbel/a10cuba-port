@@ -471,6 +471,18 @@ the simulation has placed, `src/scene_frame.h` describes the message, and
 frame is a list of positions and axes. Only those of billboards depend on
 the view.
 
+### What still comes from the game's picture
+
+The game does not paint the world: `live_fill` gives it a flat backdrop instead.
+It still walks through all polygons, which takes 0.2 to 0.4 ms of the 50 ms of a
+step. That stays, since the callbacks of the objects and the scenery around the
+aircraft are part of it. The host needs its picture only for the panel of the 2D
+cockpit and for texts over the view. In the cockpit in 3D, in views from outside
+without texts, and while the window shows an eye of the headset (`OPTION_HIDDEN`)
+the runner sends an `A10_BARE_FRAME` without it (`src/live_frame.h`). At 1920x1080
+this takes the runner 1.5 ms instead of 3.6 ms and the host 0.5 ms instead of
+0.9 ms.
+
 ### What the runner reads
 
 Offsets are relative to the DLL's base. The camera argument of the 3D view

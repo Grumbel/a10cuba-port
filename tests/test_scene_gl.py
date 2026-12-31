@@ -17,7 +17,7 @@ import unittest
 # Somebody may touch a real gamepad while the tests run.
 os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
 
-LIVE, SCENE = 0xa10f0005, 0xa10f000b
+LIVE, SCENE, BARE = 0xa10f0005, 0xa10f000b, 0xa10f000c
 TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, SHELL, CANOPY, HILL, STARS = range(9)
 HEAD, BANDS, MARKS = 46, 21, 33
 LINE, DASHED, GLYPH, MOVES = 0, 1, 2, 0x100
@@ -139,9 +139,14 @@ def send_frames():
     elif bad == "mark":
         second = second[:-12] + struct.pack("<I", 7) + second[-8:]
     with os.fdopen(fd, "wb") as pipe:
-        for tag, message in (0xa10f0001, b""), (LIVE, first), (LIVE, second):
+        # A bare frame has no picture and only the projection.
+        last = (BARE, second) if bad == "bare" else (BARE, b"") if bad == "nothing" else (LIVE, second)
+        for tag, message in (0xa10f0001, b""), (LIVE, first), last:
             pipe.write(message + struct.pack("<III", tag, width, height))
             pipe.write(palette)
+            if tag == BARE:
+                pipe.write(struct.pack("<II", 3, 128) + stream[:12])
+                continue
             pipe.write(bytes([1]) * width * height)
             if tag == LIVE:
                 pipe.write(struct.pack("<II", len(stream) // 4, 128) + stream + mask)
@@ -185,6 +190,16 @@ def check(host):
         subprocess.run([*args[:-1], clear], env=dict(env, A10_TEST_SCENE="clear"),
                        capture_output=True, timeout=15, check=True)
         _, outside = picture(clear)
+        broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE="nothing"), capture_output=True, timeout=15)
+        assert broken.returncode > 0 and b"without a picture" in broken.stderr, broken
+        whole = Path(tmp, "bare.bmp")
+        subprocess.run([*args[:-1], whole], env=dict(env, A10_TEST_SCENE="bare"),
+                       capture_output=True, timeout=15, check=True)
+        _, bare = picture(whole)
+    # Nothing of the glass, but the same world around it.
+    for x, y in (50, 200), (160, 14), (160, 230), (115, 120), (208, 120), (256, 72):
+        assert bare(2 * x, 2 * y) == pixel(2 * x, 2 * y), (x, y, bare(2 * x, 2 * y), pixel(2 * x, 2 * y))
+    assert bare(202, 240) == pixel(196, 240), (bare(202, 240), pixel(196, 240))
     assert size == (640, 480), size
     # Down from the top the sky gets brighter, then the ground gets its colour.
     column = [outside(20, y) for y in range(30, 440)]
@@ -608,6 +623,29 @@ class SceneTests(unittest.TestCase):
             self.assertGreater(yellow, 20, i)
         self.assertNotEqual(pictures[0](80, 500), pictures[1](80, 500))
         self.assertEqual(pictures[0](80, 500), pictures[2](80, 500))
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_window_beside_the_headset(self):
+        """The window gets the game's panel at once when it no longer shows the headset's picture."""
+        def press(*keys):
+            return "".join(f"keydown {key}\nwait 2\nkeyup {key}\nwait 2\n" for key in keys)
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(2)]
+            script = Path(directory, "script")
+            script.write_text("wait 20\n" + press("pause", *["down"] * 7, "return", "down", *["left"] * 3) +
+                              f"wait 20\nsnapshot {paths[0]}\n" + press("pause") +
+                              f"wait 6\nsnapshot {paths[1]}\nwait 1\nquit\n")
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                 "--vr-sim", "0,-15,0,700x700", "--screen", "1400x700", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            pictures = [picture(path)[1] for path in paths]
+        # The blue and brown ball, below the menu.
+        for i, get in enumerate(pictures):
+            self.assertGreater(get(690, 565)[2], 200, i)
+            self.assertLess(get(690, 630)[2], 80, i)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_infrared_screen(self):

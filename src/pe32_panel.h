@@ -35,7 +35,8 @@ struct pe32_panel_view {
 };
 /* The result of the last update. 0 if there is none. */
 int pe32_panel_get(struct pe32_panel_view *view);
-/* Whether the game has drawn over the view beside our panel. Same MASK as below. */
+/* Whether the game has drawn over the view, which begins beside our panel. Same
+ * MASK as below. */
 int pe32_panel_has_marks(const uint8_t *mask, uint32_t width, uint32_t height, uint32_t margin);
 /* Put what the game shows, PIXELS and MASK in a frame of the given size, with
  * MARGIN columns beside the panel, over a copy of ours in TO and KIND. Returns

@@ -163,6 +163,8 @@ struct GlView {
     SDL_GLContext ctx;
     bool owns_window;
     unsigned flight_prog, scene_prog, flight_tex[3];
+    unsigned layers;            /* the revision that flight_tex has, 0 for none */
+    bool layers_texts;          /* only with its texts */
     int u_tint, u_origin, u_focal, u_scale, u_eye, u_flip;
     int u_eye_light, u_flight_light, u_ground;
     int u_eye_sky, u_flight_sky, sky_index;

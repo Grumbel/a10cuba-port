@@ -386,6 +386,7 @@ static struct {
     unsigned char palette[1024];
     uint8_t *pixels, *mask;
     uint32_t *rgba, *words, info[2];
+    unsigned revision;          /* of the picture */
     SDL_Texture *texture;
     int count;                  /* frames since the start */
 
@@ -393,6 +394,8 @@ static struct {
     int window_w, window_h, polygons;   /* last sent to the runner */
     uint32_t *scene;                    /* the message before the next frame */
     bool scene_new;
+    bool bare;                          /* the last frame has no picture */
+    int hidden;                         /* sent: the window shows the headset's picture */
     int cockpit;                        /* sent: whether the window has it in 3D */
     struct panel *panel;                /* its instruments, or null */
     bool paused;
@@ -438,6 +441,7 @@ static bool sync_options(void)
 {
     int cockpit = app.gl && run.o->eyes == 1 && !app_headset_on() &&
                   app.settings.now[SET_POLYGONS] == 2 && app.settings.now[SET_COCKPIT];
+    int hidden = app_window_mirrors();
     int w, h, polygons = app.gl && run.o->eyes == 1 ? app.settings.now[SET_POLYGONS] : 0;
     bool changed = false;
     app_flight_size(&w, &h);
@@ -450,6 +454,11 @@ static bool sync_options(void)
     if (polygons != run.polygons) {
         send_input(run.input_fd, INPUT_OPTION, OPTION_POLYGONS, (uint32_t)polygons);
         run.polygons = polygons;
+        changed = true;
+    }
+    if (hidden != run.hidden) {
+        send_input(run.input_fd, INPUT_OPTION, OPTION_HIDDEN, (uint32_t)hidden);
+        run.hidden = hidden;
         changed = true;
     }
     if (cockpit != run.cockpit) {
@@ -852,7 +861,9 @@ static enum received receive(void)
         }
         return GOT_NOTHING;
     }
-    run.live = app.gl && header[0] == A10_LIVE_FRAME;
+    run.bare = header[0] == A10_BARE_FRAME;
+    run.live = app.gl && (header[0] == A10_LIVE_FRAME || run.bare);
+    if (run.bare && !run.scene_new) return bad("a frame without a picture");
     if (app.gl) gl_flight_use_scene(app.gl, run.scene_new);
     run.scene_new = false;
     if ((!run.live && header[0] != 0xa10f0001u) || !header[1] || !header[2] ||
@@ -873,13 +884,17 @@ static enum received receive(void)
         if (!run.texture || !run.pixels || !run.mask || !run.rgba) return bad("out of memory");
         SDL_SetTextureScaleMode(run.texture, SDL_SCALEMODE_NEAREST);
     }
+    /* Not one of an earlier flight either. */
+    static unsigned revision;
+    if (!++revision) ++revision;
+    run.revision = revision;
     if (!read_full(run.frames_fd, run.palette, sizeof run.palette) ||
-        !read_full(run.frames_fd, run.pixels, size)) return bad("incomplete frame");
+        (!run.bare && !read_full(run.frames_fd, run.pixels, size))) return bad("incomplete frame");
     if (run.live) {
         if (!read_full(run.frames_fd, run.info, sizeof run.info) ||
             !run.info[0] || run.info[0] > LIVE_WORDS || run.info[1] > 255 ||
             !read_full(run.frames_fd, run.words, run.info[0] * sizeof *run.words) ||
-            !read_full(run.frames_fd, run.mask, size)) return bad("invalid OpenGL frame");
+            (!run.bare && !read_full(run.frames_fd, run.mask, size))) return bad("invalid OpenGL frame");
     }
     if (run.live && run.panel && run.panel->fresh) use_panel();
     app.menu.flying = true;
@@ -919,8 +934,9 @@ static bool show_frame(void)
         if (!SDL_GetRenderLogicalPresentationRect(app.renderer, &dest)) return false;
         const char *save = app.snapshot;
         app.snapshot = NULL;
-        return gl_flight_present(app.gl, &dest, run.width, run.height, run.palette, run.pixels,
-                                 run.mask, run.info[1], run.words, run.info[0], save) == 0;
+        return gl_flight_present(app.gl, &dest, run.width, run.height, run.palette,
+                                 run.bare ? NULL : run.pixels, run.bare ? NULL : run.mask,
+                                 run.revision, run.info[1], run.words, run.info[0], save) == 0;
     }
     for (size_t i = 0; i < (size_t)run.width * (size_t)run.height; i++) {
         const unsigned char *c = run.palette + run.pixels[i] * 4;

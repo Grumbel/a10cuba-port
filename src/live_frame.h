@@ -24,6 +24,10 @@
  * Projection and near clipping use the original triples.
  * No guest addresses or ABI-dependent types cross the pipe. */
 #define A10_LIVE_FRAME 0xa10f0005u
+/* After a scene (scene_frame.h) the stream has only its projection. If nothing
+ * of the picture would be seen over that, this one comes in place of the other,
+ * without the picture and the layers. */
+#define A10_BARE_FRAME 0xa10f000cu
 enum { LIVE_SKY = 1, LIVE_GROUND = 0x100, LIVE_GROUND_WORDS = 3 };
 enum { LIVE_WORDS = 262144, LIVE_CORNERS = 150, LIVE_PROJECTION = 3 };
 enum { LIVE_WORLD, LIVE_PANEL, LIVE_GLASS, LIVE_OVERLAY };
