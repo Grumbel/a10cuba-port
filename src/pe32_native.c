@@ -21,6 +21,7 @@
 #include "pe32_io.h"
 #include "pe32_stubs.h"
 #include "pe32_hud.h"
+#include "pe32_panel.h"
 #include "pe32_scene.h"
 #include "pe32_theater.h"
 #include "pe32_user.h"
@@ -1403,7 +1404,9 @@ static void __attribute__((fastcall)) stereo_instruments(u8 *panel)
 {
     if (!stereo.second_pass) {
         sim_method update = (sim_method)read32((u8 *)read32(panel) + 0x10);
+        pe32_panel_before(panel);
         update(panel);
+        pe32_panel_after(panel, vr && vr_desktop);
         if (scene_wanted()) pe32_hud_read();
     }
 }
@@ -1935,12 +1938,30 @@ static void vr_finish(const u8 *palette, const u8 *pixels, u32 pitch, const u8 *
     if (vr->panel_focal) {
         u32 margin = a10_cockpit_margin(width, height);
         u32 art = width - 2 * margin;
+        struct pe32_panel_view all;
+        u32 top = 0, rows = height;
+        int whole = pe32_panel_get(&all) && (u32)all.width == art &&
+                    (u32)all.top + height <= (u32)all.height;
+        if (whole) {
+            top = (u32)all.top;
+            rows = (u32)all.height;
+            vr->panel_top += all.down;
+            copy_bytes(vr->panel, all.pixels, art * rows);
+            copy_bytes(vr->mask, all.mask, art * rows);
+        }
         for (u32 y = 0; y < height; ++y) {
-            copy_bytes(vr->panel + y * art, pixels + y * pitch + margin, art);
-            copy_bytes(vr->mask + y * art, mask + y * width + margin, art);
+            u8 *to = vr->panel + (top + y) * art, *kind = vr->mask + (top + y) * art;
+            const u8 *from = pixels + y * pitch + margin, *shown = mask + y * width + margin;
+            /* What the game shows is always right, except for the outline of
+             * the panel: that is a polygon, and it shakes. */
+            for (u32 x = 0; x < art; ++x) {
+                if (whole && (shown[x] == LIVE_PANEL) != (kind[x] == LIVE_PANEL)) continue;
+                to[x] = from[x];
+                kind[x] = shown[x];
+            }
         }
         vr->panel_width = (int)art;
-        vr->panel_height = (int)height;
+        vr->panel_height = (int)rows;
     }
     vr_desktop = 0;
     __atomic_store_n(&vr->state, VR_READY, __ATOMIC_RELEASE);
@@ -2033,6 +2054,8 @@ static int install_stereo(struct pe32_module *dll, u32 width, u32 height, int of
     write32(image + 0x4a504, (u32)stereo_view - (u32)(image + 0x4a508));
     write32(image + 0x39d55, (u32)stereo_prepare - (u32)(image + 0x39d59));
     hook_instruments(image);
+    if (vr && pe32_panel_install(image) < 0)
+        print_error("PE32: unexpected instrument panel, the headset shows half of it\n");
     return 0;
 }
 

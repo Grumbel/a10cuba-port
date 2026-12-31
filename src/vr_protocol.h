@@ -15,6 +15,7 @@ enum { VR_IDLE, VR_REQUEST, VR_BUSY, VR_READY };
  * including the count and terminal span. Only written pages are backed. */
 enum { VR_MAX_SIZE = 4096, VR_SPAN_WORDS = 1024 * VR_MAX_SIZE };
 enum { VR_WIDTH = 1152, VR_HEIGHT = 870 };    /* largest cockpit art */
+enum { VR_PANEL_HEIGHT = 1206 };              /* with what the game shows only when looking down */
 
 struct vr_eye {
     short axes[9];       /* eye axes in seat space, Q14, right/up/forward */
@@ -34,9 +35,10 @@ struct vr_mailbox {
         unsigned words[LIVE_WORDS];
     } world[2];
     unsigned char palette[1024];
-    /* The cockpit art of the mission's screen size, rows without gaps. */
-    unsigned char panel[VR_WIDTH * VR_HEIGHT];
-    unsigned char mask[VR_WIDTH * VR_HEIGHT];
+    /* The cockpit art of the mission's screen size, rows without gaps. It
+     * begins PANEL_TOP pixels above the middle of the view. */
+    unsigned char panel[VR_WIDTH * VR_PANEL_HEIGHT];
+    unsigned char mask[VR_WIDTH * VR_PANEL_HEIGHT];
     int panel_width, panel_height, panel_top, panel_focal;
 };
 

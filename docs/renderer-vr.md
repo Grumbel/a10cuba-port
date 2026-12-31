@@ -825,6 +825,40 @@ image to the requested output while preserving the field of view.
   Rotation since the game draw is applied before submission. The
   panel and dialogs use the latest eye positions as well.
 
+### The whole instrument panel
+
+The panel is one picture, `SPDX` 901–904 (1152×1206 in the largest size). The
+game shows 870 rows of it: view 1 from the top, view 2 from row 336 (rectangles
+at `0xa47f8`, top, left, bottom, right, two for each size). For each view it
+makes a new object of class `0x99990` (constructor `0xbd50`, update `0xc540`).
+Each instrument is enabled if it is within the rectangle (`FUN_1004b820`), and
+the update also asks these flags:
+
+| offset | meaning |
+| --- | --- |
+| `+0x08`, `+0x28`, `+0x2c` | outline, screen, cockpit |
+| `+0x32` | art |
+| `+0x4c`, `+0x4e`, `+0x50` | instruments at the HUD, the HUD, lower instruments |
+| `+0x52` | first update: draw all |
+
+`src/pe32_panel.c` makes one more such object for the headset, with a rectangle
+of the whole art, no HUD, and memory of ours as its screen. Instruments draw at
+`0xbf03c` (first pixel) with the pitch at `0xbeec0`, which are ours during its
+update. The simulator must not notice:
+
+* The update clears the flags of what has changed (`+0x184` of the aircraft),
+  so ours get those from before the game's own update.
+* It sees copies of the cockpit, the aircraft and the weapon stations. These
+  have no radar warnings and no TV, because the list and the picture belong to
+  the game's panel. Both of its views show those two instruments.
+* The random numbers and the globals are put back.
+
+Rows that the game shows come from its picture, the others from ours. Windows
+and edges are where the art has them, not where the game's polygon is. The
+panel stays at its place when the game changes between the views; its lower
+view (key 2) only turns the HUD off. In the largest size the art moves by 336
+rows but the middle of the view (`0xa4470`) by 335, so the latter counts.
+
 ### Verification and limits
 
 Preview a fixed pose without a runtime using `--vr-sim yaw,pitch,roll[,WxH]` in
@@ -902,5 +936,7 @@ effects need more flight testing.
   renderer](#scene-renderer) draws the world from sky to ground, the
   canopy and the HUD. Still to do:
   - [ ] Cockpit instruments.
+  - [ ] A cockpit in 3D with the look of the original: dashboard, consoles,
+    canopy frame, instruments with depth.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour.

@@ -70,6 +70,25 @@ class StereoTests(unittest.TestCase):
         self.assertAlmostEqual(arch, 3 * far, delta=4)
         self.assertGreater(arch, panel)
 
+    def test_vr_whole_panel(self):
+        # The game shows the upper or the lower part of the panel. In the
+        # headset both are there, at the same place and up to date.
+        def lower_part(keys):
+            with tempfile.TemporaryDirectory() as directory:
+                script = Path(directory) / "keys.txt"
+                script.write_text(keys)
+                rows, _ = self.eyes("--vr-sim", "0,-28,0", "--new-renderer", "--script", script,
+                                    size=(864, 864), driver="offscreen")
+            return [row[4*x:4*x+3] for row in rows[430:490] for x in range(310, 590)]
+
+        down = "wait 10\nkeydown 2\nwait 2\nkeyup 2\n"
+        looking_up, looking_down = lower_part("wait 1\n"), lower_part(down)
+        bright = sum(min(pixel) > 130 for pixel in looking_down)
+        self.assertGreater(bright, 300)
+        different = sum(max(abs(a - b) for a, b in zip(*pixels)) > 40
+                        for pixels in zip(looking_up, looking_down))
+        self.assertLess(different, bright / 4)
+
     def check_vr_views(self, *options):
         def preview(pose, mirror):
             return self.eyes("--vr-sim", pose, *options, "--vr-mirror", mirror,

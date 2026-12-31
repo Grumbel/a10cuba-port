@@ -1,0 +1,232 @@
+/* SPDX-FileCopyrightText: 2026 Ingo Ruhnke */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#include "pe32_panel.h"
+#include "live_frame.h"
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+
+/* Addresses in A10Sim.dll (docs/renderer-vr.md). */
+enum { CONSTRUCT = 0xbd50, UPDATE = 0xc540, DRAW_ART = 0x750e0, PANEL_CLASS = 0x99990,
+       DATA = 0xa4000, DATA_BYTES = 134696, RECTS = 0xa47f8, GLASS = 0xa4410, CENTRES = 0xa4470,
+       ORIGIN = 0xbf03c, PITCH = 0xbeec0, RANDOM = 0xc1c18, RANDOM_BYTES = 0xe0 };
+/* Of a panel. */
+enum { PANEL_BYTES = 0x1bfa, OUTLINE = 8, SCREEN = 0x28, COCKPIT = 0x2c, ART = 0x32,
+       WITH_HUD = 0x4e, LOWER = 0x50, FIRST = 0x52 };
+/* Of the other objects. */
+enum { SCREEN_BYTES = 0x68, SCREEN_PIXELS = 2, SCREEN_PITCH = 6, SCREEN_TIER = 0x18,
+       COCKPIT_BYTES = 0x1e0, COCKPIT_SEAT = 0x17a, COCKPIT_TV = 0x17e,
+       SEAT_BYTES = 0xf0, SEAT_AIRCRAFT = 0xec,
+       AIRCRAFT_BYTES = 0x534, CHANGED = 0x184, CHANGED_TV = 0x240000,
+       STATIONS = 0x222, STATIONS_BYTES = 11 * 0x18, TV_MODE = 0x4ca,
+       CONTACTS = 0x4d4, CONTACT_COUNT = 0x4d8 };
+
+static struct {
+    u8 *image;
+    const u8 *shown;            /* the game's panel of the last update */
+    const u8 *cockpit;
+    u32 changed;
+    int ready, fresh, top, down, width, height;
+    u32 origin, pitch;
+    /* The game must not find out. Everything that an update writes to is a
+     * copy, except for the few globals that are put back. */
+    u8 panel[PANEL_BYTES + 2], screen[SCREEN_BYTES], cockpit_copy[COCKPIT_BYTES],
+       seat[SEAT_BYTES], aircraft[AIRCRAFT_BYTES], stations[STATIONS_BYTES];
+    u8 pixels[PE32_PANEL_WIDTH * PE32_PANEL_HEIGHT], mask[PE32_PANEL_WIDTH * PE32_PANEL_HEIGHT];
+} whole __attribute__((aligned(16)));
+
+static u32 load(const u8 *at)
+{
+    return *(const u32 __attribute__((aligned(1), may_alias)) *)at;
+}
+
+static int load16(const u8 *at)
+{
+    return *(const int16_t __attribute__((aligned(1), may_alias)) *)at;
+}
+
+static void store(u8 *at, u32 value)
+{
+    *(u32 __attribute__((aligned(1), may_alias)) *)at = value;
+}
+
+static void store16(u8 *at, int value)
+{
+    *(int16_t __attribute__((aligned(1), may_alias)) *)at = (int16_t)value;
+}
+
+static void copy(u8 *to, const u8 *from, u32 size)
+{
+    __asm__ volatile("rep movsb" : "+D"(to), "+S"(from), "+c"(size) : : "memory");
+}
+
+static void fill(u8 *to, u8 value, u32 size)
+{
+    __asm__ volatile("rep stosb" : "+D"(to), "+c"(size) : "a"(value) : "memory");
+}
+
+int pe32_panel_install(u8 *image)
+{
+    /* sub esp,0x4c; push ebx..ebp; mov eax,[ecx+0x2c] */
+    if (load(image + UPDATE) != 0x534cec83u || load(image + UPDATE + 4) != 0x8b555756u ||
+        load(image + PANEL_CLASS + 0x10) != (u32)(image + UPDATE)) return -1;
+    whole.image = image;
+    return 0;
+}
+
+static const u8 *aircraft_of(const u8 *panel)
+{
+    const u8 *cockpit = (const u8 *)load(panel + COCKPIT);
+    const u8 *seat = cockpit ? (const u8 *)load(cockpit + COCKPIT_SEAT) : 0;
+    return seat ? (const u8 *)load(seat + SEAT_AIRCRAFT) : 0;
+}
+
+void pe32_panel_before(const u8 *panel)
+{
+    const u8 *aircraft = aircraft_of(panel);
+    whole.changed = aircraft ? load(aircraft + CHANGED) : 0;
+}
+
+/* Copies of what the panel looks at. No contacts and no TV: those have state
+ * of their own, and the game shows them in both of its views. */
+static int copy_state(const u8 *panel)
+{
+    const u8 *cockpit = (const u8 *)load(panel + COCKPIT), *aircraft = aircraft_of(panel);
+    if (!aircraft) return 0;
+    copy(whole.cockpit_copy, cockpit, COCKPIT_BYTES);
+    copy(whole.seat, (const u8 *)load(cockpit + COCKPIT_SEAT), SEAT_BYTES);
+    copy(whole.aircraft, aircraft, AIRCRAFT_BYTES);
+    store(whole.cockpit_copy + COCKPIT_SEAT, (u32)whole.seat);
+    store(whole.cockpit_copy + COCKPIT_TV, 0);
+    store(whole.seat + SEAT_AIRCRAFT, (u32)whole.aircraft);
+    if (load(aircraft + STATIONS)) {
+        copy(whole.stations, (const u8 *)load(aircraft + STATIONS), STATIONS_BYTES);
+        store(whole.aircraft + STATIONS, (u32)whole.stations);
+    }
+    store(whole.aircraft + CHANGED, whole.changed & ~(u32)CHANGED_TV);
+    store(whole.aircraft + CONTACTS, 0);
+    whole.aircraft[CONTACT_COUNT] = 0;
+    whole.aircraft[TV_MODE] = 0;
+    return 1;
+}
+
+static void draw_art(void)
+{
+    typedef void (__attribute__((cdecl)) *art_drawer)(u32, const short *, u8 *, u32, const short *);
+    const short all[4] = {0, 0, (short)whole.height, (short)whole.width};
+    ((art_drawer)(whole.image + DRAW_ART))(load(whole.panel + ART), all, whole.pixels,
+                                           (u32)whole.width, all);
+}
+
+/* What is not drawn is a window. */
+static void draw_mask(int tier)
+{
+    u32 size = (u32)(whole.width * whole.height);
+    fill(whole.pixels, 0, size);
+    draw_art();
+    for (u32 i = 0; i < size; ++i) whole.mask[i] = whole.pixels[i] ? LIVE_PANEL : LIVE_WORLD;
+    fill(whole.pixels, 1, size);
+    draw_art();
+    for (u32 i = 0; i < size; ++i)
+        if (whole.pixels[i] != 1) whole.mask[i] = LIVE_PANEL;
+    /* The glass of the HUD as in FUN_1000c2d0. */
+    const u8 *r = whole.image + GLASS + 8 * tier;
+    int top = load16(r), left = load16(r + 2), bottom = load16(r + 4), right = load16(r + 6);
+    for (int y = 2; y < bottom - top; ++y) {
+        int corner = y < 20 ? 20 - y : 0;
+        for (int x = left + corner; x < right - corner; ++x) {
+            u8 *m = whole.mask + (top + y) * whole.width + x;
+            if (*m == LIVE_WORLD) *m = LIVE_GLASS;
+        }
+    }
+}
+
+static int create(const u8 *panel)
+{
+    typedef void (__attribute__((thiscall)) *constructor)(u8 *, u8 *, u8 *, u32, u32, u32, u32, u32);
+    static u8 data[DATA_BYTES];
+    const u8 *screen = (const u8 *)load(panel + SCREEN);
+    int tier = screen ? load16(screen + SCREEN_TIER) : -1;
+    if (tier < 0 || tier > 3) return 0;
+    /* Two places of the panel: top, left, bottom, right. */
+    u8 *rects = whole.image + RECTS + 16 * tier;
+    whole.width = load16(rects + 6);
+    whole.height = load16(rects + 12);
+    if (whole.width < 1 || whole.width > PE32_PANEL_WIDTH ||
+        whole.height < 1 || whole.height > PE32_PANEL_HEIGHT) return 0;
+    copy(whole.screen, screen, SCREEN_BYTES);
+    store(whole.screen + SCREEN_PIXELS, (u32)whole.pixels);
+    store16(whole.screen + SCREEN_PITCH, whole.width);
+    fill(whole.panel, 0, sizeof whole.panel);
+
+    /* It makes itself the current one. Only its memory from the heap stays:
+     * a little, once for each cockpit. */
+    copy(data, whole.image + DATA, DATA_BYTES);
+    store16(rects, 0);
+    store16(rects + 2, 0);
+    store16(rects + 4, whole.height);
+    store16(rects + 6, whole.width);
+    ((constructor)(whole.image + CONSTRUCT))(whole.panel, whole.screen, whole.cockpit_copy,
+                                             load(panel + OUTLINE), 1, 1, 0, 0);
+    whole.origin = load(whole.image + ORIGIN);
+    whole.pitch = load(whole.image + PITCH);
+    copy(whole.image + DATA, data, DATA_BYTES);
+
+    store16(whole.panel + WITH_HUD, 0);
+    store16(whole.panel + LOWER, 1);
+    if (!load(whole.panel + ART)) return 0;
+    draw_mask(tier);
+    return 1;
+}
+
+void pe32_panel_after(const u8 *panel, int wanted)
+{
+    typedef void (__attribute__((fastcall)) *method)(u8 *);
+    u8 *image = whole.image;
+    if (!image) return;
+    if (!wanted || load(panel) != (u32)image + PANEL_CLASS || !copy_state(panel)) {
+        whole.shown = 0;
+        whole.fresh = 0;
+        return;
+    }
+    const u8 *cockpit = (const u8 *)load(panel + COCKPIT);
+    if (whole.cockpit != cockpit) {
+        whole.cockpit = cockpit;
+        whole.shown = 0;
+        whole.ready = create(panel);
+    }
+    if (!whole.ready) return;
+    /* Some changes were told to nobody or to another panel. */
+    if (whole.shown != panel) store16(whole.panel + FIRST, 1);
+    whole.shown = panel;
+
+    static u8 random[RANDOM_BYTES];
+    u32 origin = load(image + ORIGIN), pitch = load(image + PITCH);
+    copy(random, image + RANDOM, RANDOM_BYTES);
+    store(image + ORIGIN, whole.origin);
+    store(image + PITCH, whole.pitch);
+    ((method)(image + UPDATE))(whole.panel);
+    store(image + ORIGIN, origin);
+    store(image + PITCH, pitch);
+    copy(image + RANDOM, random, RANDOM_BYTES);
+
+    int tier = load16(whole.screen + SCREEN_TIER), lower = load16(panel + LOWER);
+    const u8 *centres = image + CENTRES + 40 * tier;
+    whole.top = lower ? load16(image + RECTS + 16 * tier + 8) : 0;
+    whole.down = lower ? load16(centres + 6) - load16(centres + 2) : 0;
+    whole.fresh = 1;
+}
+
+int pe32_panel_get(struct pe32_panel_view *view)
+{
+    if (!whole.fresh) return 0;
+    view->width = whole.width;
+    view->height = whole.height;
+    view->top = whole.top;
+    view->down = whole.down;
+    view->pixels = whole.pixels;
+    view->mask = whole.mask;
+    return 1;
+}

@@ -389,9 +389,9 @@ static void upload(GLuint texture, int w, int h, const void *pixels)
 
 static void update_panel(void)
 {
-    static uint32_t panel[VR_WIDTH * VR_HEIGHT], overlay[VR_WIDTH * VR_HEIGHT];
+    static uint32_t panel[VR_WIDTH * VR_PANEL_HEIGHT], overlay[VR_WIDTH * VR_PANEL_HEIGHT];
     int w = vr.box->panel_width, h = vr.box->panel_height;
-    if (w <= 0 || h <= 0 || w > VR_WIDTH || h > VR_HEIGHT) {
+    if (w <= 0 || h <= 0 || w > VR_WIDTH || h > VR_PANEL_HEIGHT) {
         vr.panel_focal = 0;
         return;
     }
