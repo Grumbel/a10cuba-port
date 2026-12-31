@@ -35,6 +35,8 @@ static const u32 LINES[] = {0x4cc46, 0x4ccad, 0x4ceb4, 0x4d132, 0x4d39e}, PLACES
 
 /* Pictures with several states, in the order of vr_protocol.h. */
 enum { LAMP_CLASS = 0x9b7b8, STATE = 8 };
+/* The ball of the horizon, and what it was last drawn for. */
+enum { BALL = 0x13aa, BALL_ART = 0x12, BALL_PITCH = 0x2a, BALL_ROLL = 0x2c };
 static const u16 SWITCHES[] = {0x5b6, 0x5ee, 0x65e, 0x67a, 0x6b2};
 
 static struct {
@@ -343,6 +345,10 @@ int pe32_panel_get(struct pe32_panel_view *view)
         view->switches[i] = (short)(load(lamp) == (u32)whole.image + LAMP_CLASS ?
                                     load16(lamp + STATE) : -1);
     }
+    view->horizon[0] = load(whole.panel + BALL + BALL_ART) != 0;
+    view->horizon[1] = (short)load16(whole.panel + BALL + BALL_PITCH);
+    view->horizon[2] = (short)load16(whole.panel + BALL + BALL_ROLL);
+    view->horizon[3] = 0;
     for (int i = 0; i < needles.count; ++i)
         needles.list[i].length = (short)(load16(needles.objects[i] + SHOWN) ?
                                          load16(needles.objects[i] + LENGTH) : 0);

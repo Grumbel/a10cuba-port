@@ -44,6 +44,10 @@ struct CockpitGl {
     short switches[VR_SWITCHES];
     float moved_from[VR_SWITCHES];              /* positions */
     uint64_t moved[VR_SWITCHES];                /* when that changed, in ns */
+    /* The horizon turns as the needles do. Radians. */
+    bool horizon;
+    float pitch, roll, pitch_by, roll_by;
+    Vec3 sky, ground;
 };
 
 static const char *COCKPIT_VS =
@@ -385,9 +389,7 @@ static const struct { float x, y, w, h, depth; } parts[] = {
     {778, 932, 52, 0, 7}, {883, 932, 52, 0, 7}, {991.5f, 932, 52, 0, 7}, {1096.5f, 932, 52, 0, 7},
     {778, 1037, 52, 0, 7}, {883, 1037, 52, 0, 7}, {778, 1141.5f, 52, 0, 7}, {883, 1141.5f, 52, 0, 7},
     /* Knobs and round buttons. */
-    {265.5f, 425, 22, 0, -9}, {98, 582, 17, 0, -4}, {304.5f, 522, 11, 0, -10},
-    {666.5f, 826, 16, 0, -11}, {734.5f, 842.5f, 11, 0, -10}, {513, 1048.5f, 16, 0, -11},
-    {667.5f, 1048.5f, 16, 0, -11}, {551.5f, 1106, 22, 0, -8},
+    {265.5f, 425, 22, 0, -9}, {98, 582, 17, 0, -4}, {551.5f, 1106, 22, 0, -8},
     {369.5f, 937.5f, 8.5f, 12, -3},
     /* Handles, buttons and lamps. */
     {401.3f, 419, 67.5f, 28, -12}, {581.5f, 419, 68, 28, -12}, {764, 416.5f, 67.5f, 28, -12},
@@ -413,6 +415,13 @@ static const float WHEELS[][3] = {
     {28.5f, 1110.5f, 19.5f}, {55, 1110.5f, 19.5f}, {416.8f, 1110.5f, 19.5f}, {443.5f, 1110.5f, 19.5f},
     {570, 1164, 19.5f}, {597, 1164, 19.5f},
 };
+/* White knobs that never move: place, radius, flutes. */
+static const struct { float x, y, r; int flutes; } GRIPS[] = {
+    {304.5f, 522, 11.5f, 14}, {667, 826.5f, 16.5f, 6}, {735, 841.5f, 15, 14},
+    {512.5f, 1044.5f, 21, 6}, {667, 1044.5f, 21, 6},
+};
+/* The horizon: middle, radius of the ball and of the ring around it. */
+static const float HORIZON[4] = {589, 730.5f, 62, 80};
 /* Levers and knobs that turn. The painted ones, inside of a circle around the
  * middle and of a box, go away under copies of a plain place. An angle is 0 for
  * up and turns to the right. FIRST is that of position 0. */
@@ -536,6 +545,31 @@ static void add_wheel(Verts *to, const Panel *p, const float wheel[3])
         Vert now[4] = {art_vert(p, wheel[0] - half, y, 0, 0.4f), art_vert(p, wheel[0] - half, y, up, 1),
                        art_vert(p, wheel[0] + half, y, up, 1), art_vert(p, wheel[0] + half, y, 0, 0.4f)};
         for (int k = 0; i && k < 3; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
+        memcpy(last, now, sizeof last);
+    }
+}
+
+static void add_grip(Verts *to, const Panel *p, float x, float y, float r, int flutes)
+{
+    enum { SIDES = 84, RINGS = 6 };
+    /* Base, side of the body, a round edge and the top. */
+    static const float wide[RINGS] = {1, 0.97f, 0.84f, 0.80f, 0.70f, 0}, high[RINGS] = {0, 0.0025f, 0.0027f, 0.0085f, 0.0098f, 0.0102f},
+                       level[RINGS] = {0.30f, 0.36f, 0.42f, 0.60f, 0.68f, 0.70f};
+    float tall = 0.75f + r / 60;
+    Vert last[RINGS];
+    for (int i = 0; i <= SIDES; ++i) {
+        float t = 2 * SDL_PI_F * (float)i / SIDES, groove = 1 - fabsf(cosf(t * (float)flutes / 2));
+        float flute = 1 - 0.16f * groove;
+        Vert now[RINGS];
+        for (int k = 0; k < RINGS; ++k) {
+            float far = r * wide[k] * (k > 1 && k < 5 ? flute * 1.06f : 1);
+            now[k] = art_vert(p, x + far * cosf(t), y + far * sinf(t), high[k] * tall,
+                              level[k] * (k > 1 && k < 4 ? 1 - 0.55f * groove : 1));
+            now[k].u = -1;
+            float up = k == 0 || k == 2 || k == 3 ? 0.25f : k == 4 ? 1.5f : 4;
+            now[k].normal = unit(plus(vec(cosf(t), -sinf(t), 0), now[k].normal, up));
+        }
+        for (int k = 0; i && k < RINGS - 1; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
         memcpy(last, now, sizeof last);
     }
 }
@@ -760,6 +794,8 @@ static void build_panel(GlView *v, const uint32_t *pixels)
                                            {x1-n, y1}, {x0+n, y1}, {x0, y1-n}, {x0, y0+n}},
               8, -TV.depth / 1000);
     for (size_t i = 0; i < SDL_arraysize(WHEELS); ++i) add_wheel(&to, &p, WHEELS[i]);
+    for (size_t i = 0; i < SDL_arraysize(GRIPS); ++i)
+        add_grip(&to, &p, GRIPS[i].x, GRIPS[i].y, GRIPS[i].r, GRIPS[i].flutes);
     add_surroundings(&to, &p);
     /* What holds the panel. */
     float bottom = (float)h / p.art;
@@ -786,6 +822,34 @@ static float turned(const struct CockpitGl *c)
     return fminf(1, (float)(SDL_GetTicksNS() - c->turned) / 60e6f);
 }
 
+static Vec3 of_picture(uint32_t rgb)
+{
+    return vec((float)(rgb & 255) / 255, (float)(rgb >> 8 & 255) / 255, (float)(rgb >> 16 & 255) / 255);
+}
+
+/* Before take_needles, which starts the time again. */
+static void take_horizon(struct CockpitGl *c, const GlPanel *panel)
+{
+    bool known = panel->horizon && panel->horizon[0];
+    if (known) {
+        const float unit_angle = 2 * SDL_PI_F / 65536;
+        float part = turned(c), pitch = (float)panel->horizon[1] * unit_angle;
+        float roll = (float)panel->horizon[2] * unit_angle;
+        c->pitch += part * c->pitch_by;
+        c->roll += part * c->roll_by;
+        c->pitch_by = pitch - c->pitch;
+        c->roll_by = remainderf(roll - c->roll, 2 * SDL_PI_F);
+        /* Straight up or down the roll jumps by half a turn. */
+        if (!c->horizon || panel->still || fabsf(c->roll_by) > SDL_PI_F / 2) {
+            c->pitch = pitch, c->roll = roll;
+            c->pitch_by = c->roll_by = 0;
+        }
+        c->sky = of_picture(panel->sky);
+        c->ground = of_picture(panel->ground);
+    }
+    c->horizon = known;
+}
+
 static void take_needles(struct CockpitGl *c, const GlPanel *panel)
 {
     float part = turned(c);
@@ -801,9 +865,7 @@ static void take_needles(struct CockpitGl *c, const GlPanel *panel)
     }
     c->needle_count = panel->needle_count;
     c->turned = SDL_GetTicksNS();
-    uint32_t rgb = panel->needle_colour;
-    c->needle_colour = vec((float)(rgb & 255) / 255, (float)(rgb >> 8 & 255) / 255,
-                           (float)(rgb >> 16 & 255) / 255);
+    c->needle_colour = of_picture(panel->needle_colour);
 }
 
 /* How far below the panel the instrument at a place is, in metres. */
@@ -963,6 +1025,144 @@ static void add_knob(Verts *to, const Panel *p, const struct control *c, float a
 #undef UP
 }
 
+/* ---- Horizon --------------------------------------------------------------- */
+
+typedef struct {
+    Verts *to;
+    const Panel *p;
+    float right[2], up[2];      /* of the ball, in the art */
+    float moved;                /* the horizon is so far below the middle, in the art */
+} Ball;
+
+/* On the ball, from its middle: a dome in the ring. */
+static Vert ball_vert(const Ball *b, float across, float along, float above, Vec3 colour)
+{
+    float far = SDL_min((across * across + along * along) / (HORIZON[2] * HORIZON[2]), 1);
+    float dx = b->right[0] * across + b->up[0] * along, dy = b->right[1] * across + b->up[1] * along;
+    Vert v = art_vert(b->p, HORIZON[0] + dx, HORIZON[1] + dy, -0.0022f - 0.0043f * far + above, 1);
+    v.u = -2;
+    v.colour = plus(vec(0, 0, 0), colour, 1 - 0.30f * far * far);
+    v.normal = unit(plus(v.normal, vec(dx, -dy, 0), 0.9f / HORIZON[2]));
+    return v;
+}
+
+/* From one height to another, as wide as the ball. */
+static void add_side(const Ball *b, float from, float to, Vec3 colour)
+{
+    enum { ROWS = 14, COLUMNS = 16 };
+    const float r = HORIZON[2];
+    from = SDL_clamp(from, -r, r), to = SDL_clamp(to, -r, r);
+    if (to - from < 0.01f) return;
+    Vert last[COLUMNS + 1], now[COLUMNS + 1];
+    for (int i = 0; i <= ROWS; ++i) {
+        /* Closer rows at the ends keep the outline round. */
+        float a = asinf(from / r), e = asinf(to / r), y = r * sinf(a + (e - a) * (float)i / ROWS);
+        float half = sqrtf(fmaxf(r * r - y * y, 0));
+        for (int k = 0; k <= COLUMNS; ++k) {
+            now[k] = ball_vert(b, half * (2 * (float)k / COLUMNS - 1), y, 0, colour);
+            if (i && k) put_quad(b->to, last[k - 1], last[k], now[k], now[k - 1]);
+        }
+        memcpy(last, now, sizeof last);
+    }
+}
+
+/* A line that turns with the ball. Heights are from the horizon. */
+static void add_mark(const Ball *b, float x0, float y0, float x1, float y1, float wide, Vec3 colour)
+{
+    float r = HORIZON[2] - 0.5f, dx = x1 - x0, dy = y1 - y0, first = 0, last = 1;
+    y0 -= b->moved;
+    /* The part of it on the ball. */
+    float a = dx * dx + dy * dy, half = x0 * dx + y0 * dy, inside = half * half - a * (x0 * x0 + y0 * y0 - r * r);
+    if (inside <= 0) return;
+    first = fmaxf(first, (-half - sqrtf(inside)) / a), last = fminf(last, (-half + sqrtf(inside)) / a);
+    if (first >= last) return;
+    float long_ = sqrtf(a), sx = -dy / long_ * wide / 2, sy = dx / long_ * wide / 2;
+    int parts_ = 1 + (int)((last - first) * long_ / 5);
+    Vert before[2];
+    for (int i = 0; i <= parts_; ++i) {
+        float t = first + (last - first) * (float)i / (float)parts_, x = x0 + dx * t, y = y0 + dy * t;
+        Vert now[2] = {ball_vert(b, x + sx, y + sy, 0.0004f, colour), ball_vert(b, x - sx, y - sy, 0.0004f, colour)};
+        if (i) put_quad(b->to, before[0], now[0], now[1], before[1]);
+        memcpy(before, now, sizeof before);
+    }
+}
+
+/* A flat ring or a part of it. */
+static void add_ring(Verts *to, const Panel *p, float from, float till, float r0, float r1, float h0, float h1,
+                     Vec3 colour)
+{
+    int count = SDL_max(1, (int)((till - from) * 10));
+    Vert last[2];
+    for (int i = 0; i <= count; ++i) {
+        float t = from + (till - from) * (float)i / (float)count, x = cosf(t), y = sinf(t);
+        Vert now[2] = {art_vert(p, HORIZON[0] + r0 * x, HORIZON[1] + r0 * y, h0, 1),
+                       art_vert(p, HORIZON[0] + r1 * x, HORIZON[1] + r1 * y, h1, 1)};
+        for (int k = 0; k < 2; ++k) {
+            now[k].u = -2;
+            now[k].colour = plus(vec(0, 0, 0), colour, k ? 0.80f : 1);
+        }
+        if (i) put_quad(to, last[0], last[1], now[1], now[0]);
+        memcpy(last, now, sizeof last);
+    }
+}
+
+/* A bar of the airplane before the ball, with sides. */
+static void add_bar(Verts *to, const Panel *p, const float a[2], const float b[2], float flip, Vec3 colour)
+{
+    const float low = -0.0016f, high = -0.0005f, wide = 1.1f;
+    float dx = (b[0] - a[0]) * flip, dy = b[1] - a[1], far = hypotf(dx, dy);
+    float ex = dx / far * wide, ey = dy / far * wide;
+    Vert v[2][4];
+    for (int k = 0; k < 2; ++k) for (int i = 0; i < 4; ++i) {
+        const float *at = i < 2 ? a : b;
+        float end = i < 2 ? -0.7f : 0.7f, side = i == 0 || i == 3 ? 1.0f : -1.0f;
+        v[k][i] = art_vert(p, HORIZON[0] + at[0] * flip + ex * end - ey * side,
+                           HORIZON[1] + at[1] + ey * end + ex * side, k ? high : low, 1);
+        v[k][i].u = -2;
+        v[k][i].colour = plus(vec(0, 0, 0), colour, k ? 1 : 0.55f);
+    }
+    put_quad(to, v[1][0], v[1][1], v[1][2], v[1][3]);
+    for (int i = 0; i < 4; ++i) {
+        Vert q[4] = {v[1][i], v[1][(i + 1) % 4], v[0][(i + 1) % 4], v[0][i]};
+        for (int k = 0; k < 2; ++k) q[k].colour = plus(vec(0, 0, 0), colour, 0.6f);
+        put_quad(to, q[0], q[1], q[2], q[3]);
+    }
+}
+
+static void add_horizon(Verts *to, const Panel *p, const struct CockpitGl *c)
+{
+    const float r = HORIZON[2], ring = HORIZON[3], ten = r * 10 / 45, part = turned(c);
+    const float roll = c->roll + part * c->roll_by, pitch = c->pitch + part * c->pitch_by;
+    const Vec3 white = c->needle_colour, black = grey(0.13f);
+    Ball b = {to, p, {cosf(roll), sinf(roll)}, {sinf(roll), -cosf(roll)}, r * pitch / (SDL_PI_F / 4)};
+    add_side(&b, -b.moved, r, c->sky);
+    add_side(&b, -r, -b.moved, c->ground);
+    for (int s = -1; s <= 1; s += 2) {
+        Vec3 colour = s > 0 ? white : black;
+        add_mark(&b, 0, 0, 0, (float)s * 9 * ten, 1.1f, colour);
+        for (int i = 1; i <= 9; ++i) {
+            float wide = i > 6 ? 2 : i % 3 ? 3.5f : s > 0 ? 7 : i == 3 ? 46 : 7, y = (float)(s * i) * ten;
+            add_mark(&b, -wide, y, wide, y, 1.1f, colour);
+        }
+        add_mark(&b, (float)s * 11, 0, (float)s * 50, -37, 1.1f, black);
+    }
+    /* The ring only rolls. */
+    add_ring(to, p, roll + SDL_PI_F, roll + 2 * SDL_PI_F, r + 0.8f, ring + 0.5f, -0.0060f, -0.0070f, c->sky);
+    add_ring(to, p, roll, roll + SDL_PI_F, r + 0.8f, ring + 0.5f, -0.0060f, -0.0070f, c->ground);
+    add_ring(to, p, 0, 2 * SDL_PI_F, r - 0.6f, r + 0.9f, -0.0057f, -0.0057f, grey(0.80f));
+    /* Marks at 0, 30, 60, 70 and 90 degrees stay. */
+    static const float at[] = {0, 30, 60, 72, 108, 120, 150, 180, 210, 240, 252, 288, 300, 330};
+    for (size_t i = 0; i < SDL_arraysize(at); ++i) {
+        float t = (at[i] - 90) * SDL_PI_F / 180, half = 0.5f / ring;
+        add_ring(to, p, t - half, t + half, ring - 8, ring - 0.5f, -0.0063f, -0.0067f, grey(0.88f));
+    }
+    static const float wing[][2] = {{0, 0}, {9, 9.5f}, {17, 1}, {41, 1}, {41, -8}, {78, -14}, {41, 8}, {78, 14.5f}};
+    static const unsigned char bars[][2] = {{0, 1}, {1, 2}, {2, 3}, {4, 6}, {4, 5}, {6, 7}};
+    for (int s = -1; s <= 1; s += 2)
+        for (size_t i = 0; i < SDL_arraysize(bars); ++i)
+            add_bar(to, p, wing[bars[i][0]], wing[bars[i][1]], (float)s, white);
+}
+
 /* ---- Drawing --------------------------------------------------------------- */
 
 int cockpit_gl_open(GlView *v)
@@ -1031,6 +1231,7 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     for (int i = 0; i < panel->width * panel->height; i += 7)
         hash = (hash ^ (panel->pixels[i] >> 24 == 255)) * 16777619u;
     c->texture = panel->texture ? panel->texture : own_texture(v, panel);
+    take_horizon(c, panel);
     take_needles(c, panel);
     take_switches(c, panel);
     if (hash == c->outline && panel->width == c->width && panel->height == c->height &&
@@ -1069,6 +1270,7 @@ static void draw_needles(GlView *v)
     Verts to = {0};
     float art = (float)c->width / ART_WIDTH, part = turned(c);
     Panel p = {.c = c, .art = art, .size = DISTANCE / (float)c->focal * art};
+    if (c->horizon) add_horizon(&to, &p, c);
     for (int i = 0; i < c->needle_count; ++i)
         if (c->needles[i].length)
             add_needle(&to, &p, &c->needles[i], c->from[i] + part * c->by[i], c->needle_colour);

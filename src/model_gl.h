@@ -61,6 +61,8 @@ typedef struct {
     int needle_count;
     uint32_t needle_colour;
     const short *switches;      /* VR_SWITCHES of them */
+    const short *horizon;       /* 4, as in vr_protocol.h */
+    uint32_t sky, ground;       /* colours of that */
 } GlPanel;
 void gl_flight_panel(GlView *view, const GlPanel *panel);
 /* Take the painted controls out of such a picture that the cockpit has in 3D. */

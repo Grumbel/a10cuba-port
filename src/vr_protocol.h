@@ -55,6 +55,7 @@ struct vr_mailbox {
     int want_needles, needle_count;
     struct vr_needle needles[VR_NEEDLES];
     short switches[VR_SWITCHES];
+    short horizon[4];           /* whether known, pitch, roll (65536 for 360 degrees), 0 */
 };
 
 static inline int vr_valid_eye(const struct vr_eye *eye)

@@ -438,7 +438,8 @@ static void update_panel(void)
         GlPanel to = {.texture = vr.panel, .width = w, .height = h, .top = vr.panel_top,
                       .focal = vr.panel_focal, .pixels = panel,
                       .needles = vr.box->needles, .needle_colour = palette[0xc0],
-                      .switches = vr.box->switches,
+                      .switches = vr.box->switches, .horizon = vr.box->horizon,
+                      .sky = palette[0xe0], .ground = palette[0xe4],
                       .needle_count = SDL_clamp(vr.box->needle_count, 0, VR_NEEDLES)};
         gl_flight_panel(vr.flight, &to);
     }

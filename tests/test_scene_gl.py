@@ -333,6 +333,42 @@ class SceneTests(unittest.TestCase):
         self.assertGreater(differ(range(535, 556, 2), range(15, 40, 3)), 0.8)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_horizon_in_the_window(self):
+        """The ball has the sky and the ground where the game has them."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            hosts, paths = [], []
+            for name, option in (("old", []), ("new", ["--cockpit-3d"])):
+                paths.append([Path(directory, f"{name}{i}.bmp") for i in range(3)])
+                script = Path(directory, name)
+                script.write_text("wait 14\nkeydown a\nwait 2\nkeyup a\nwait 2\nmove 1500 1100\n" +
+                                  "".join(f"wait 9\nsnapshot {p}\n" for p in paths[-1]) + "quit\n")
+                hosts.append(subprocess.Popen(
+                    [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                     "--screen", "1920x1440", "--script", script, *option],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            for host in hosts:
+                self.assertEqual(host.wait(60), 0)
+            pictures = [[picture(p)[1] for p in row] for row in paths]
+        # Both runs may differ by a step of the game: look at the middle of
+        # each quarter of the ball.
+        def kinds(get):
+            result = []
+            for x, y in ((980, 1110), (1060, 1192), (980, 1270), (900, 1192)):
+                pixels = [get(x + dx, y + dy) for dx in range(-12, 13, 4) for dy in range(-12, 13, 4)]
+                blue = sum(p[2] > p[0] + 60 for p in pixels)
+                result.append(blue / len(pixels))
+            return result
+        seen = set()
+        for old, new in zip(*pictures):
+            for a, b in zip(kinds(old), kinds(new)):
+                if a > 0.9 or a < 0.1:
+                    self.assertAlmostEqual(a, b, delta=0.3)
+                    seen.add(a > 0.5)
+        self.assertEqual(seen, {False, True})
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_levers_in_the_window(self):
         """The 3D levers follow the master arm and the gun rate."""
         with tempfile.TemporaryDirectory() as directory:

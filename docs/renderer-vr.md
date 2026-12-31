@@ -886,6 +886,12 @@ the look of the game: brown frames, grey panels, white knobs.
   the position at +8). The host paints over them in the picture with a plain
   part of the panel (`CONTROLS`) and moves its own in 0.1 s. The fire
   extinguisher and both fuzing knobs never move in the game.
+* The horizon is a ball (`add_horizon`). The runner reads pitch and roll of the
+  last picture from the object at +0x13aa of the panel (+0x2a, +0x2c; 65536 for
+  360°). As in the game (0x77940, 0x78b40) 45° of pitch are the radius of the
+  ball, there is a mark every 10°, and the ring around it only rolls. Sky and
+  ground are the colours 0xe0 and 0xe4. The airplane stands before it.
+* White knobs that never move are in `GRIPS`.
 * `add_surroundings` joins the panel with the walls and the rails: a round lip
   along the glare shield without the steps of its pixels, boards at both sides
   in the colour of the panel, and a seam at its edge.
@@ -981,7 +987,7 @@ effects need more flight testing.
   renderer](#scene-renderer) draws the world from sky to ground, the
   canopy and the HUD. Still to do:
   - [x] Needles of our own.
-  - [ ] Cockpit instruments: horizon, drums and lamps of our own.
+  - [ ] Cockpit instruments: drums and lamps of our own.
   - [ ] Stick and throttles of the [cockpit in 3D](#the-cockpit-in-3d) that
     move.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and

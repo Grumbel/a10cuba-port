@@ -29,6 +29,7 @@ static SDL_Gamepad *pads[8];
 static struct {
     char *text, *next, *path;
     int wait;
+    float x, y;                 /* of the pointer */
 } script;
 
 static void push_key(const char *name, bool down)
@@ -67,6 +68,7 @@ static void push_drag(float x, float y, float x2, float y2)
  *   key NAME      press and release, also Alt+M; keydown, keyup
  *   click X Y     in the window
  *   drag X Y X2 Y2
+ *   move X Y      the pointer; button down, button up: press there
  *   pad BUTTON    SDL's name, for example a or start
  *   drop PATH     a file on the window
  *   move X Y      the mouse
@@ -98,10 +100,18 @@ static void run_script(void)
         } else if (!strcmp(line, "click") && sscanf(arg, "%f %f", &x, &y) == 2) {
             push_drag(x, y, x, y);
             script.wait = 1;
+        } else if (!strcmp(line, "button")) {
+            SDL_Event e = {.button = {.type = !strcmp(arg, "down") ? SDL_EVENT_MOUSE_BUTTON_DOWN
+                                                                   : SDL_EVENT_MOUSE_BUTTON_UP,
+                                      .button = SDL_BUTTON_LEFT, .down = !strcmp(arg, "down"), .clicks = 1,
+                                      .x = script.x, .y = script.y,
+                                      .windowID = SDL_GetWindowID(app.window)}};
+            SDL_PushEvent(&e);
         } else if (!strcmp(line, "drag") && sscanf(arg, "%f %f %f %f", &x, &y, &x2, &y2) == 4) {
             push_drag(x, y, x2, y2);
             script.wait = 1;
         } else if (!strcmp(line, "move") && sscanf(arg, "%f %f", &x, &y) == 2) {
+            script.x = x, script.y = y;
             SDL_Event e = {.motion = {.type = SDL_EVENT_MOUSE_MOTION, .x = x, .y = y,
                                         .windowID = SDL_GetWindowID(app.window)}};
             SDL_PushEvent(&e);
