@@ -276,7 +276,7 @@ static void read_bands(const u8 *scenario, u32 *head)
     for (; wall && ground <= level; ++ground)
         *band++ = load16(scenario + GROUND_COLOURS + 2 * (level - ground)) |
                   height(wall, corners[ground]) << 16;
-    head[SCENE_BANDS] = sky | ground << 16;
+    head[SCENE_BANDS] = sky | ground << 16 | (clouds ? SCENE_IN_CLOUDS : 0);
     head[SCENE_SUN_COLOUR] = night || clouds ? SCENE_NO_SUN : load16(scenario + SUN_COLOUR);
 }
 

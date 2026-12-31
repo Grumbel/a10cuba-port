@@ -49,9 +49,9 @@ def line(kind, x0, y0, x1, y1):
     return struct.pack("<I", kind) + shorts(*(16 * v + 8 for v in (x0, y0, x1, y1)))
 
 
-def scene(meshes, objects, marks=()):
-    # One colour for the sky. The ground begins 0.6 below the horizon.
-    sky = (struct.pack("<I", 1 | 1 << 16) + shorts(3, 0x7fff, 4, -3600) + bytes(4 * 6) +
+def scene(meshes, objects, marks=(), clouds=1):
+    # One colour for the sky, as in a cloud. The ground begins 0.6 below the horizon.
+    sky = (struct.pack("<I", 1 | 1 << 16 | clouds << 31) + shorts(3, 0x7fff, 4, -3600) + bytes(4 * 6) +
            struct.pack("<3I", 0xffffffff, 200, 128 | 256 << 16))
     # The display begins at (110, 20), in the third colour of the frame.
     hud = struct.pack("<I", len(marks)) + shorts(-50, 20, 100, 60, 160, 120) + struct.pack("<I", 3)
@@ -124,6 +124,13 @@ def send_frames():
     elif bad == "slot":
         at = second.index(thing(8, SHADOW, 0, 700, 1000))
         second = second[:at] + struct.pack("<I", 5000) + second[at + 4:]
+    elif bad == "clear":
+        # From up high, over a ground that reaches to the horizon.
+        second = scene([], [], clouds=0)
+        at = 12 + 4 * 8
+        second = second[:at] + struct.pack("<i", 40000) + second[at + 4:]
+        at = 12 + 4 * (BANDS + 2)
+        second = second[:at] + shorts(4, 0) + second[at + 4:]
     elif bad == "mark":
         second = second[:-12] + struct.pack("<I", 7) + second[-8:]
     with os.fdopen(fd, "wb") as pipe:
@@ -169,7 +176,22 @@ def check(host):
             broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE=bad),
                                     capture_output=True, timeout=15)
             assert broken.returncode > 0 and b"bad scene" in broken.stderr, (bad, broken)
+        clear = Path(tmp, "clear.bmp")
+        subprocess.run([*args[:-1], clear], env=dict(env, A10_TEST_SCENE="clear"),
+                       capture_output=True, timeout=15, check=True)
+        _, outside = picture(clear)
     assert size == (640, 480), size
+    # Down from the top the sky gets brighter, then the ground gets its colour.
+    column = [outside(20, y) for y in range(30, 440)]
+    greens = [c[1] for c in column]
+    horizon = max(range(len(column)), key=greens.__getitem__)
+    assert 200 <= horizon + 30 <= 242, horizon
+    assert greens[0] < greens[horizon] - 25, greens
+    for here, there in zip(greens[212:], greens[213:]):
+        assert there <= here + 1, greens
+    # No edge where they meet, but clear ground below.
+    assert all(abs(a - b) < 40 for a, b in zip(column[208], column[213])), column[205:216]
+    assert greens[-1] < 90, greens
 
     def expect(x, y, colour):
         actual = pixel(2 * x, 2 * y)
@@ -183,8 +205,8 @@ def check(host):
     expect(160, 5, shade)       # but ours over a shadow
     expect(160, 14, plain)
     expect(160, 230, blue)      # the ground
-    # A ninth of itself and of the game's haze, the rest is the sky.
-    expect(64, 168, (47, 213, 43))
+    # A little of itself and of the game's haze, the rest is the sky.
+    expect(64, 168, (55, 198, 49))
     expect(125, 120, lit)
     expect(115, 120, plain)     # the marking on it
     expect(160, 120, green)     # culled

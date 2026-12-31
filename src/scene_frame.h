@@ -57,7 +57,7 @@ enum {
     /* The same two for colours that glow, which night does not darken. */
     SCENE_GLOW_TINT = SCENE_GLASS + 2,
     SCENE_GLOW_GLASS = SCENE_GLOW_TINT + 2,
-    SCENE_BANDS = SCENE_GLOW_GLASS + 2,     /* sky | ground << 16: how many of each */
+    SCENE_BANDS = SCENE_GLOW_GLASS + 2,     /* sky | ground << 16: how many of each, and SCENE_IN_CLOUDS */
     SCENE_BAND,                     /* colour | height << 16, SCENE_BAND_LIMIT times */
     SCENE_SUN_COLOUR = SCENE_BAND + 8,      /* or SCENE_NO_SUN */
     SCENE_HAZE,                     /* of the game, r | g << 8 | b << 16 */
@@ -76,6 +76,8 @@ enum {
 /* Among the flags of a face. */
 #define SCENE_ON_FACE 0x8000u
 #define SCENE_NO_SUN 0xffffffffu
+/* The whole sky is the inside of a cloud. */
+#define SCENE_IN_CLOUDS 0x80000000u
 
 enum { SCENE_TERRAIN, SCENE_FLAT, SCENE_SHADOW, SCENE_SOLID,
        SCENE_BILLBOARD /* turned to the camera */, SCENE_SHELL,
