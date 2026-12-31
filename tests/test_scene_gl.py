@@ -369,6 +369,31 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(seen, {False, True})
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_throttles_in_the_headset(self):
+        """They go forward and back with the keys of the game."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(3)]
+            script = Path(directory, "script")
+            script.write_text("wait 14\nkeydown a\nwait 2\nkeyup a\nwait 12\n"
+                              f"snapshot {paths[0]}\nkeydown =\nwait 40\nkeyup =\nsnapshot {paths[1]}\n"
+                              f"keydown -\nwait 60\nkeyup -\nsnapshot {paths[2]}\nquit\n")
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                 "--vr-sim", "-20,-48,0,700x700", "--screen", "1400x700", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            pictures = [picture(path)[1] for path in paths]
+
+        # The light levers stand at the front of their dark slots only when
+        # the throttles are open.
+        front = [sum(min(get(x, y)) > 90 for y in range(315, 338) for x in range(240, 278))
+                 for get in pictures]
+        self.assertLess(front[0], 10, front)
+        self.assertGreater(front[1], 60, front)
+        self.assertLess(front[2], 10, front)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_levers_in_the_window(self):
         """The 3D levers follow the master arm and the gun rate."""
         with tempfile.TemporaryDirectory() as directory:

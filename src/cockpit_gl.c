@@ -332,8 +332,11 @@ static void add_stick_and_seat(Verts *to)
 {
     flat(to, vec(-0.44f, FLOOR, -0.9f), vec(0.44f, FLOOR, -0.9f), vec(0.44f, FLOOR, 1.44f),
          vec(-0.44f, FLOOR, 1.44f), grey(0.17f));
-    flat(to, vec(-0.24f, FLOOR, 1.42f), vec(0.24f, FLOOR, 1.42f), vec(0.225f, -0.23f, 1.42f),
-         vec(-0.225f, -0.23f, 1.42f), grey(0.10f));
+    flat(to, vec(-0.45f, FLOOR, 1.42f), vec(0.45f, FLOOR, 1.42f), vec(0.45f, -0.23f, 1.42f),
+         vec(-0.45f, -0.23f, 1.42f), grey(0.10f));
+    for (int s = -1; s <= 1; s += 2)
+        flat(to, vec((float)s * 0.45f, FLOOR, 0.68f), vec((float)s * 0.45f, FLOOR, 1.44f),
+             vec((float)s * 0.45f, -0.23f, 1.44f), vec((float)s * 0.45f, -0.23f, 0.68f), grey(0.13f));
     /* Behind the seat. */
     box(to, -0.44f, FLOOR, -0.87f, 0.44f, SILL - 0.05f, -0.46f, grey(0.20f));
     for (int s = -1; s <= 1; s += 2) {

@@ -19,7 +19,8 @@ the runner over the input pipe:
 - **Joystick API** — WinMM joystick 0 maps left stick X to roll, left
   stick Y to pitch and right stick X to rudder (R). RT and LT are
   joystick buttons 1 and 2.
-- **Throttle:** right stick Y holds Num+ (up) or Num- (down).
+- **Throttle:** right stick Y holds `=` (up) or `-` (down). The game takes them
+  only while the autopilot is off. Num+ and Num- change the TV screen.
 - **Keys:** buttons are translated to the keyboard shortcuts from
   `A-10-Cuba-keyboard-shortcuts.md`. LB and RB are shift keys; the layer is
   chosen when a button goes down, so releasing a shift first still releases
@@ -70,7 +71,7 @@ from SDL over the [host protocol](launcher.md). This covers events consumed
 by native menus and a new runner starting with an empty input pipe.
 The game polls positions about every 100 ms at `0x41f1b0`. Its constructor
 at `0x41eec0` binds a Z axis to throttle if advertised, so the virtual
-device reports only X, Y and R. Throttle stays on the keypad bindings.
+device reports only X, Y and R. Throttle stays on the keys `=` and `-`.
 
 ## Registry and sound files
 

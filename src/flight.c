@@ -293,7 +293,7 @@ static void pad_axis(struct pad_state *st, int axis, Sint16 value)
     case SDL_GAMEPAD_AXIS_RIGHTX:
         send_input(st->input_fd, INPUT_JOY_AXIS, 3, gamepad_axis_value(value)); break;
     case SDL_GAMEPAD_AXIS_RIGHTY: {
-        unsigned vk = value < -16000 ? 0x6b : value > 16000 ? 0x6d : 0; /* KP + / - */
+        unsigned vk = value < -16000 ? 0xbb : value > 16000 ? 0xbd : 0; /* = and - */
         if (vk != st->throttle_vk) {
             if (st->throttle_vk) send_input(st->input_fd, INPUT_KEY, st->throttle_vk, 0);
             if (vk) send_input(st->input_fd, INPUT_KEY, vk, 1);
