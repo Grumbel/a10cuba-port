@@ -39,7 +39,10 @@ enum { SWITCH_HUD_MODE, SWITCH_RELEASE_MODE, SWITCH_FUEL_DOOR, SWITCH_GUN_RATE, 
 enum { LAMP_GUN_READY, LAMP_STEERING, LAMP_CAUTION, LAMP_STALL, LAMP_R, LAMP_MALF,
        LAMP_AUTOPILOT, LAMP_SAS, LAMP_ECM, LAMP_BRAKE, LAMP_RWR, LAMP_MFD = LAMP_RWR + 5,
        LAMP_HUD = LAMP_MFD + 5, LAMP_STATIONS = LAMP_HUD + 5, VR_STATIONS = 11,
-       VR_LAMPS = LAMP_STATIONS + 4 * VR_STATIONS };
+       LAMP_FIRE = LAMP_STATIONS + 4 * VR_STATIONS,     /* left, APU, right */
+       LAMP_ATTACK = LAMP_FIRE + 3,     /* the signs for the angle of attack, from the top */
+       LAMP_GEAR_DOWN = LAMP_ATTACK + 3, LAMP_GEAR_MOVES = LAMP_GEAR_DOWN + 3,  /* nose, left, right */
+       VR_LAMPS = LAMP_GEAR_MOVES + 3 };
 struct vr_lamps {
     unsigned lit[(VR_LAMPS + 31) / 32];
     signed char labels[VR_STATIONS + 1];

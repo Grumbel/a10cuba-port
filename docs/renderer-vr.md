@@ -904,8 +904,13 @@ the look of the game: brown frames, grey panels, white knobs.
   (`LAMPS`, `RWR_ROW`, `HUD_ROW`, `STATION_LAMPS` in `src/pe32_panel.c`), and
   the 11 labels begin at +0x12b8, 0x16 bytes each. The buttons of the MFD follow
   byte +0x4ca of the aircraft: 0 off, 1 TV, 2 damage, 3 test. The mesh is made
-  again only when one of them changes. Lamps of the landing gear, those beside
-  the HUD and the stripes of the fire handles are still the game's picture.
+  again only when one of them changes.
+* The lights of the gear (+0x88e) and of the angle of attack (+0x8c2) do not
+  keep their state. The runner takes it from the calls at 0xd519 (to 0x4bb30:
+  three bits each for nose, left and right: up, down, in motion or damaged) and
+  at 0xcf65 and 0xd534 (to 0x4bea0: a bit for each sign from the top). The fire
+  handles (+0x706, +0x722, +0x73e) get red stripes. READY, LATCH and DISCON
+  never change in the game.
 * White knobs that never move are in `GRIPS`.
 * `add_surroundings` joins the panel with the walls and the rails: a round lip
   along the glare shield without the steps of its pixels, boards at both sides

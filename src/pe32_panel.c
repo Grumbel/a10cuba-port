@@ -45,14 +45,20 @@ static const u16 COUNTS[] = {0x226, 0x22e, 0x230, 0x21a, 0x21c, 0x232};
 static const u16 HELD[] = {0x23c, 0x23e, 0x240, 0x2c3, 0x2d5};
 /* Objects of the same class for the lamps in the order of vr_protocol.h: single
  * ones, rows with a step, and four for each station. Then the labels of those. */
+static const u16 FIRE[] = {0x706, 0x722, 0x73e};
 static const u16 LAMPS[LAMP_RWR] = {0x776, 0x792, 0x7ca, 0x7ae, 0xcda, 0x60a, 0x872, 0x7e6, 0x75a, 0x83a};
 enum { LAMP_STEP = 0x1c, RWR_ROW = 0x97a, HUD_ROW = 0xc4e, STATION_LAMPS = 0xd0c, STATION_STEP = 0x86,
        LABELS = 0x12b8, LABEL_STEP = 0x16 };
+/* The lights of the gear and of the angle of attack do not keep their state, so
+ * it is taken from the calls that set it. */
+enum { SET_GEAR = 0x4bb30, GEAR_CALL = 0xd519, SET_ATTACK = 0x4bea0 };
+static const u32 ATTACK_CALLS[] = {0xcf65, 0xd534};
 static const u16 SWITCHES[] = {0x5b6, 0x5ee, 0x65e, 0x67a, 0x6b2};
 
 static struct {
     int hidden;                 /* in our picture. -1: this cannot be done */
     int count, fuel;
+    u32 gear, attack;           /* as the game has them */
     const u8 *objects[VR_NEEDLES];
     struct vr_needle list[VR_NEEDLES];
 } needles;
@@ -149,6 +155,20 @@ static void __attribute__((thiscall)) fuel(u8 *gauge, u32 left, u32 right, u32 t
     ((method)(whole.image + FUEL))(gauge, left, right, total);
 }
 
+static void __attribute__((thiscall)) set_gear(u8 *lights, u32 state)
+{
+    typedef void (__attribute__((thiscall)) *method)(u8 *, u32);
+    if (lights >= whole.panel && lights < whole.panel + PANEL_BYTES) needles.gear = state;
+    ((method)(whole.image + SET_GEAR))(lights, state);
+}
+
+static void __attribute__((thiscall)) set_attack(u8 *lights, u32 state)
+{
+    typedef void (__attribute__((thiscall)) *method)(u8 *, u32);
+    if (lights >= whole.panel && lights < whole.panel + PANEL_BYTES) needles.attack = state;
+    ((method)(whole.image + SET_ATTACK))(lights, state);
+}
+
 static int calls(const u8 *at, const u8 *target)
 {
     return at[0] == 0xe8 && load(at + 1) == (u32)target - (u32)(at + 5);
@@ -163,6 +183,11 @@ static void install_needles(u8 *image)
     for (u32 i = 0; i < 5; ++i) if (!calls(image + LINES[i], image + LINE)) return;
     for (u32 i = 0; i < 2; ++i) if (!calls(image + PLACES[i], image + PLACE)) return;
     if (!calls(image + FUEL_CALL, image + FUEL)) return;
+    if (!calls(image + GEAR_CALL, image + SET_GEAR)) return;
+    for (u32 i = 0; i < 2; ++i) if (!calls(image + ATTACK_CALLS[i], image + SET_ATTACK)) return;
+    store(image + GEAR_CALL + 1, (u32)set_gear - (u32)(image + GEAR_CALL + 5));
+    for (u32 i = 0; i < 2; ++i)
+        store(image + ATTACK_CALLS[i] + 1, (u32)set_attack - (u32)(image + ATTACK_CALLS[i] + 5));
     store(image + FUEL_CALL + 1, (u32)fuel - (u32)(image + FUEL_CALL + 5));
     for (u32 i = 0; i < 4; ++i) store(image + TURNS[i].slot, (u32)turns[i]);
     for (u32 i = 0; i < 5; ++i) store(image + LINES[i] + 1, (u32)line - (u32)(image + LINES[i] + 5));
@@ -289,6 +314,7 @@ static int create(const u8 *panel)
     store16(whole.screen + SCREEN_PITCH, whole.width);
     fill(whole.panel, 0, sizeof whole.panel);
     needles.count = 0;
+    needles.gear = needles.attack = 0;
 
     /* It makes itself the current one. Only its memory from the heap stays:
      * a little, once for each cockpit. */
@@ -366,7 +392,12 @@ static void get_lamps(struct vr_lamps *to)
                : i < LAMP_MFD ? lit(RWR_ROW + LAMP_STEP * (i - LAMP_RWR))
                : i < LAMP_HUD ? i == LAMP_MFD ? tv != 0 : i < LAMP_MFD + 4 && tv == (int)(LAMP_MFD + 4 - i)
                : i < LAMP_STATIONS ? lit(HUD_ROW + LAMP_STEP * (i - LAMP_HUD))
-               : lit(STATION_LAMPS + STATION_STEP * ((i - LAMP_STATIONS) / 4) + LAMP_STEP * ((i - LAMP_STATIONS) % 4));
+               : i < LAMP_FIRE ? lit(STATION_LAMPS + STATION_STEP * ((i - LAMP_STATIONS) / 4) + LAMP_STEP * ((i - LAMP_STATIONS) % 4))
+               : i < LAMP_ATTACK ? lit(FIRE[i - LAMP_FIRE])
+               : i < LAMP_GEAR_DOWN ? (int)(needles.attack >> (i - LAMP_ATTACK) & 1)
+               /* Three bits for each: up, down and in motion. Down goes first. */
+               : i < LAMP_GEAR_MOVES ? (int)(needles.gear >> (3 * (i - LAMP_GEAR_DOWN)) & 2)
+               : (needles.gear >> (3 * (i - LAMP_GEAR_MOVES)) & 7) == 4;
         if (on) to->lit[i / 32] |= 1u << i % 32;
     }
     for (u32 i = 0; i < VR_STATIONS; ++i) {

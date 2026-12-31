@@ -395,7 +395,7 @@ class SceneTests(unittest.TestCase):
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_lamps_in_the_window(self):
-        """Autopilot and the pages of the small screen follow their keys."""
+        """Autopilot, gear and the pages of the small screen follow their keys."""
         def lit(path, x, y, w, h):
             """The mean colour of a lamp. Places are those of the largest art."""
             _, get = picture(path)
@@ -406,7 +406,7 @@ class SceneTests(unittest.TestCase):
                        XDG_CONFIG_HOME=directory)
             paths = [Path(directory, f"{i}.bmp") for i in range(2)]
             script = Path(directory, "script")
-            keys = "".join(f"keydown {k}\nwait 2\nkeyup {k}\nwait 4\n" for k in ("a", "Keypad -"))
+            keys = "".join(f"keydown {k}\nwait 2\nkeyup {k}\nwait 4\n" for k in ("a", "Keypad -", "g"))
             script.write_text(f"wait 14\nsnapshot {paths[0]}\n{keys}snapshot {paths[1]}\nquit\n")
             self.assertEqual(subprocess.run(
                 [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
@@ -414,7 +414,10 @@ class SceneTests(unittest.TestCase):
                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
             autopilot = [lit(path, 930, 532, 62, 4) for path in paths]
             damage = [lit(path, 586, 590, 12, 2) for path in paths]
+            gear = [lit(path, 46, 746, 4, 10) for path in paths]
             television = [lit(path, 628, 590, 12, 2) for path in paths]
+        self.assertLess(gear[0][0], 90, gear)
+        self.assertGreater(gear[1][0], 180, gear)   # red while it moves
         self.assertGreater(autopilot[0][1], 180, autopilot)
         self.assertLess(autopilot[1][1], 80, autopilot)
         self.assertLess(damage[0][0], 90, damage)

@@ -715,8 +715,6 @@ static const struct { float x, y, w, h, depth; } parts[] = {
     /* Knobs and round buttons. */
     {265.5f, 425, 22, 0, -9}, {551.5f, 1106, 22, 0, -8},
     {369.5f, 937.5f, 8.5f, 12, -3},
-    /* Handles. */
-    {401.3f, 419, 67.5f, 28, -12}, {581.5f, 419, 68, 28, -12}, {764, 416.5f, 67.5f, 28, -12},
 };
 /* Ribbed wheels: middle, and half of the height. */
 static const float WHEELS[][3] = {
@@ -1657,6 +1655,8 @@ static const signed char LETTERS[][36] = {
 };
 static const signed char SMALL_K[] = {-3,-6, -3,6, 98,98, 2,-2, -3,2, 98,98, -1,1, 3,6, 99,99};
 
+static const signed char BRACKETS[2][12] = {{2,-7, 0,-4, -1,0, 0,4, 2,7, 99,99}, {-2,-7, 0,-4, 1,0, 0,4, -2,7, 99,99}};
+
 /* The game's list. */
 static const char *const LABELS[] = {
     "", "LAS", "EO", "IR", "HELL", "HVR", "M84L", "M83L", "M82L", "Mk84", "Mk83", "Mk82", "M82H", "AIM9L",
@@ -1747,15 +1747,15 @@ static void add_tile(Verts *to, const Panel *p, Rect r, float height, Vec3 colou
     }
 }
 
-/* Around X and Y. WIDE is from one letter to the next. */
-static void add_text(Verts *to, const Panel *p, const char *text, float x, float y, float wide, float high,
-                     float height, Vec3 colour)
+/* Around X and Y. WIDE is from one letter to the next, HALF that of a stroke. */
+static void add_heavy_text(Verts *to, const Panel *p, const char *text, float x, float y, float wide, float high,
+                     float half, float height, Vec3 colour)
 {
-    const float sx = wide * 0.72f / 8, sy = high / 12, half = 0.42f + 0.018f * high;
+    const float sx = wide * 0.72f / 8, sy = high / 12;
     x -= wide * ((float)strlen(text) - 1) / 2;
     for (; *text; ++text, x += wide) {
         const signed char *at = *text >= '0' && *text <= '9' ? DIGITS[*text - '0']
-                              : *text == 'k' ? SMALL_K : *text >= 'A' && *text <= 'Z' ? LETTERS[*text - 'A'] : NULL;
+                              : *text == '(' ? BRACKETS[0] : *text == ')' ? BRACKETS[1] : *text == 'k' ? SMALL_K : *text >= 'A' && *text <= 'Z' ? LETTERS[*text - 'A'] : NULL;
         for (; at && at[0] != 99 && at[2] != 99; at += 2) {
             if (at[0] == 98 || at[2] == 98) continue;
             float x0 = x + sx * at[0], y0 = y + sy * at[1], x1 = x + sx * at[2], y1 = y + sy * at[3];
@@ -1765,6 +1765,63 @@ static void add_text(Verts *to, const Panel *p, const char *text, float x, float
             put_quad(to, plain(p, x0 - ey, y0 + ex, height, colour, 1), plain(p, x1 - ey, y1 + ex, height, colour, 1),
                      plain(p, x1 + ey, y1 - ex, height, colour, 1), plain(p, x0 + ey, y0 - ex, height, colour, 1));
         }
+    }
+}
+
+static void add_text(Verts *to, const Panel *p, const char *text, float x, float y, float wide, float high,
+                     float height, Vec3 colour)
+{
+    add_heavy_text(to, p, text, x, y, wide, high, 0.42f + 0.018f * high, height, colour);
+}
+
+/* A line of glass that shines, HALF of its width to each side. */
+static void add_line(Verts *to, const Panel *p, float x0, float y0, float x1, float y1, float half, float height,
+                     Vec3 colour)
+{
+    float far = fmaxf(hypotf(x1 - x0, y1 - y0), 1e-3f), ex = (x1 - x0) / far * half, ey = (y1 - y0) / far * half;
+    put_quad(to, plain(p, x0 - ey, y0 + ex, height, colour, 1), plain(p, x1 - ey, y1 + ex, height, colour, 1),
+             plain(p, x1 + ey, y1 - ex, height, colour, 1), plain(p, x0 + ey, y0 - ex, height, colour, 1));
+}
+
+/* A handle to pull, with stripes and a white band around X and Y. */
+static void add_fire_handle(Verts *to, const Panel *p, float x, float y, const char *top, const char *low,
+                            bool fire, float day)
+{
+    enum { RINGS = 5 };
+    /* A foot, the side, a round edge. */
+    static const float less[RINGS] = {3, 3, 0, 0.8f, 3}, high[RINGS] = {0, 0.004f, 0.006f, 0.0118f, 0.0130f};
+    const float wide = 65.5f, tall = 26, ink = 0.0002f, up = high[RINGS - 1];
+    const Vec3 yellow = {day, day, 0.1f * day}, black = grey(0.08f * day);
+    Vert rings[RINGS][AROUND];
+    for (int k = 0; k < RINGS; ++k) for (int j = 0; j < AROUND; ++j) {
+        float at[2], n[2];
+        corner(j, wide - less[k], tall - less[k], 8 - less[k] / 2, at, n);
+        rings[k][j] = plain(p, x + at[0], y + at[1], high[k], yellow,
+                            k == RINGS - 1 ? 1 : k < 2 ? 0.25f : 0.80f - 0.22f * n[1] - 0.08f * n[0]);
+    }
+    for (int j = 0; j < AROUND; ++j) {
+        int next = (j + 1) % AROUND;
+        for (int k = 0; k < RINGS - 1; ++k)
+            put_quad(to, rings[k][j], rings[k][next], rings[k + 1][next], rings[k + 1][j]);
+        put(to, plain(p, x, y, up, yellow, 1)), put(to, rings[RINGS - 1][j]), put(to, rings[RINGS - 1][next]);
+    }
+    const Vec3 stripe = fire ? vec(day, 0.1f * day, 0.1f * day) : black;
+    for (int k = 0; k < 2; ++k) for (int i = 0; i < 3; ++i) {
+        float left = x - 54.5f + 37.5f * (float)i, high_y = y + (k ? 12.5f : -23), low_y = high_y + 10.5f;
+        put_quad(to, plain(p, left, low_y, up + ink, stripe, 1), plain(p, left + 14, low_y, up + ink, stripe, 1),
+                 plain(p, left + 25, high_y, up + ink, stripe, 1), plain(p, left + 11, high_y, up + ink, stripe, 1));
+    }
+    add_tile(to, p, (Rect){x - wide + 3, y - 12.5f, x + wide - 3, y + 12.5f}, up + ink, grey(day), 0.94f);
+    const float text = up + 2 * ink;
+    add_heavy_text(to, p, "FIRE", x - 43, y, 8.6f, 10, 1.15f, text, black);
+    add_heavy_text(to, p, "(", x - 21.5f, y, 9, 11, 0.85f, text, black);
+    add_heavy_text(to, p, ")", x + 16.5f, y, 9, 11, 0.85f, text, black);
+    add_heavy_text(to, p, "PULL", x + 40.5f, y, 8.8f, 10, 1.15f, text, black);
+    if (low) {
+        add_heavy_text(to, p, top, x - 2.5f, y - 5.6f, 8.4f, 7.6f, 0.75f, text, black);
+        add_heavy_text(to, p, low, x - 2.5f, y + 5.6f, 8.4f, 7.6f, 0.75f, text, black);
+    } else {
+        add_heavy_text(to, p, top, x - 2.5f, y, 8.4f, 8, 0.75f, text, black);
     }
 }
 
@@ -1833,6 +1890,57 @@ static void add_lamps(Verts *to, const Panel *p, const struct CockpitGl *c)
             add_slopes(to, p, line, high + 0.0001f, grown(line, 1.4f), high + 0.0006f, cap);
             add_slopes(to, p, grown(line, 1.4f), high + 0.0006f, grown(line, 2.4f), high, cap);
             add_tile(to, p, line, high + 0.0002f, glass, 0.85f);
+        }
+    }
+    add_fire_handle(to, p, 401.3f, 419, "L", "ENG", LIT(LAMP_FIRE), day);
+    add_fire_handle(to, p, 581.5f, 419, "APU", NULL, LIT(LAMP_FIRE + 1), day);
+    add_fire_handle(to, p, 764, 416.5f, "R", "ENG", LIT(LAMP_FIRE + 2), day);
+    /* Beside the HUD: the signs for the angle of attack, and three lamps that
+     * the game never changes. */
+    for (int i = 0; i < 3; ++i) {
+        const Vec3 metal = DAY(grey(0.20f)), sign = DAY(LENS[i == 1 ? GREEN : RED][LIT(LAMP_ATTACK + i)]);
+        const float y = 172 + 30.5f * (float)i, ink = GLASS + INK;
+        Rect pane = around(325, y, 21, 14);
+        add_slopes(to, p, grown(pane, 2.5f), TOP, grown(pane, 3.5f), 0, metal);
+        add_slopes(to, p, pane, GLASS, grown(pane, 2.5f), TOP, metal);
+        add_tile(to, p, pane, GLASS, DAY(grey(0.085f)), 1);
+        if (i == 1) {
+            for (int k = 0; k < 24; ++k) {
+                /* Open at both sides. */
+                float a = (28 + 124 * (float)(k % 12) / 12 + (k < 12 ? 0 : 180)) * SDL_PI_F / 180, b = a + 124 * SDL_PI_F / 180 / 12;
+                add_line(to, p, 325 + 10.8f * cosf(a), y + 10.8f * sinf(a), 325 + 10.8f * cosf(b), y + 10.8f * sinf(b),
+                         1.3f, ink, sign);
+            }
+        } else {
+            float way = i ? -1 : 1;
+            for (int s = -1; s <= 1; s += 2)
+                add_line(to, p, 325 + (float)s * 10, y - way * 11.5f, 325 + (float)s * 2.8f, y + way * 11.5f, 1.2f, ink, sign);
+        }
+        static const char *const names[3] = {"READY", "LATCH", "DISCON"};
+        pane = around(831.5f, 162.5f + 28 * (float)i, 25, 11.5f);
+        add_slopes(to, p, grown(pane, 1.6f), TOP, grown(pane, 2.6f), 0, metal);
+        add_slopes(to, p, pane, GLASS, grown(pane, 1.6f), TOP, metal);
+        add_tile(to, p, pane, GLASS, DAY(vec(0.627f, 0.098f, 0.098f)), 0.85f);
+        add_text(to, p, names[i], 831.5f, 162.5f + 28 * (float)i, i == 2 ? 7.6f : 8.8f, 11.5f, ink, DAY(grey(0.30f)));
+    }
+    /* Lights of the gear on their dial: nose, left, right. */
+    for (int i = 0; i < 3; ++i) {
+        static const float places[3][2] = {{43, 758}, {26, 783}, {60, 783}};
+        const float x = places[i][0], y = places[i][1], low = dial_height(x, y);
+        bool down = LIT(LAMP_GEAR_DOWN + i), moves = LIT(LAMP_GEAR_MOVES + i);
+        Vec3 glass = DAY(LENS[down ? GREEN : RED][down || moves]);
+        const float shape[5][2] = {{0, -18}, {5.5f, -13}, {5.5f, 18}, {-5.5f, 18}, {-5.5f, -13}};
+        static const float light[5] = {1.0f, 0.55f, 0.45f, 0.75f, 1.1f};
+        for (int k = 0; k < 5; ++k) {
+            const float *a = shape[k], *b = shape[(k + 1) % 5];
+            const float in = 0.82f, high = low + 0.0018f;
+            Vert top[2] = {plain(p, x + a[0] * in, y + a[1] * 0.93f, high, glass, 0.88f),
+                           plain(p, x + b[0] * in, y + b[1] * 0.93f, high, glass, 0.88f)};
+            put(to, plain(p, x, y, high, glass, 1)), put(to, top[0]), put(to, top[1]);
+            put_quad(to, plain(p, x + a[0], y + a[1], low + 0.0002f, glass, light[k] * 0.8f),
+                     plain(p, x + b[0], y + b[1], low + 0.0002f, glass, light[k] * 0.8f),
+                     (Vert){top[1].at, top[1].normal, -2, 0, plus(vec(0, 0, 0), glass, light[k])},
+                     (Vert){top[0].at, top[0].normal, -2, 0, plus(vec(0, 0, 0), glass, light[k])});
         }
     }
     for (int i = 0; i < VR_STATIONS; ++i) {
