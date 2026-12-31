@@ -1339,7 +1339,11 @@ static bool loop(void)
         }
         if (got == GOT_SCREEN && !native_screen() && app.request != APP_LOAD) return true;
         if (got != GOT_FRAME) {
-            if (got == GOT_NOTHING && run.still && !smooth && !show_frame()) return false;
+            if (got == GOT_NOTHING && run.still && !smooth) {
+                if (!show_frame()) return false;
+                app_shown();
+                continue;
+            }
             /* The picture that belongs to a new scene is about to come. */
             if (got != GOT_NOTHING || !smooth || run.scene_new) continue;
             gl_flight_scene_now(app.gl);

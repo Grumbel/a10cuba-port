@@ -19,6 +19,7 @@ Both paths require your own game files.
 - Flying the Germany, Red Flag and Quick Start missions of A-10 Attack! in the native port as well as A-10 Cuba! itself. `nix run .#a10cuba` opens a [start screen](docs/launcher.md) that says which game files are needed and unpacks them.
 - Flying the four [network arenas](docs/arenas.md) alone, among them Space Hogs with its asteroids: "Network arenas" on the start screen, or `--mission 17` to `20`.
 - Editing flight paths on a [Tactical Map](docs/tactical-map.md) before a mission, from the start screen, the menu or with `nix run .#a10cuba -- --plan`, and giving friendly aircraft new waypoints or watching other units while it runs (Alt+T).
+- [Replays](docs/recordings.md): the last flights are recorded and listed on the start screen.
 - Saving the state of a mission and [going back to it](docs/savestates.md) (Alt+S, Alt+L).
 - Its own screens use the B612 fonts (`share/fonts`, SIL Open Font License 1.1).
 - An [in-game menu](docs/menu.md) for graphics, sound, the headset and other missions, in the same window as everything else.

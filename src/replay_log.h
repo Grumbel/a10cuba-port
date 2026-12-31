@@ -15,7 +15,7 @@ enum { REPLAY_WORDS = 5, REPLAY_LIMIT = 200000, REPLAY_CHECK_STEPS = 100,
 enum replay_kind {
     REPLAY_INPUT = 32,      /* the 12 bytes of the input device from here on */
     REPLAY_CHECK = 33,      /* a: sum over all units after the step */
-    REPLAY_SEED = 34,        /* a: the time at the start, for the random numbers */
+    REPLAY_SEED = 34,       /* a: the time at the start, for the random numbers */
     REPLAY_WIDTH = 35       /* a: columns of the 3D view from here on */
 };
 

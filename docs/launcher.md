@@ -18,6 +18,10 @@ after what they have most of. `1` to `8`, a click, or Enter (A) on one takes it;
 the file `loadouts` in `~/.local/share/a10cuba` (`--user-data-dir`), one line of
 11 weapon ids each.
 
+"Replays" lists the last flights ([recordings](recordings.md)). `Enter` (A) shows
+one, `K` (LB) keeps it when others are flown, `Del` (Y), pressed twice, deletes
+it.
+
 ## One program
 
 `scripts/a10cuba.sh` imports and finds game files, then replaces itself with

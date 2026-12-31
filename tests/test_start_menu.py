@@ -229,7 +229,7 @@ with os.fdopen(3, "wb") as pipe:
         self.install()
         # The last game on the list; it has no flight paths to edit.
         self.assertEqual(
-            self.run_host("key Left\nkey Down\nkey Down\nkey Down\nkey Down\n"
+            self.run_host("key Left\nkey Left\nkey Down\nkey Down\nkey Down\nkey Down\n"
                           "key E\nwait 3\nkey Return\nwait 5\nquit\n"),
             [("game", "20")])
 
