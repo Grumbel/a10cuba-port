@@ -54,6 +54,8 @@ int ui_type_weapon(int type, int index);
 int ui_type_index(int type, int weapon);
 /* Step the selection of a station by delta (wraps around). */
 int ui_station_step(int station, int index, int delta);
+/* How many of a weapon id a station carries. */
+int ui_station_quantity(int station, int weapon);
 /* Station row under the point, or -1. */
 int ui_station_at(int x, int y);
 int ui_weapons_button_at(int x, int y);
@@ -78,6 +80,10 @@ enum ui_pause_button {
 #define UI_PAUSE_RESUME 1
 #define UI_PAUSE_RELOAD 1020
 #define UI_PAUSE_END 1055
+
+/* The runner adds one of them to the mission in its request for the map. */
+#define UI_RESULT_WON 0x100
+#define UI_RESULT_LOST 0x200
 
 extern const struct ui_rect ui_pause_buttons[UI_PBTN_COUNT], ui_pause_status;
 

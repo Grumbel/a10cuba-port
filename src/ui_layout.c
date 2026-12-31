@@ -85,6 +85,18 @@ int ui_station_step(int station, int index, int delta)
     return index < 0 ? index + n : index;
 }
 
+int ui_station_quantity(int station, int weapon)
+{
+    /* The left stations and the centre; the right ones mirror them. From the
+     * table at 0x45cbd8 of the exe. */
+    static const unsigned char table[UI_WEAPON_IDS][6] = {
+        {0}, {2}, {1}, {0, 0, 3}, {0, 0, 3}, {0, 0, 3}, {1, 1, 1, 1}, {0, 0, 4, 4},
+        {0, 19, 19, 19}, {1, 1, 3, 3, 1}, {1, 1, 3, 3, 1}, {1, 1, 3, 3, 1}, {1, 1, 3, 3, 1},
+        {0, 1, 1, 1, 1}, {0, 1, 1, 1, 1}, {0, 0, 1, 1, 1}, {0, 0, 1, 1, 1}, {0, 0, 1, 1}};
+    if (station < 0 || station >= UI_STATIONS || weapon < 0 || weapon >= UI_WEAPON_IDS) return 0;
+    return table[weapon][ui_station_type(station) - 1];
+}
+
 int ui_station_at(int x, int y)
 {
     if (!ui_point_in(&ui_weapons_stations, x, y)) {

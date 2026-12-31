@@ -38,6 +38,11 @@ enum { SWITCH_HUD_MODE, SWITCH_RELEASE_MODE, SWITCH_FUEL_DOOR, SWITCH_GUN_RATE, 
 enum { DRUM_ALTITUDE, DRUM_FUEL, DRUM_ROUNDS, DRUM_CHAFF, DRUM_FLARES, DRUM_RIPPLE,
        DRUM_INTERVAL, DRUM_RELEASE, VR_DRUMS };
 
+/* What the pilot holds, from -127 to 127: stick to the left and back, left
+ * pedal, throttles open. */
+enum { CONTROL_ROLL, CONTROL_PITCH, CONTROL_RUDDER, CONTROL_THROTTLE_LEFT, CONTROL_THROTTLE_RIGHT,
+       VR_CONTROLS = 6 };
+
 struct vr_mailbox {
     unsigned state;
     struct vr_eye eyes[2];
@@ -60,6 +65,7 @@ struct vr_mailbox {
     struct vr_needle needles[VR_NEEDLES];
     short switches[VR_SWITCHES];
     int drums[VR_DRUMS];
+    short controls[VR_CONTROLS];
     short horizon[4];           /* whether known, pitch, roll (65536 for 360 degrees), 0 */
 };
 

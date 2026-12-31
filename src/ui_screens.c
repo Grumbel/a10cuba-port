@@ -43,6 +43,9 @@ static SDL_Texture *asset(struct ui_assets *a, const char *name)
     surface = SDL_LoadBMP(path);
     a->textures[a->count] = NULL;
     if (surface) {
+        /* The outcome of a mission lies over the map. */
+        if (strstr(name, "WIN") || strstr(name, "LOSE"))
+            SDL_SetSurfaceColorKey(surface, true, SDL_MapSurfaceRGB(surface, 0, 0, 0));
         a->textures[a->count] = SDL_CreateTextureFromSurface(a->renderer, surface);
         SDL_DestroySurface(surface);
     }
@@ -197,6 +200,13 @@ static void weapons_draw(struct ui_assets *a, const int sel[UI_STATIONS], int fo
                               UI_WEAPON_ENTRY_W, UI_WEAPON_ENTRY_H};
             SDL_RenderTexture(a->renderer, t, &src, &dst);
         }
+        id = ui_type_weapon(type, sel[i]);
+        if (id) {
+            snprintf(name, sizeof name, "%d", ui_station_quantity(i, id));
+            SDL_SetRenderDrawColor(a->renderer, 0, 200, 0, 255);
+            text_draw(a->renderer, 334, dst.y + UI_WEAPON_ENTRY_H / 2.0f, 11, FONT_PLAIN, name);
+            SDL_SetRenderDrawColor(a->renderer, 0, 0, 0, 255);
+        }
     }
     id = ui_type_weapon(ui_station_type(focus), sel[focus]);
     t = asset(a, "WEPDESCDS");
@@ -331,7 +341,7 @@ static const char *const pause_stem[UI_PBTN_COUNT] = {"MAPRELOAD", "ENDMISSION",
 
 static const struct ui_rect confirm_buttons[2] = {{250, 262, 116, 41}, {380, 262, 116, 41}};
 
-static void pause_draw(struct ui_assets *a, int mission, int focus, int hover,
+static void pause_draw(struct ui_assets *a, int mission, int outcome, int focus, int hover,
                        int pressed, int drag[4], int confirm, int confirm_focus)
 {
     char name[16], text[64];
@@ -347,6 +357,11 @@ static void pause_draw(struct ui_assets *a, int mission, int focus, int hover,
         text_box(r, entry_text(mission), (float)ui_map_view.x + 16, (float)ui_map_view.y + 36,
                  (float)ui_map_view.w - 32, (float)ui_map_view.h - 44);
     } else {
+        draw(a, name, ui_map_view.x, ui_map_view.y);
+    }
+    if (outcome) {
+        snprintf(name, sizeof name, "MAP%s%s", mission < UI_TRAINING_COUNT ? "T" : "",
+                 outcome == UI_RESULT_WON ? "WIN" : "LOSE");
         draw(a, name, ui_map_view.x, ui_map_view.y);
     }
     for (i = 0; i < UI_PBTN_COUNT; i++) {
@@ -405,6 +420,8 @@ int ui_pause_map_screen(SDL_Renderer *renderer, const char *ui_dir, int mission,
     int focus = UI_PBTN_RESUME, hover = UI_PBTN_NONE, pressed = UI_PBTN_NONE;
     int key_pressed = UI_PBTN_NONE, confirm = 0, confirm_focus = 1;
     int drag[4] = {-1, -1, -1, -1}, dragging = 0, result = 0, running = 1;
+    const int outcome = mission & (UI_RESULT_WON | UI_RESULT_LOST);
+    mission &= 0xff;
     a.renderer = renderer;
     a.dir = ui_dir;
     if (!asset(&a, "144") || !asset(&a, "MAPOKF")) {
@@ -515,7 +532,7 @@ int ui_pause_map_screen(SDL_Renderer *renderer, const char *ui_dir, int mission,
         if (ui_snapshot_path && getenv("A10_UI_DEMO_CONFIRM")) {
             confirm = 1;    /* test aid: snapshot the confirmation box */
         }
-        pause_draw(&a, mission, focus,
+        pause_draw(&a, mission, outcome, focus,
                    key_pressed != UI_PBTN_NONE ? key_pressed : hover,
                    key_pressed != UI_PBTN_NONE ? key_pressed : pressed, drag, confirm,
                    confirm_focus);

@@ -29,6 +29,7 @@ struct pe32_panel_view {
     const struct vr_needle *needles;
     short switches[VR_SWITCHES], horizon[4];
     int drums[VR_DRUMS];
+    short controls[VR_CONTROLS];
 };
 /* The result of the last update. 0 if there is none. */
 int pe32_panel_get(struct pe32_panel_view *view);

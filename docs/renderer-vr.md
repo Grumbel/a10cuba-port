@@ -902,8 +902,10 @@ the look of the game: brown frames, grey panels, white knobs.
   along the glare shield without the steps of its pixels, boards at both sides
   in the colour of the panel, and a seam at its edge.
 * The back of the seat is left out in the game's own view to the rear.
-* Side consoles, throttles, stick, pedals and seat are only to look at. The
-  game has no instruments there, and they do not move yet.
+* Stick, pedals and throttles (`add_held`) stand as the game has them: signed
+  bytes of the aircraft, roll +0x23c, pitch +0x23e, rudder +0x240, and one for
+  each engine at +0x2c3 and +0x2d5. The autopilot moves some of them, too.
+* Side consoles and seat are only to look at. The game has no instruments there.
 * An eye of 2160x2160 takes 0.6 ms more on a Radeon RX 6700.
 * Eyes are drawn with four samples per pixel (`vr-smooth-edges`), at no
   measurable cost there. The picture of the instruments has mipmaps.
@@ -994,7 +996,7 @@ effects need more flight testing.
   canopy and the HUD. Still to do:
   - [x] Needles of our own.
   - [ ] Cockpit instruments: lamps and labels of the weapon stations of our own.
-  - [ ] Stick and throttles of the [cockpit in 3D](#the-cockpit-in-3d) that
-    move.
+  - [x] Stick, pedals and throttles of the
+    [cockpit in 3D](#the-cockpit-in-3d) that move.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour.

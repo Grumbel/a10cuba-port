@@ -24,6 +24,9 @@ int main(void)
               ui_station_type(10) == 1 && ui_station_type(7) == 4);
         CHECK(ui_type_count(3) == 16 && ui_type_count(6) == 1);
         CHECK(ui_type_index(1, 17) == 0);                  /* not available */
+        CHECK(ui_station_quantity(0, 1) == 2 && ui_station_quantity(10, 1) == 2);
+        CHECK(ui_station_quantity(7, 8) == 19 && ui_station_quantity(5, 10) == 0);
+        CHECK(ui_station_quantity(0, 18) == 0 && ui_station_quantity(11, 1) == 0);
         CHECK(ui_station_step(0, 0, -1) == 7);             /* wraps */
         CHECK(ui_station_step(5, 0, 1) == 0);
         CHECK(ui_station_at(120, 41 + 26 * 4 + 3) == 4);

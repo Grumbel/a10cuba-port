@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "pe32_wnd.h"
+#include "ui_layout.h"
 #include "pe32_user.h"
 #include "pe32_winmm.h"
 #include "pe32_proc.h"
@@ -431,6 +432,18 @@ static pe32_u32 pause_handled;
 static int peek_idle;
 static pe32_u32 menu_driven;
 
+/* The mission's outcome so far, from the object the original dialog asks. */
+static int mission_result(void)
+{
+#if defined(__i386__)
+    const pe32_u8 *info = *(const pe32_u8 **)0x45c3e8;
+    int state = info ? *(const int *)(info + 0x48) : 0;
+    return state == 1 ? UI_RESULT_WON : state == -1 ? UI_RESULT_LOST : 0;
+#else
+    return 0;
+#endif
+}
+
 static void pause_dialog_poll(void)
 {
     pe32_u32 hdlg = modal_dialog;
@@ -442,7 +455,7 @@ static void pause_dialog_poll(void)
         return;
     }
     pause_handled = hdlg;
-    r = ui_hook(3, mission_pick >= 0 ? mission_pick : 0);
+    r = ui_hook(UI_SCREEN_PAUSE_MAP, (mission_pick >= 0 ? mission_pick : 0) | mission_result());
     if (r == 1) {
         dialog_activate(hdlg, 1, 0);
         lookup(hdlg)->visible = 0;      /* resumed: keys go back to the game */

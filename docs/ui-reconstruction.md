@@ -80,8 +80,8 @@ with the mission from its command line.
   weapons screen has not been checked.
 - Verified in flight: the HUD names the chosen weapon of a station, and none
   after Unload. No copy of the fuel was found in the simulator's memory, so it
-  may have no effect. It is shown but not editable; LOAD/SAVE and quantities are
-  not implemented.
+  may have no effect. It is shown but not editable; LOAD/SAVE are
+  not implemented. The quantities come from the table at `0x45cbd8`.
 
 **In-flight Esc map** (dialog 186, `ui_pause_map_screen`, screen id 3):
 native screen with the `144` frame, the `MISMAP<n>` bitmap and the
@@ -108,6 +108,9 @@ How it is wired:
 - After End Mission the host ends the runner and shows the start screen. A
   second mission in the same process crashes inside A10Sim.dll (0x1000e380
   reads an unset object table).
-- The original marks a won or lost mission on this map (`MAPWIN`, `MAPLOSE`,
-  from `+0x48` of the object at `0x45c3e8`). The native one does not yet.
+- Once a mission is decided, `MAPWIN` or `MAPLOSE` (`MAPTWIN`, `MAPTLOSE` in
+  training) lies over the map, with black as the transparent colour. The state
+  is at `+0x48` of the object at `0x45c3e8`: 1 won, -1 lost. The runner adds
+  it to its request (`UI_RESULT_WON`, `UI_RESULT_LOST`). Tested by writing
+  the state into a running game; the sounds of the original are not played.
 - Dialog 219 (pause/score, RESUME 1087) is not handled natively yet.

@@ -50,6 +50,7 @@ struct CockpitGl {
     Vec3 sky, ground;
     bool counted;
     float drums[VR_DRUMS], drums_by[VR_DRUMS];
+    float held[VR_CONTROLS], held_by[VR_CONTROLS];      /* -1 to 1 */
 };
 
 static const char *COCKPIT_VS =
@@ -322,13 +323,6 @@ static void add_consoles(Verts *to)
     for (int k = 0; k < 2; ++k) {
         float x = -0.325f - 0.034f * (float)k;
         box(to, x - 0.004f, CONSOLE + 0.03f, 0.15f, x + 0.004f, CONSOLE + 0.031f, 0.40f, grey(0.05f));
-        cone(to, vec(x, CONSOLE + 0.02f, 0.27f), vec(x, CONSOLE + 0.10f, 0.29f), 0.005f, 0.005f, 8,
-             grey(0.5f));
-        const Vec3 low[4] = {{x-0.014f, CONSOLE+0.095f, 0.262f}, {x+0.014f, CONSOLE+0.095f, 0.262f},
-                             {x+0.014f, CONSOLE+0.095f, 0.318f}, {x-0.014f, CONSOLE+0.095f, 0.318f}};
-        const Vec3 high[4] = {{x-0.012f, CONSOLE+0.150f, 0.280f}, {x+0.012f, CONSOLE+0.150f, 0.280f},
-                              {x+0.012f, CONSOLE+0.142f, 0.325f}, {x-0.012f, CONSOLE+0.142f, 0.325f}};
-        block(to, low, high, grey(0.15f));
     }
 }
 
@@ -342,8 +336,45 @@ static void add_stick_and_seat(Verts *to)
          vec(-0.225f, -0.23f, 1.42f), grey(0.10f));
     /* Behind the seat. */
     box(to, -0.44f, FLOOR, -0.87f, 0.44f, SILL - 0.05f, -0.46f, grey(0.20f));
-    /* Stick: a boot, the column and the grip, which leans forward. */
-    cone(to, vec(0, FLOOR, 0.47f), vec(0, FLOOR + 0.12f, 0.47f), 0.075f, 0.03f, 20, DARK);
+    for (int s = -1; s <= 1; s += 2) {
+        float x = (float)s;
+        /* Sides of the seat with their handles. */
+        box(to, x*0.205f, -0.80f, -0.34f, x*0.235f, -0.585f, 0.16f, grey(0.24f));
+        cone(to, vec(x*0.22f, -0.59f, 0.10f), vec(x*0.22f, -0.54f, 0.155f), 0.009f, 0.009f, 10,
+             vec(0.75f, 0.62f, 0.08f));
+    }
+    box(to, -0.205f, -0.78f, -0.30f, 0.205f, -0.66f, 0.17f, SEAT);
+}
+
+/* Turned to the left and back, in radians. */
+static Vec3 lean(Vec3 a, float side, float back)
+{
+    float c = cosf(back), s = sinf(back);
+    a = vec(a.x, a.y * c + a.z * s, a.z * c - a.y * s);
+    c = cosf(side), s = sinf(side);
+    return vec(a.x * c - a.y * s, a.y * c + a.x * s, a.z);
+}
+
+/* What the pilot moves: throttles, pedals and the stick. Each from -1 to 1. */
+static void add_held(Verts *to, const float held[VR_CONTROLS])
+{
+    for (int k = 0; k < 2; ++k) {
+        /* The outer one is the left one. */
+        float x = -0.325f - 0.034f * (float)(1 - k), z = 0.27f + 0.082f * held[CONTROL_THROTTLE_LEFT + k];
+        cone(to, vec(x, CONSOLE + 0.02f, z), vec(x, CONSOLE + 0.10f, z + 0.02f), 0.005f, 0.005f, 8, grey(0.5f));
+        const Vec3 low[4] = {{x-0.014f, CONSOLE+0.095f, z-0.008f}, {x+0.014f, CONSOLE+0.095f, z-0.008f},
+                             {x+0.014f, CONSOLE+0.095f, z+0.048f}, {x-0.014f, CONSOLE+0.095f, z+0.048f}};
+        const Vec3 high[4] = {{x-0.012f, CONSOLE+0.150f, z+0.010f}, {x+0.012f, CONSOLE+0.150f, z+0.010f},
+                              {x+0.012f, CONSOLE+0.142f, z+0.055f}, {x-0.012f, CONSOLE+0.142f, z+0.055f}};
+        block(to, low, high, grey(0.15f));
+    }
+    for (int s = -1; s <= 1; s += 2) {
+        float x = (float)s, z = -0.05f * held[CONTROL_RUDDER] * x;
+        box(to, x*0.07f, -0.90f, 1.02f + z, x*0.17f, -0.76f, 1.04f + z, grey(0.22f));
+        cone(to, vec(x*0.12f, -0.83f, 1.03f + z), vec(x*0.12f, -0.70f, 1.35f), 0.01f, 0.01f, 8, grey(0.25f));
+    }
+    /* Stick: the column and the grip, which leans forward, turn on the floor. */
+    int first = to->count;
     cone(to, vec(0, FLOOR + 0.10f, 0.47f), vec(0, -0.60f, 0.40f), 0.016f, 0.014f, 14, grey(0.33f));
     cone(to, vec(0, -0.605f, 0.40f), vec(0, -0.590f, 0.40f), 0.028f, 0.024f, 16, grey(0.12f));
     cone(to, vec(0, -0.590f, 0.40f), vec(0, -0.490f, 0.415f), 0.017f, 0.020f, 16, grey(0.14f));
@@ -352,17 +383,15 @@ static void add_stick_and_seat(Verts *to)
          vec(0.62f, 0.10f, 0.08f));
     cone(to, vec(-0.009f, -0.466f, 0.402f), vec(-0.009f, -0.459f, 0.399f), 0.006f, 0.005f, 10,
          grey(0.6f));
-    for (int s = -1; s <= 1; s += 2) {
-        float x = (float)s;
-        /* Pedals. */
-        box(to, x*0.07f, -0.90f, 1.02f, x*0.17f, -0.76f, 1.04f, grey(0.22f));
-        cone(to, vec(x*0.12f, -0.83f, 1.03f), vec(x*0.12f, -0.70f, 1.35f), 0.01f, 0.01f, 8, grey(0.25f));
-        /* Sides of the seat with their handles. */
-        box(to, x*0.205f, -0.80f, -0.34f, x*0.235f, -0.585f, 0.16f, grey(0.24f));
-        cone(to, vec(x*0.22f, -0.59f, 0.10f), vec(x*0.22f, -0.54f, 0.155f), 0.009f, 0.009f, 10,
-             vec(0.75f, 0.62f, 0.08f));
+    const Vec3 pivot = {0, FLOOR + 0.02f, 0.47f};
+    const float side = 0.20f * held[CONTROL_ROLL], back = 0.17f * held[CONTROL_PITCH];
+    for (int i = first; i < to->count && !to->full; ++i) {
+        to->data[i].at = plus(pivot, lean(plus(to->data[i].at, pivot, -1), side, back), 1);
+        to->data[i].normal = lean(to->data[i].normal, side, back);
     }
-    box(to, -0.205f, -0.78f, -0.30f, 0.205f, -0.66f, 0.17f, SEAT);
+    /* Its boot stays on the floor. */
+    Vec3 top = plus(pivot, lean(vec(0, 0.10f, 0), side, back), 1);
+    cone(to, vec(0, FLOOR, 0.47f), top, 0.075f, 0.03f, 20, DARK);
 }
 
 /* The back of the seat. The game's view to the rear leaves it out, as it would
@@ -830,6 +859,17 @@ static Vec3 of_picture(uint32_t rgb)
 }
 
 /* Before take_needles, which starts the time again. */
+static void take_held(struct CockpitGl *c, const GlPanel *panel)
+{
+    float part = turned(c);
+    for (int i = 0; panel->controls && i < VR_CONTROLS; ++i) {
+        float now = SDL_clamp((float)panel->controls[i] / 127, -1.0f, 1.0f);
+        float at = panel->still ? now : c->held[i] + part * c->held_by[i];
+        c->held[i] = at;
+        c->held_by[i] = now - at;
+    }
+}
+
 static void take_drums(struct CockpitGl *c, const GlPanel *panel)
 {
     float part = turned(c);
@@ -1371,6 +1411,7 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     for (int i = 0; i < panel->width * panel->height; i += 7)
         hash = (hash ^ (panel->pixels[i] >> 24 == 255)) * 16777619u;
     c->texture = panel->texture ? panel->texture : own_texture(v, panel);
+    take_held(c, panel);
     take_drums(c, panel);
     take_horizon(c, panel);
     take_needles(c, panel);
@@ -1411,6 +1452,9 @@ static void draw_needles(GlView *v)
     Verts to = {0};
     float art = (float)c->width / ART_WIDTH, part = turned(c);
     Panel p = {.c = c, .art = art, .size = DISTANCE / (float)c->focal * art};
+    float held[VR_CONTROLS];
+    for (int i = 0; i < VR_CONTROLS; ++i) held[i] = c->held[i] + part * c->held_by[i];
+    add_held(&to, held);
     if (c->horizon) add_horizon(&to, &p, c);
     if (c->counted) add_counters(&to, &p, c);
     for (int i = 0; i < c->needle_count; ++i)

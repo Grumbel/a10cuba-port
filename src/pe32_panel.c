@@ -41,6 +41,8 @@ enum { BALL = 0x13aa, BALL_ART = 0x12, BALL_PITCH = 0x2a, BALL_ROLL = 0x2c };
  * and shorts of the aircraft, the last one a byte, in the order of vr_protocol.h. */
 enum { HEIGHT = 0x28, FUEL_CALL = 0xd698, FUEL = 0x4e730 };
 static const u16 COUNTS[] = {0x226, 0x22e, 0x230, 0x21a, 0x21c, 0x232};
+/* Signed bytes of the aircraft, in the order of vr_protocol.h. */
+static const u16 HELD[] = {0x23c, 0x23e, 0x240, 0x2c3, 0x2d5};
 static const u16 SWITCHES[] = {0x5b6, 0x5ee, 0x65e, 0x67a, 0x6b2};
 
 static struct {
@@ -365,6 +367,8 @@ int pe32_panel_get(struct pe32_panel_view *view)
     int height = (int)load(whole.aircraft + HEIGHT) % 1000000;
     view->drums[DRUM_ALTITUDE] = height < 0 ? height + 1000000 : height;
     view->drums[DRUM_FUEL] = needles.fuel;
+    for (u32 i = 0; i < VR_CONTROLS; ++i)
+        view->controls[i] = i < sizeof HELD / 2 ? (signed char)whole.aircraft[HELD[i]] : 0;
     for (u32 i = 0; i < sizeof COUNTS / 2; ++i) {
         const u8 *at = whole.aircraft + COUNTS[i];
         view->drums[DRUM_ROUNDS + i] = COUNTS[i] == 0x232 ? (signed char)*at : load16(at);
