@@ -24,10 +24,14 @@ typedef struct {
     bool full;
 } Verts;
 
+/* What the pilot moves. */
+enum { PART_THROTTLES, PART_PEDALS = PART_THROTTLES + 2, PART_STICK = PART_PEDALS + 2, PARTS_HELD };
+
 struct CockpitGl {
     unsigned prog, shape_vbo, panel_vbo, texture;
-    int u_matrix, u_eye, u_sun, u_gain, u_shift, u_alpha;
+    int u_matrix, u_part, u_eye, u_sun, u_gain, u_shift, u_alpha;
     int back_verts;             /* of the shape, the last ones */
+    int part_verts[PARTS_HELD + 1];             /* where what moves begins, behind the shape */
     int shape_verts, panel_verts, glass_verts;
     int width, height, top, focal;
     float lean;
@@ -64,15 +68,15 @@ static const char *COCKPIT_VS =
     "layout(location=1) in vec3 a_normal;\n"
     "layout(location=2) in vec2 a_uv;\n"
     "layout(location=3) in vec3 a_colour;\n"
-    "uniform mat4 matrix;\n"
+    "uniform mat4 matrix, part;\n"
     "out vec3 pos, normal, colour;\n"
     "out vec2 uv;\n"
     "void main() {\n"
-    "  pos = a_pos;\n"
-    "  normal = a_normal;\n"
+    "  pos = (part * vec4(a_pos, 1.0)).xyz;\n"
+    "  normal = mat3(part) * a_normal;\n"
     "  uv = a_uv;\n"
     "  colour = a_colour;\n"
-    "  gl_Position = matrix * vec4(a_pos, 1.0);\n"
+    "  gl_Position = matrix * vec4(pos, 1.0);\n"
     "}\n";
 
 /* The picture has the light of the game, so only a little is added there. */
@@ -207,7 +211,7 @@ static void shade(Verts *to, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 high, Vec3 low
 }
 
 /* Around a rectangle with round corners. */
-enum { ROUND = 4, AROUND = 4 * (ROUND + 1) };
+enum { ROUND = 3, AROUND = 4 * (ROUND + 1) };
 
 static void corner(int i, float wide, float high, float r, float at[2], float normal[2])
 {
@@ -322,7 +326,7 @@ static void turned_shape(Verts *to, Vec3 from, Vec3 axis, const float (*shape)[2
 static void bolt(Verts *to, Vec3 at, Vec3 out, float r, Vec3 colour)
 {
     const float shape[][2] = {{-0.002f, r}, {r * 0.25f, r}, {r * 0.5f, r * 0.75f}, {r * 0.55f, 0}};
-    turned_shape(to, at, out, shape, 4, 12, colour);
+    turned_shape(to, at, out, shape, 4, 8, colour);
 }
 
 /* STEPS places from each point to the next, on a smooth line. */
@@ -606,12 +610,16 @@ static Vec3 lean(Vec3 a, float side, float back)
     return vec(a.x * c - a.y * s, a.y * c + a.x * s, a.z);
 }
 
-/* What the pilot moves: throttles, pedals and the stick. Each from -1 to 1. */
-static void add_held(Verts *to, const float held[VR_CONTROLS])
+static const Vec3 PIVOT = {0, -1.00f, 0.47f};           /* of the stick, on the floor */
+
+/* What the pilot moves, one after the other, as it stands at 0. BEGIN gets the
+ * first vertex of each, and the end. */
+static void add_held(Verts *to, int begin[PARTS_HELD + 1])
 {
     for (int k = 0; k < 2; ++k) {
         /* The outer one is the left one. */
-        float x = -0.325f - 0.034f * (float)(1 - k), z = 0.27f + 0.082f * held[CONTROL_THROTTLE_LEFT + k];
+        const float x = -0.325f - 0.034f * (float)(1 - k), z = 0.27f;
+        begin[PART_THROTTLES + k] = to->count;
         const Vec3 arm[3] = {{x, CONSOLE + 0.015f, z}, {x, CONSOLE + 0.06f, z + 0.010f}, {x, CONSOLE + 0.105f, z + 0.024f}};
         tube(to, arm, 3, 0.0052f, grey(0.5f));
         int first = to->count;
@@ -624,16 +632,16 @@ static void add_held(Verts *to, const float held[VR_CONTROLS])
             to->data[i].normal = lean(to->data[i].normal, 0, -0.25f);
         }
     }
-    for (int s = -1; s <= 1; s += 2) {
-        float x = (float)s, z = -0.05f * held[CONTROL_RUDDER] * x;
-        soft_box(to, x*0.07f, -0.92f, 1.02f + z, x*0.17f, -0.77f, 1.045f + z, 0.010f, grey(0.17f));
+    for (int k = 0; k < 2; ++k) {
+        const float x = k ? 1 : -1, z = 1.03f;
+        begin[PART_PEDALS + k] = to->count;
+        soft_box(to, x*0.07f, -0.92f, z - 0.01f, x*0.17f, -0.77f, z + 0.015f, 0.010f, grey(0.17f));
         for (int i = 0; i < 4; ++i)
-            soft_box(to, x*0.08f, -0.905f + 0.034f * (float)i, 1.013f + z, x*0.16f, -0.891f + 0.034f * (float)i,
-                     1.03f + z, 0.004f, grey(0.12f));
-        cone(to, vec(x*0.12f, -0.83f, 1.03f + z), vec(x*0.12f, -0.70f, 1.35f), 0.01f, 0.01f, 10, grey(0.20f));
+            soft_box(to, x*0.08f, -0.905f + 0.034f * (float)i, z - 0.017f, x*0.16f, -0.891f + 0.034f * (float)i,
+                     z, 0.004f, grey(0.12f));
+        cone(to, vec(x*0.12f, -0.83f, z), vec(x*0.12f, -0.70f, 1.35f), 0.01f, 0.01f, 10, grey(0.20f));
     }
-    /* Stick: the column and the grip, which leans forward, turn on the floor. */
-    int first = to->count;
+    begin[PART_STICK] = to->count;
     static const float column[][2] = {{0, 0.017f}, {0.28f, 0.0145f}, {0.31f, 0.0145f}, {0.31f, 0.020f}, {0.322f, 0.022f},
                                       {0.334f, 0.020f}, {0.334f, 0}};
     static const float hand[][2] = {{0, 0.024f}, {0.006f, 0.029f}, {0.013f, 0.028f}, {0.020f, 0.0185f}, {0.045f, 0.0175f},
@@ -641,29 +649,29 @@ static void add_held(Verts *to, const float held[VR_CONTROLS])
                                     {0.128f, 0.0245f}, {0.136f, 0.0225f}, {0.141f, 0.017f}, {0.142f, 0}};
     turned_shape(to, vec(0, FLOOR + 0.10f, 0.47f), vec(0, 0.32f, -0.07f), column, 7, 24, grey(0.33f));
     turned_shape(to, vec(0, -0.607f, 0.40f), vec(0, 1, 0.10f), hand, 13, 32, grey(0.14f));
-    /* Trigger and side button. */
+    /* Trigger and buttons. */
     soft_box(to, -0.005f, -0.515f, 0.425f, 0.005f, -0.488f, 0.442f, 0.004f, grey(0.30f));
     bolt(to, vec(-0.021f, -0.495f, 0.408f), vec(-1, 0.2f, -0.3f), 0.005f, grey(0.45f));
     cone(to, vec(0.008f, -0.466f, 0.402f), vec(0.008f, -0.458f, 0.399f), 0.005f, 0.006f, 10,
          vec(0.62f, 0.10f, 0.08f));
     cone(to, vec(-0.009f, -0.466f, 0.402f), vec(-0.009f, -0.459f, 0.399f), 0.006f, 0.005f, 10,
          grey(0.6f));
-    const Vec3 pivot = {0, FLOOR + 0.02f, 0.47f};
-    const float side = 0.20f * held[CONTROL_ROLL], back = 0.17f * held[CONTROL_PITCH];
-    for (int i = first; i < to->count && !to->full; ++i) {
-        to->data[i].at = plus(pivot, lean(plus(to->data[i].at, pivot, -1), side, back), 1);
-        to->data[i].normal = lean(to->data[i].normal, side, back);
-    }
-    /* Its boot stays on the floor. */
-    Vec3 top = plus(pivot, lean(vec(0, 0.10f, 0), side, back), 1);
-    float folds[14][2];
-    float tall = hypotf(hypotf(top.x, top.z - 0.47f), top.y - FLOOR);
-    for (int i = 0; i < 14; ++i) {
-        float t = (float)i / 13;
+    begin[PARTS_HELD] = to->count;
+}
+
+/* The boot goes from the floor to the stick. */
+static void add_boot(Verts *to, float side, float back)
+{
+    enum { FOLDS = 12 };
+    const Vec3 foot = {0, FLOOR, 0.47f};
+    Vec3 way = plus(plus(PIVOT, lean(vec(0, 0.10f, 0), side, back), 1), foot, -1);
+    float folds[FOLDS][2], tall = sqrtf(way.x * way.x + way.y * way.y + way.z * way.z);
+    for (int i = 0; i < FOLDS; ++i) {
+        float t = (float)i / (FOLDS - 1);
         folds[i][0] = tall * t;
         folds[i][1] = 0.078f - 0.052f * t + (i & 1 ? 0.0045f : -0.002f);
     }
-    turned_shape(to, vec(0, FLOOR, 0.47f), plus(top, vec(0, FLOOR, 0.47f), -1), folds, 14, 32, DARK);
+    turned_shape(to, foot, way, folds, FOLDS, 20, DARK);
 }
 
 /* The back of the seat. The game's view to the rear leaves it out, as it would
@@ -1887,6 +1895,7 @@ int cockpit_gl_open(GlView *v)
     v->gl.UseProgram(c->prog);
     v->gl.Uniform1i(gl_uniform(v, c->prog, "panel"), 0);
     c->u_matrix = gl_uniform(v, c->prog, "matrix");
+    c->u_part = gl_uniform(v, c->prog, "part");
     c->u_eye = gl_uniform(v, c->prog, "eye");
     c->u_sun = gl_uniform(v, c->prog, "sun");
     c->u_gain = gl_uniform(v, c->prog, "gain");
@@ -1903,7 +1912,9 @@ int cockpit_gl_open(GlView *v)
     int front = shape.count;
     add_seat_back(&shape);
     c->back_verts = shape.count - front;
-    c->shape_verts = upload(v, c->shape_vbo, &shape);
+    int shape_count = shape.count;
+    add_held(&shape, c->part_verts);
+    c->shape_verts = upload(v, c->shape_vbo, &shape) ? shape_count : 0;
     return gl_ok(v, "cockpit setup");
 }
 
@@ -1985,6 +1996,31 @@ static void draw(GlView *v, unsigned vbo, int first, int count)
     v->gl.DrawArrays(GL_TRIANGLES, first, count);
 }
 
+/* Turned as by lean() around PIVOT, then moved forward. */
+static void place_part(GlView *v, float side, float back, float forward)
+{
+    float m[16] = {0};
+    const Vec3 axes[3] = {lean(vec(1, 0, 0), side, back), lean(vec(0, 1, 0), side, back),
+                          lean(vec(0, 0, 1), side, back)};
+    Vec3 at = plus(PIVOT, lean(PIVOT, side, back), -1);
+    for (int i = 0; i < 3; ++i) m[4*i] = axes[i].x, m[4*i + 1] = axes[i].y, m[4*i + 2] = axes[i].z;
+    m[12] = at.x, m[13] = at.y, m[14] = at.z + forward, m[15] = 1;
+    v->gl.UniformMatrix4fv(v->cockpit->u_part, 1, 0, m);
+}
+
+/* Throttles, pedals and the stick. Each of HELD goes from -1 to 1. */
+static void draw_held(GlView *v, const float held[VR_CONTROLS], float side, float back)
+{
+    const struct CockpitGl *c = v->cockpit;
+    for (int i = 0; c->shape_verts && i < PARTS_HELD; ++i) {
+        if (i == PART_STICK) place_part(v, side, back, 0);
+        else if (i >= PART_PEDALS) place_part(v, 0, 0, held[CONTROL_RUDDER] * (i == PART_PEDALS ? 0.05f : -0.05f));
+        else place_part(v, 0, 0, 0.082f * held[CONTROL_THROTTLE_LEFT + i - PART_THROTTLES]);
+        draw(v, c->shape_vbo, c->part_verts[i], c->part_verts[i + 1] - c->part_verts[i]);
+    }
+    place_part(v, 0, 0, 0);
+}
+
 /* All that moves. */
 static void draw_needles(GlView *v)
 {
@@ -1994,7 +2030,9 @@ static void draw_needles(GlView *v)
     Panel p = {.c = c, .art = art, .size = DISTANCE / (float)c->focal * art};
     float held[VR_CONTROLS];
     for (int i = 0; i < VR_CONTROLS; ++i) held[i] = c->held[i] + part * c->held_by[i];
-    add_held(&to, held);
+    const float side = 0.20f * held[CONTROL_ROLL], back = 0.17f * held[CONTROL_PITCH];
+    draw_held(v, held, side, back);
+    add_boot(&to, side, back);
     if (c->horizon) add_horizon(&to, &p, c);
     if (c->counted) add_counters(&to, &p, c);
     for (int i = 0; i < c->needle_count; ++i)
@@ -2035,6 +2073,7 @@ void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun,
     }
     v->gl.UseProgram(c->prog);
     v->gl.UniformMatrix4fv(c->u_matrix, 1, 0, matrix);
+    place_part(v, 0, 0, 0);
     v->gl.Uniform3f(c->u_eye, at[0], at[1], at[2]);
     v->gl.Uniform3f(c->u_sun, sun.x, sun.y, sun.z);
     v->gl.Uniform3f(c->u_gain, gain.x, gain.y, gain.z);

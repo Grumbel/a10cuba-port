@@ -911,7 +911,7 @@ the look of the game: brown frames, grey panels, white knobs.
   along the glare shield without the steps of its pixels, boards at both sides
   in the colour of the panel, and a seam at its edge.
 * The back of the seat is left out in the game's own view to the rear.
-* Stick, pedals and throttles (`add_held`) stand as the game has them: signed
+* Stick, pedals and throttles (`add_held`, moved by the matrix `part`) stand as the game has them: signed
   bytes of the aircraft, roll +0x23c, pitch +0x23e, rudder +0x240, and one for
   each engine at +0x2c3 and +0x2d5. The autopilot moves some of them, too.
 * Frames, walls, seat and controls are made of a few round shapes: `bar` (a
