@@ -56,6 +56,8 @@ typedef struct {
                                  * where the game expects the mouse */
     bool still;                 /* needles do not turn slowly */
     int width, height, top, focal;
+    int shake[2];               /* for the window: how far right and down the view is off TOP, in
+                                 * a stall for example */
     bool glass;                 /* of the HUD. Smaller art can be without it */
     /* As in vr_protocol.h. */
     const struct vr_needle *needles;

@@ -17,7 +17,7 @@ import unittest
 # Somebody may touch a real gamepad while the tests run.
 os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
 
-LIVE, SCENE, BARE = 0xa10f0005, 0xa10f000b, 0xa10f000c
+LIVE, SCENE, BARE, PANEL = 0xa10f0005, 0xa10f000b, 0xa10f000c, 0xa10f0008
 TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, SHELL, CANOPY, HILL, STARS = range(9)
 HEAD, BANDS, MARKS = 46, 21, 33
 LINE, DASHED, GLYPH, MOVES = 0, 1, 2, 0x100
@@ -264,20 +264,21 @@ HOST = ROOT / "build/a10-sdl-host"
                      "requires i386 runner, qemu-i386 and game files")
 class SceneTests(unittest.TestCase):
 
-    def messages(self, count):
-        """The first messages of mission 5, each as (head, words)."""
+    def messages(self, count, mission=5, inputs_at=None, panels=None):
+        """The first messages of a mission. INPUTS_AT are records to send after so many
+        messages. PANELS gets (top, shake) of each frame with instruments."""
         read_fd, write_fd = os.pipe()
         keys, send = os.pipe2(os.O_NONBLOCK)
         with (os.fdopen(read_fd, "rb") as frames, os.fdopen(write_fd, "wb") as output,
               os.fdopen(keys, "rb") as inputs, os.fdopen(send, "wb", buffering=0) as events,
               subprocess.Popen(
                   ["qemu-i386", RUNNER, GAME / "A10Cuba.exe", GAME / "A10Sim.dll",
-                   "--run-entry", "--auto-accept", "--mission", "5", "--screen", "640x480",
+                   "--run-entry", "--auto-accept", "--mission", str(mission), "--screen", "640x480",
                    "--opengl", "--frame-fd", str(write_fd), "--input-fd", "0"],
                   pass_fds=(write_fd,), stdin=inputs,
                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as game):
             output.close()
-            found, before, asked = [], None, False
+            found, before, asked, shake = [], None, False, None
             limit = threading.Timer(30, game.kill)
             try:
                 limit.start()
@@ -290,21 +291,52 @@ class SceneTests(unittest.TestCase):
                             frames.read(h * struct.unpack("<III", frames.read(12))[0] * 4)
                     elif tag == SCENE:
                         found.append(struct.unpack(f"<{w}I", frames.read(4 * w)))
+                        for record in (inputs_at or {}).get(len(found), ()):
+                            events.write(struct.pack("<4I", *record))
+                    elif tag == PANEL:
+                        shake = struct.unpack("<2h", frames.read(4 * w)[12:16])
                     else:
-                        frames.read(1024 + w * h)
-                        if tag == LIVE:
-                            frames.read(4 * struct.unpack("<II", frames.read(8))[0] + w * h)
+                        frames.read(1024 + (w * h if tag != BARE else 0))
+                        if tag in (LIVE, BARE):
+                            words = frames.read(4 * struct.unpack("<II", frames.read(8))[0])
+                            if tag == LIVE:
+                                frames.read(w * h)
+                            if shake is not None and panels is not None:
+                                panels.append((-struct.unpack("<2h", words[:4])[1] / 4, shake))
                         # Each message belongs to the live frame after it.
-                        self.assertTrue(before != SCENE or tag == LIVE)
+                        self.assertTrue(before not in (SCENE, PANEL) or tag in (LIVE, BARE, PANEL))
                     before = tag
                     if tag == LIVE and not asked:
                         # Options before the flight are lost.
                         events.write(struct.pack("<4I", 9, 2, 2, 0))
+                        if panels is not None:
+                            events.write(struct.pack("<4I", 9, 5, 1, 0))
                         asked = True
             finally:
                 limit.cancel()
                 game.kill()
         return found
+
+    def test_scenery_all_round(self):
+        """Not only ahead: a head can turn."""
+        words = self.messages(30, mission=1)[-1]
+        camera = struct.unpack("<9h", struct.pack("<5I", *words[:5])[:18])
+        behind = 0
+        for at in range(len(words) - 10 * words[12] if not words[MARKS] else 0, len(words), 10):
+            self.assertFalse(words[MARKS])
+            place = struct.unpack("<3i", struct.pack("<3I", *words[at + 6:at + 9]))
+            ahead = sum(a * b for a, b in zip(camera[6:], place)) / 16384
+            behind += words[at] >> 16 in (SOLID, BILLBOARD) and -30000 < ahead < -500
+        self.assertGreater(behind, 20)
+
+    def test_panel_in_a_stall(self):
+        """The view shakes, the place of the panel in it does not."""
+        inputs = {10: [(1, 0x41, 1, 0)], 13: [(1, 0x41, 0, 0), (1, 0xbd, 1, 0)], 60: [(1, 0xbd, 0, 0)],
+                  30: [(2, 320, 460, 0)]}
+        panels = []
+        self.messages(420, mission=2, inputs_at=inputs, panels=panels)
+        self.assertGreater(len({top for top, _ in panels}), 3, "it never shook")
+        self.assertEqual(len({top - shake[1] for top, shake in panels}), 1)
 
     def test_stream(self):
         known, sent = set(), []

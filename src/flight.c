@@ -715,6 +715,7 @@ static bool between_steps(void)
 /* The instruments of the cockpit in 3D (panel_frame.h). */
 struct panel {
     int width, height, down, needle_count;
+    int shake[2];               /* right and down */
     bool fresh;                 /* it came with the next frame */
     bool glass;
     struct vr_needle needles[VR_NEEDLES];
@@ -736,6 +737,8 @@ static bool read_panel(uint32_t count, uint32_t needles)
     p->width = (int)w;
     p->height = (int)h;
     p->down = (int32_t)in[PANEL_DOWN];
+    p->shake[0] = (int16_t)in[PANEL_SHAKE];
+    p->shake[1] = (int16_t)(in[PANEL_SHAKE] >> 16);
     p->glass = in[PANEL_GLASS] != 0;
     p->needle_count = (int)needles;
     memcpy(p->switches, in + PANEL_SWITCHES, sizeof p->switches);
@@ -757,7 +760,8 @@ static void use_panel(void)
     memcpy(palette, run.palette, sizeof palette);
     float near_z = (float)(run.words[2] & 0xffff);
     GlPanel to = {.window = true, .still = !between_steps(), .width = p->width, .height = p->height,
-                  .top = -(int16_t)(run.words[0] >> 16) / 4 + p->down,
+                  .top = -(int16_t)(run.words[0] >> 16) / 4 - p->shake[1] + p->down,
+                  .shake = {p->shake[0], p->shake[1]},
                   .focal = (int)SDL_lroundf(fabsf((float)(int16_t)run.words[1] * near_z * 0.25f)),
                   .glass = p->glass, .needles = p->needles, .needle_count = p->needle_count,
                   .needle_colour = palette[0xc0], .switches = p->switches,

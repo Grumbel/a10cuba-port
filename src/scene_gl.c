@@ -891,7 +891,13 @@ int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view)
     v->gl.Uniform3f(s->u_focal, fx, fy, near_z * 0.25f);
     v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
     draw_scene(v, v->fbo_h / 480.0f);
-    if (cockpit) draw_cockpit(v, &eye, find_kind(s, SCENE_CANOPY));
+    if (cockpit) {
+        /* The world shakes, the panel stays where the mouse finds it. */
+        GlEye still = eye;
+        const float x = (float)v->cockpit_shake[0] / fx, y = (float)v->cockpit_shake[1] / fy;
+        still.left -= x, still.right -= x, still.up += y, still.down += y;
+        draw_cockpit(v, &still, find_kind(s, SCENE_CANOPY));
+    }
     else draw_shell(v, SCENE_CANOPY);
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene");

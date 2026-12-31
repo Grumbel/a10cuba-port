@@ -967,6 +967,11 @@ the look of the game: brown frames, grey panels, white knobs.
   24. Lamps that are lit stay as bright as by day (`lens`).
 * The panel is made once in a flight, and again when its size or its place in the
   view changes. This takes about 0.1 s. It has 71,000 triangles.
+* A stall or the gun shakes the view by up to 3 pixels in each step (the end of
+  `FUN_1000e8c0`; the view has the present offset at `+0x1d8`, x and y). The
+  runner takes that out of the panel's place, for the headset at once and for
+  the window with `PANEL_SHAKE`: the panel stays, the world moves. Before, the
+  panel was made anew in each step of a stall, so the cockpit flickered.
 * The frames, walls and controls around the panel have the light of the sun and
   the colours of the time of day.
 * The needles are ours. The runner takes the angle that the game has for each

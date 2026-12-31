@@ -175,6 +175,7 @@ struct GlView {
     struct TvGl *tv;
     struct CockpitGl *cockpit;  /* cockpit_gl.c */
     bool cockpit_on, window_cockpit;    /* wanted in the headset, in the window */
+    int cockpit_shake[2];       /* of the view in the window: pixels right and down */
     unsigned smooth_fbo, smooth_colour, smooth_depth;   /* with 4 samples */
     int smooth_w, smooth_h;
     bool no_smooth;

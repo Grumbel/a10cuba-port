@@ -2753,6 +2753,7 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
 {
     struct CockpitGl *c = v->cockpit;
     if (!c->ink) make_ink(v);
+    for (int i = 0; i < 2; ++i) v->cockpit_shake[i] = panel->window ? panel->shake[i] : 0;
     take_held(c, panel);
     take_drums(c, panel);
     take_horizon(c, panel);

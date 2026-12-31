@@ -13,6 +13,8 @@
 enum { PANEL_COLUMNS, PANEL_ROWS,       /* of the art for this size of the screen */
        PANEL_DOWN,      /* the row of the panel at the top of the largest view,
                          * less where that view begins (pe32_panel.h) */
+       PANEL_SHAKE,     /* right | down << 16, how far stall and gun have moved the
+                         * view in this frame. The panel stays where it is */
        PANEL_GLASS,     /* whether the HUD has its glass */
        PANEL_SWITCHES,  /* shorts */
        PANEL_HORIZON = PANEL_SWITCHES + VR_SWITCHES / 2,    /* 4 shorts */

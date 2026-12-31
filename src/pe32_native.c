@@ -1509,6 +1509,7 @@ static struct {
     int cockpit;            /* and what the instruments show */
     int hidden;             /* but not the picture (OPTION_HIDDEN) */
     int has_panel;          /* in this view */
+    u32 shake;              /* of this view, right | down << 16 */
     u16 mask;               /* colour of the panel in the spans, 0 without one */
     u32 count, words[LIVE_WORDS];
     u32 saved, clipped[LIVE_WORDS];
@@ -1587,6 +1588,13 @@ static void vr_eyes(u8 *view, u8 *camera, u8 *desktop)
     stereo.second_pass = 0;
 }
 
+/* A stall and other things shake the view by a few pixels, but not the panel
+ * (the end of FUN_1000e8c0). Only a view from the seat has these: x and y. */
+static u32 view_shake(const u8 *view)
+{
+    return read32(view + 0x4c) ? read32(view + 0x1d8) : 0;
+}
+
 static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
 {
     if (!vr_claim(vr)) return;
@@ -1598,7 +1606,7 @@ static void vr_draw(u8 *view, u8 *camera, u8 *desktop)
     if (vr->left_out) vr->live_count[0] = vr->live_count[1] = 0;
     else vr_eyes(view, camera, desktop);
     vr_desktop = desktop;
-    vr->panel_top = (short)read16(view + 0x10);
+    vr->panel_top = (short)read16(view + 0x10) - (short)(view_shake(view) >> 16);
     vr->panel_focal = read32(view + 0x4c) ? read16(view + 0x3c) : 0;
 }
 
@@ -1848,6 +1856,7 @@ static int cockpit_wanted(void)
 static void live_scene(const u8 *view, const u8 *tv, const u8 *camera)
 {
     live.has_panel = read32(view + 0x4c) != 0;
+    live.shake = view_shake(view);
     if (live.scene && live.target) pe32_scene_read(live.image, view, tv, camera, live.target);
 }
 
@@ -2057,6 +2066,7 @@ static int send_panel(u32 width, u32 height)
     head[PANEL_COLUMNS] = art;
     head[PANEL_ROWS] = (u32)all.height;
     head[PANEL_DOWN] = (u32)all.down;
+    head[PANEL_SHAKE] = live.shake;
     head[PANEL_GLASS] = (u32)all.glass;
     copy_bytes((u8 *)(head + PANEL_SWITCHES), (const u8 *)all.switches, sizeof all.switches);
     copy_bytes((u8 *)(head + PANEL_HORIZON), (const u8 *)all.horizon, sizeof all.horizon);
