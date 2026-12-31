@@ -1418,8 +1418,14 @@ bool flight_run(const struct flight_options *options, int *mission)
         app.menu.can_save = app.menu.can_load = false;
     }
     if (run.child > 0 && !run.gone) {
+        int status = 0;
         kill(run.child, SIGTERM);
-        waitpid(run.child, NULL, 0);
+        waitpid(run.child, &status, 0);
+        /* Its end looks the same if it crashes. */
+        if (ok && WIFSIGNALED(status) && (WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS ||
+                                          WTERMSIG(status) == SIGILL || WTERMSIG(status) == SIGFPE ||
+                                          WTERMSIG(status) == SIGABRT))
+            ok = SDL_SetError("The game crashed (signal %d)", WTERMSIG(status));
     }
     while (app.menu.state_count) remove_state(app.menu.states[0]->process);
     if (run.wake_fd) close(run.wake_fd);

@@ -220,12 +220,26 @@ static void add_scale(const u8 *part, int height)
     }
 }
 
+/* Most parts are smaller than the largest one, and one of them can be at the
+ * end of the game's memory: how much of PART_BYTES there is. */
+static u32 readable(const u8 *part)
+{
+    enum { PAGE = 4096, MINCORE = 218 };
+    u32 left = PAGE - (u32)part % PAGE;
+    u8 state;
+    int result;
+    if (left >= PART_BYTES) return PART_BYTES;
+    __asm__ volatile("int $0x80" : "=a"(result) : "a"(MINCORE), "b"(part + left), "c"(PAGE), "d"(&state) : "memory");
+    return result < 0 ? left : PART_BYTES;
+}
+
 static void read_part(u8 *part)
 {
     typedef void (__attribute__((fastcall)) *method)(u8 *);
     u8 saved[PART_BYTES];
     u32 class = load(part) - (u32)hud.image;
-    for (u32 i = 0; i < sizeof saved; ++i) saved[i] = part[i];
+    const u32 size = readable(part);
+    for (u32 i = 0; i < size; ++i) saved[i] = part[i];
     method draw = (method)load((const u8 *)load(part) + DRAW);
     hud.part = part;
     hud.moves = class == LADDER || class == WAYPOINT || class == BOMB_SIGHT || class == TARGETS ||
@@ -236,7 +250,7 @@ static void read_part(u8 *part)
     draw(part);                 /* takes back the pixels without a function */
     hud.count = all;
     hud.end = last;
-    for (u32 i = 0; i < sizeof saved; ++i) part[i] = saved[i];
+    for (u32 i = 0; i < size; ++i) part[i] = saved[i];
 }
 
 void pe32_hud_read(void)
