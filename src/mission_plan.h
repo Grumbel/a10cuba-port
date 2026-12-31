@@ -110,6 +110,9 @@ bool plan_take_script(const Plan *plan, PlanPath *path, const uint32_t *labels,
 size_t plan_put_script(const Plan *plan, const PlanPath *path, const uint32_t *labels,
                        uint32_t *words, size_t max, int *ntokens);
 
+/* The colour of the ground around the terrain, from the name of the mission's group. */
+void plan_ground(const char *mission, unsigned char rgb[3]);
+
 /* Serialize to a new malloc'd buffer. */
 unsigned char *plan_write(Plan *plan, size_t *size);
 /* Write through a temporary file next to the target. */

@@ -969,3 +969,23 @@ int plan_save(Plan *plan, const char *path)
     free(bytes);
     return rc;
 }
+
+void plan_ground(const char *mission, unsigned char rgb[3])
+{
+    /* Set by the scenario class with the number of the mission (FUN_10032df0 in
+     * A10Sim.dll), for the Mac's by pe32_theater.c. */
+    static const struct { const char *name; unsigned char rgb[3]; } grounds[] = {
+        {"net14", {0x9e, 0x9e, 0x70}}, {"net16", {0x33, 0x59, 0x1b}}, {"net17", {0x49, 0x80, 0x27}},
+        {"miss18", {0x9e, 0x9e, 0x70}}, {"miss19", {0x9e, 0x9e, 0x70}},
+        {"miss20", {0x9e, 0x9e, 0x70}}, {"miss21", {0x9e, 0x9e, 0x70}},
+        {"germny1", {0x3e, 0x6c, 0x21}}, {"germny", {0x3a, 0x66, 0x1f}},
+        {"redflg", {0x92, 0x92, 0x60}}};
+    static const unsigned char sea[3] = {0x00, 0x42, 0x52};
+    memcpy(rgb, sea, sizeof sea);
+    for (size_t i = 0; i < sizeof grounds / sizeof *grounds; ++i) {
+        if (!strncmp(mission, grounds[i].name, strlen(grounds[i].name))) {
+            memcpy(rgb, grounds[i].rgb, sizeof sea);
+            return;
+        }
+    }
+}

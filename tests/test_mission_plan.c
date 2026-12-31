@@ -371,8 +371,24 @@ static void real(const char *file)
     plan_close(&plan);
 }
 
+/* As in the scenario classes. */
+static void check_ground(void)
+{
+    static const struct { const char *name; unsigned char rgb[3]; } wanted[] = {
+        {"miss0", {0, 0x42, 0x52}}, {"miss1", {0, 0x42, 0x52}}, {"miss18", {0x9e, 0x9e, 0x70}},
+        {"net14", {0x9e, 0x9e, 0x70}}, {"net15", {0, 0x42, 0x52}}, {"net16", {0x33, 0x59, 0x1b}},
+        {"germny0", {0x3a, 0x66, 0x1f}}, {"germny1", {0x3e, 0x6c, 0x21}},
+        {"redflg2", {0x92, 0x92, 0x60}}, {"qs0", {0, 0x42, 0x52}}};
+    for (size_t i = 0; i < sizeof wanted / sizeof *wanted; ++i) {
+        unsigned char rgb[3];
+        plan_ground(wanted[i].name, rgb);
+        CHECK(!memcmp(rgb, wanted[i].rgb, sizeof rgb));
+    }
+}
+
 int main(int argc, char **argv)
 {
+    check_ground();
     synthetic();
     running();
     for (int i = 1; i < argc; ++i) {

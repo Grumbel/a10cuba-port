@@ -1164,7 +1164,8 @@ static bool show_map(void)
                                       true};
     snprintf(file, sizeof file, "%s/Missions/Cuba%sModels.db", run.o->game_dir, kind);
     snprintf(terrain, sizeof terrain, "%s/Missions/Cuba%sTerrain.db", run.o->game_dir, kind);
-    snprintf(mission, sizeof mission, "%d", training ? run.mission : run.mission - 4);
+    /* The position in the file: 18 others come before those for training. */
+    snprintf(mission, sizeof mission, "%d", training ? 18 + run.mission : run.mission - 4);
     const struct planner_options o = {.file = file, .terrain = terrain, .mission = mission,
                                       .live = &live};
     app.open_map = false;

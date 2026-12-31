@@ -55,6 +55,10 @@ altitudes and roughly the speed of an F-15 following its path. Target names
 follow the order of the types in the Mac manual, which `A10Sim.dll` shares. The bright cyan
 and yellow areas are flat terrain records drawn in their stored colour.
 
+Around the terrain the map has the colour of the simulator's endless ground: sea
+in Cuba, desert in training, which has a single piece of terrain. The scenario
+classes in `A10Sim.dll` set it (`plan_ground` in `src/mission_plan.c`).
+
 ## During a mission
 
 **Esc** or Alt+T, Back on a gamepad, or "Tactical map" in the menu opens the map

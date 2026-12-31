@@ -307,7 +307,10 @@ static void draw_map(Planner *p)
     static SDL_Vertex vertices[BATCH];
     int n = 0;
     SDL_SetRenderTarget(p->renderer, p->map);
-    color(p, 22, 58, 92); /* Open sea. */
+    /* The terrain ends somewhere, the ground of the simulator does not. */
+    unsigned char ground[3];
+    plan_ground(mission(p)->name, ground);
+    color(p, ground[0], ground[1], ground[2]);
     SDL_RenderClear(p->renderer);
     double half_w = map_width(p) / 2 * p->scale, half_h = map_height(p) / 2 * p->scale;
     for (int i = 0; i < p->nobjects; ++i) {
