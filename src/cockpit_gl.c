@@ -2,8 +2,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 /* A cockpit in 3D for the headset, in metres from the pilot's eye: right, up,
- * forward. The panel has the game's own picture, with depth and with scales and
- * lettering from cockpit_ink.c. All else is made here. */
+ * forward. Scales and lettering of the panel are from cockpit_ink.c, all else is
+ * made here. Only the small screen still has the game's picture. */
 
 #include "cockpit_ink.h"
 #include "gl_private.h"
@@ -38,7 +38,7 @@ struct CockpitGl {
     float lean;
     bool window;                /* whose panel it is */
     unsigned own;               /* a texture for a panel without one */
-    uint32_t outline;           /* a hash of the windows */
+    bool glass;                 /* before the HUD */
     /* Needles go on turning until the next step of the game. */
     unsigned needle_vbo;
     int needle_count;
@@ -84,7 +84,7 @@ static const char *COCKPIT_VS =
     "  gl_Position = matrix * vec4(pos, 1.0);\n"
     "}\n";
 
-/* The picture has the light of the game, so only a little is added there. */
+/* The small screen shows the game's picture, which has the light of the game. */
 static const char *COCKPIT_FS =
     "#version 330 core\n"
     "in vec3 pos, normal, colour;\n"
@@ -92,6 +92,7 @@ static const char *COCKPIT_FS =
     "uniform sampler2D panel, marks;\n"
     "uniform vec3 eye, sun, gain, shift;\n"
     "uniform vec3 ink;\n"
+    "const float dark = 0.098;\n"            /* as DARKEST */
     "uniform float alpha, rows, lift;\n"       /* from the picture to the marks */
     "out vec4 frag_color;\n"
     "void main() {\n"
@@ -104,8 +105,9 @@ static const char *COCKPIT_FS =
     "    float mark = texture(marks, vec2(uv.x, uv.y * rows - lift), -0.5).r;\n"
     /* 2 more: a colour of its own, in the light of the game. */
     "    if (colour.r > 1.5) {\n"
-    "      float shine = 0.07 * pow(max(dot(n, normalize(sun + normalize(eye - pos))), 0.0), 12.0);\n"
-    "      c = mix((colour - 2.0 + shine) * ink, ink, mark) * (0.94 + 0.16 * lit);\n"
+    "      float shine = 0.05 * pow(max(dot(n, normalize(sun + normalize(eye - pos))), 0.0), 12.0);\n"
+    "      vec3 own = dark + (colour - 2.0 + shine - dark) * (ink - dark) / (1.0 - dark);\n"
+    "      c = mix(own, ink, mark) * (0.94 + 0.12 * lit);\n"
     "    }\n"
     "    else c = mix(texture(panel, uv).rgb * colour, ink, mark) * (0.96 + 0.1 * lit);\n"
     "  }\n"
@@ -144,6 +146,16 @@ static Vec3 unit(Vec3 a)
 static Vec3 grey(float level)
 {
     return vec(level, level, level);
+}
+
+/* The game's palette goes from this to white, which gets darker at night. */
+#define DARKEST 0.098f
+
+/* DAY: how bright white is. */
+static Vec3 by_day(Vec3 colour, float day)
+{
+    const float gain = (day - DARKEST) / (1 - DARKEST);
+    return plus(grey(DARKEST * (1 - gain)), colour, gain);
 }
 
 static void put(Verts *to, Vert p)
@@ -716,20 +728,28 @@ static void add_seat_back(Verts *to)
 
 /* ---- The instrument panel -------------------------------------------------- */
 
-/* In pixels of the largest art. Round things have a radius in W, others half
- * of their size. Depth is in mm, negative ones stand out. */
-static const struct { float x, y, w, h, depth; } parts[] = {
-    /* Dials. */
-    {319.4f, 84.5f, 48, 0, 9}, {833.5f, 84.5f, 48, 0, 9},
-    {377.5f, 587.5f, 87, 0, 11}, {393.5f, 771.5f, 76, 0, 11}, {589, 730.5f, 80, 0, 14},
-    {229, 781.5f, 70, 0, 9}, {76.5f, 779, 69, 0, 9}, {803.5f, 587.5f, 83, 0, 11},
-    {798, 774.5f, 83, 0, 11}, {590, 970.5f, 85, 0, 11}, {1043, 1091, 82, 0, 11},
-    {778, 932, 52, 0, 4.5f}, {883, 932, 52, 0, 4.5f}, {991.5f, 932, 52, 0, 4.5f}, {1096.5f, 932, 52, 0, 4.5f},
-    {778, 1037, 52, 0, 4.5f}, {883, 1037, 52, 0, 4.5f}, {778, 1141.5f, 52, 0, 4.5f}, {883, 1141.5f, 52, 0, 4.5f},
-    /* Knobs and round buttons. */
-    {265.5f, 425, 22, 0, -9}, {551.5f, 1106, 22, 0, -8},
-    {369.5f, 937.5f, 8.5f, 12, -3},
+/* In pixels of the largest art: the dials, how deep in mm, and how bright. */
+static const struct { float x, y, r, depth, level; } DIALS[] = {
+    {319.4f, 84.5f, 48, 9, 0.16f}, {833.5f, 84.5f, 48, 9, 0.16f},
+    {377.5f, 587.5f, 87, 11, 0}, {393.5f, 771.5f, 76, 11, 0.26f}, {589, 730.5f, 80, 14, 0.10f},
+    {229, 781.5f, 70, 9, 0.26f}, {76.5f, 779, 69, 9, 0.23f}, {803.5f, 587.5f, 83, 11, 0.36f},
+    {798, 774.5f, 83, 11, 0.19f}, {590, 970.5f, 85, 11, 0.26f}, {1043, 1091, 82, 11, 0.19f},
+    {778, 932, 52, 4.5f, 0.32f}, {883, 932, 52, 4.5f, 0.32f}, {991.5f, 932, 52, 4.5f, 0.36f}, {1096.5f, 932, 52, 4.5f, 0.36f},
+    {778, 1037, 52, 4.5f, 0.36f}, {883, 1037, 52, 4.5f, 0.36f}, {778, 1141.5f, 52, 4.5f, 0.36f}, {883, 1141.5f, 52, 4.5f, 0.36f},
 };
+/* The scale of the flaps is lighter: its dial, middle, radius from and to, brightness. */
+enum { FLAPS_DIAL = 6 };
+static const float FLAPS[5] = {73.5f, 780.5f, 36, 70, 0.45f};
+/* A radar screen, and red glass: dark and lit. */
+static const Vec3 SCREEN = {0.098f, 0.165f, 0.098f}, RED_GLASS[2] = {{0.235f, 0.098f, 0.098f}, {0.627f, 0.098f, 0.098f}};
+/* Large round buttons. */
+static const float PUSHES[][2] = {{265, 424}, {551, 1106}};
+/* The white button for the rounds: middle and half of its size. */
+static const float RESET[4] = {369.8f, 937.4f, 8.3f, 12};
+/* The upper edge of the panel on the left. It is as in a mirror on the right,
+ * where the middle is not that of the art. */
+static const float OUTLINE[][2] = {{0, 550}, {72, 480}, {100, 452}, {120, 436}, {140, 426}, {200, 395}, {229, 382}};
+static const float TWICE_MIDDLE = 1164.6f;
 /* Ribbed wheels: middle, and half of the height. */
 static const float WHEELS[][3] = {
     {157.4f, 901.5f, 20.5f}, {213.2f, 901.5f, 20.5f}, {267.6f, 901.5f, 20.5f},
@@ -745,31 +765,25 @@ static const struct { float x, y, r; int flutes; } GRIPS[] = {
 };
 /* The horizon: middle, radius of the ball and of the ring around it. */
 static const float HORIZON[4] = {589, 730.5f, 62, 80};
-/* Levers and knobs that turn. The painted ones, inside of a circle around the
- * middle and of a box, go away under copies of a plain place. An angle is 0 for
- * up and turns to the right. FIRST is that of position 0. */
+/* Levers and knobs that turn. An angle is 0 for up and turns to the
+ * right. FIRST is that of position 0. */
 static const struct control {
     float x, y;
     int which;                  /* SWITCH_..., or -1: never moves */
     bool lever;
     float radius, first, step;  /* of the nut or knob, degrees */
-    float round;                /* radius of the circle */
-    float box[4];               /* x0, y0, x1, y1 */
-    float from[4];              /* x, y, width, height */
 } CONTROLS[] = {
-    {72, 924, SWITCH_MASTER_ARM, true, 13, 0, 180, 0, {58, 908, 86, 952}, {36, 908, 16, 40}},
-    {442, 932, SWITCH_GUN_RATE, true, 13, 0, 180, 0, {428, 917.5f, 457, 960.5f}, {404, 918, 18, 30}},
-    {651, 1103.5f, SWITCH_FUEL_DOOR, true, 13, -90, 180, 0, {625, 1089.5f, 667.5f, 1118.5f}, {600, 1090, 12, 24}},
-    {907, 429, -1, true, 17, 90, 0, 0, {886, 413, 928, 450}, {877, 418, 8, 28}},
-    {201, 579, SWITCH_HUD_MODE, false, 29, 0, 45, 29.5f, {158, 551, 218.5f, 626}, {143, 556, 13, 36}},
-    {244, 1153, SWITCH_RELEASE_MODE, false, 29, -90, 45, 29.8f, {207, 1157, 261, 1190}, {395, 1150, 14, 24}},
-    {128, 1154, -1, false, 21, 0, 0, 21.8f, {102, 1157, 148, 1181}, {395, 1150, 14, 24}},
-    {363, 1154, -1, false, 21, -135, 0, 21.8f, {0, 0, 0, 0}, {395, 1150, 14, 24}},
+    {72, 924, SWITCH_MASTER_ARM, true, 13, 0, 180},
+    {442, 932, SWITCH_GUN_RATE, true, 13, 0, 180},
+    {651, 1103.5f, SWITCH_FUEL_DOOR, true, 13, -90, 180},
+    {907, 429, -1, true, 17, 90, 0},
+    {201, 579, SWITCH_HUD_MODE, false, 29, 0, 45},
+    {244, 1153, SWITCH_RELEASE_MODE, false, 29, -90, 45},
+    {128, 1154, -1, false, 21, 0, 0},
+    {363, 1154, -1, false, 21, -135, 0},
 };
-/* The button on the release knob keeps its picture, which turns there. */
-static const float JETTISON[3] = {237.5f, 1167, 18.5f};
-/* A place in the art with the plain colour of the panel. */
-static const float PLAIN[2] = {106, 930};
+/* Radius of the button on the release knob. */
+static const float JETTISON = 18.5f;
 static const struct { float x0, y0, x1, y1, corner, depth; } TV = {904.5f, 619, 1138.5f, 853, 31, 10};
 /* The art's own size, the row where the lower part begins, which leans to the
  * pilot, and the end of the frame of the HUD. */
@@ -780,7 +794,8 @@ typedef struct {
     const struct CockpitGl *c;
     float size, art;            /* metres and pixels of the picture for one of the largest art */
     float shift;                /* rows of the largest art that the picture has all lower */
-    unsigned char *solid;       /* 1: panel, 2: cut out for a dial, 4: glass, from 5 on PLATES */
+    const unsigned char *solid; /* for each pixel of the largest art: 1 panel, from 2 on PLATES */
+    int rows;                   /* of these */
 } Panel;
 
 /* Rows of the picture and of the largest art. */
@@ -811,60 +826,136 @@ static Vert art_vert(const Panel *p, float x, float y, float height, float level
                   to_row(p, y) / (float)p->c->height, grey(level)};
 }
 
-static void add_round(Verts *to, const Panel *p, float x, float y, float r, float height)
+/* In its own colour, in the light of the game. */
+static Vert own_colour(const Panel *p, float x, float y, float height, Vec3 colour)
 {
-    enum { SIDES = 40 };
-    Vert middle = art_vert(p, x, y, height, 1), last[4];
+    Vert v = art_vert(p, x, y, height, 1);
+    v.colour = plus(grey(2), colour, 1);
+    v.u = fmaxf(v.u, 0.001f);        /* the walls beside the instruments, without ink */
+    return v;
+}
+
+static Vert own_vert(const Panel *p, float x, float y, float height, float level)
+{
+    return own_colour(p, x, y, height, grey(level));
+}
+
+/* The edge of a dial throws a shadow, mostly from above. */
+static float dial_light(int which, float x, float y)
+{
+    float dx = x - DIALS[which].x, dy = y - DIALS[which].y, away = hypotf(dx, dy), r = DIALS[which].r;
+    float edge = SDL_clamp((away - 0.8f * r) / (0.2f * r), 0.0f, 1.0f);
+    return away > 0 ? 1 - edge * edge * (0.30f - 0.22f * dy / away) : 1;
+}
+
+/* A dial, its wall and a ring around it. */
+static void add_dial(Verts *to, const Panel *p, int which)
+{
+    enum { SIDES = 64, RINGS = 5 };
+    static const float far[RINGS] = {0.8f, 0.87f, 0.92f, 0.96f, 1};
+    const float x = DIALS[which].x, y = DIALS[which].y, r = DIALS[which].r, height = -DIALS[which].depth / 1000;
+    const Vec3 colour = DIALS[which].level > 0 ? grey(DIALS[which].level) : SCREEN;
+    Vert middle = own_colour(p, x, y, height, colour), last[RINGS + 3];
     for (int i = 0; i <= SIDES; ++i) {
         float t = 2 * SDL_PI_F * (float)i / SIDES, cx = cosf(t), cy = sinf(t);
-        Vert now[4];
-        if (height < 0) {
-            /* A dial, its wall and a ring around it. The dial goes on a little
-             * below the wall. */
-            now[0] = art_vert(p, x + cx * r, y + cy * r, height, 1);
-            now[1] = now[0];
-            now[2] = art_vert(p, x + cx * r, y + cy * r, 0.0022f, 1);
-            now[3] = art_vert(p, x + cx * (r + 3.5f), y + cy * (r + 3.5f), 0, 1);
-            for (int k = 1; k < 4; ++k) {
-                now[k].u = -1;
-                now[k].colour = grey(k == 1 ? 0.07f : 0.24f);
-                now[k].normal = k == 3 ? plus(now[k].normal, vec(cx, -cy, 0), 0.8f) : vec(-cx, cy, 0);
-            }
-            now[1].at = on_panel(p, x + cx * r, y + cy * r, height);
-        } else {
-            /* A knob has the colour of its edge at the sides. */
-            now[0] = art_vert(p, x + cx * r, y + cy * r, height, 1);
-            now[1] = art_vert(p, x + cx * r, y + cy * r, height, 0.75f);
-            now[2] = art_vert(p, x + cx * (r + 1), y + cy * (r + 1), 0, 0.5f);
-            now[2].u = now[1].u, now[2].v = now[1].v;
-            now[3] = now[2];
+        Vert now[RINGS + 3];
+        for (int k = 0; k < RINGS; ++k) {
+            float ax = x + cx * r * far[k], ay = y + cy * r * far[k];
+            now[k] = own_colour(p, ax, ay, height, plus(vec(0, 0, 0), colour, dial_light(which, ax, ay)));
+        }
+        for (int k = RINGS; k < RINGS + 3; ++k) {
+            const float out = k == RINGS + 2 ? r + 3.5f : r;
+            now[k] = art_vert(p, x + cx * out, y + cy * out, k == RINGS ? height : k == RINGS + 1 ? 0.0022f : 0, 1);
+            now[k].u = -1;
+            now[k].colour = grey(k == RINGS ? 0.07f : 0.24f);
+            now[k].normal = k == RINGS + 2 ? plus(now[k].normal, vec(cx, -cy, 0), 0.8f) : vec(-cx, cy, 0);
         }
         if (i) {
             put(to, middle), put(to, last[0]), put(to, now[0]);
-            put_quad(to, last[1], now[1], now[2], last[2]);
-            if (height < 0) put_quad(to, last[2], now[2], now[3], last[3]);
+            for (int k = 0; k < RINGS + 2; ++k)
+                if (k != RINGS - 1) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
         }
         memcpy(last, now, sizeof last);
     }
 }
 
-/* A plate over or under the panel, with walls to it. */
-static void add_plate(Verts *to, const Panel *p, const float (*corners)[2], int count, float height)
+/* The lighter quarter of the dial for the flaps. */
+static void add_flaps(Verts *to, const Panel *p)
 {
-    for (int i = 0; i < count; ++i) {
-        const float *a = corners[i], *b = corners[(i + 1) % count];
-        Vert high[2] = {art_vert(p, a[0], a[1], height, 1), art_vert(p, b[0], b[1], height, 1)};
-        if (i > 0 && i < count - 1)
-            put(to, art_vert(p, corners[0][0], corners[0][1], height, 1)), put(to, high[0]), put(to, high[1]);
-        Vert low[2] = {art_vert(p, a[0], a[1], 0, 0.45f), art_vert(p, b[0], b[1], 0, 0.45f)};
-        for (int k = 0; k < 2; ++k) {
-            high[k].colour = grey(0.7f);
-            low[k].u = high[k].u, low[k].v = high[k].v;
-            if (height > 0) continue;
-            high[k].u = low[k].u = -1;
-            high[k].colour = grey(0.07f), low[k].colour = grey(0.24f);
+    enum { STEPS = 24, RINGS = 5 };
+    const float height = -DIALS[FLAPS_DIAL].depth / 1000 + 0.0001f;
+    Vert last[RINGS];
+    for (int i = 0; i <= STEPS; ++i) {
+        const float t = SDL_PI_F / 2 * (float)i / STEPS, cx = cosf(t), cy = sinf(t);
+        float till = FLAPS[3];
+        while (hypotf(FLAPS[0] + cx * till - DIALS[FLAPS_DIAL].x, FLAPS[1] + cy * till - DIALS[FLAPS_DIAL].y) >
+               DIALS[FLAPS_DIAL].r) till -= 0.2f;
+        Vert now[RINGS];
+        for (int k = 0; k < RINGS; ++k) {
+            float far = FLAPS[2] + (till - FLAPS[2]) * (float)k / (RINGS - 1), x = FLAPS[0] + cx * far, y = FLAPS[1] + cy * far;
+            now[k] = own_vert(p, x, y, height, FLAPS[4] * dial_light(FLAPS_DIAL, x, y));
         }
-        put_quad(to, high[0], high[1], low[1], low[0]);
+        for (int k = 0; i && k < RINGS - 1; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
+        memcpy(last, now, sizeof last);
+    }
+}
+
+/* Red glass with grooves in a round frame. */
+static void add_push(Verts *to, const Panel *p, float x, float y)
+{
+    enum { SIDES = 48, FRAME_RINGS = 5, GROOVES = 13 };
+    static const float far[FRAME_RINGS] = {29.5f, 28.5f, 25, 21.8f, 21}, high[FRAME_RINGS] = {0, 0.0034f, 0.0046f, 0.0040f, 0.0022f};
+    for (int i = 0; i < SIDES; ++i) {
+        const float a = 2 * SDL_PI_F * (float)i / SIDES, b = 2 * SDL_PI_F * (float)(i + 1) / SIDES;
+#define AT(R, H, A, COLOUR) own_colour(p, x + (R) * cosf(A), y + (R) * sinf(A), H, COLOUR)
+        for (int k = 0; k < FRAME_RINGS - 1; ++k) {
+            /* Outside it looks away from the middle, inside to it. */
+            static const float slope[FRAME_RINGS - 1] = {0.75f, 0.30f, -0.35f, -0.70f};
+            const Vec3 one = grey(0.46f * (1 - slope[k] * sinf(a))), two = grey(0.46f * (1 - slope[k] * sinf(b)));
+            put_quad(to, AT(far[k], high[k], a, one), AT(far[k], high[k], b, two),
+                     AT(far[k + 1], high[k + 1], b, two), AT(far[k + 1], high[k + 1], a, one));
+        }
+        for (int k = 0; k < GROOVES; ++k) {
+            const float r0 = 21 * (float)k / GROOVES, r1 = 21 * (float)(k + 1) / GROOVES;
+            const float h0 = 0.0042f - 0.0018f * r0 * r0 / 441, h1 = 0.0042f - 0.0018f * r1 * r1 / 441;
+            const Vec3 one = plus(vec(0, 0, 0), RED_GLASS[k % 2 == 0], 1 - 0.18f * sinf(a) * r1 / 21);
+            const Vec3 two = plus(vec(0, 0, 0), RED_GLASS[k % 2 == 0], 1 - 0.18f * sinf(b) * r1 / 21);
+            put_quad(to, AT(r0, h0, a, one), AT(r0, h0, b, two), AT(r1, h1, b, two), AT(r1, h1, a, one));
+        }
+#undef AT
+    }
+}
+
+static void add_reset(Verts *to, const Panel *p)
+{
+    enum { RINGS = 4 };
+    static const float less[RINGS] = {0, 0, 1.2f, 3}, high[RINGS] = {0, 0.0040f, 0.0052f, 0.0056f}, level[RINGS] = {0.35f, 0.72f, 0.90f, 0.95f};
+    Vert last[RINGS], middle = own_vert(p, RESET[0], RESET[1], high[RINGS - 1], 0.97f);
+    for (int i = 0; i <= AROUND; ++i) {
+        Vert now[RINGS];
+        for (int k = 0; k < RINGS; ++k) {
+            float at[2], n[2];
+            corner(i % AROUND, RESET[2] - less[k], RESET[3] - less[k], 6.5f - less[k], at, n);
+            now[k] = own_vert(p, RESET[0] + at[0], RESET[1] + at[1], high[k], level[k] * (k < 3 ? 0.88f - 0.18f * n[1] : 1));
+        }
+        for (int k = 0; i && k < RINGS - 1; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
+        if (i) put(to, middle), put(to, last[RINGS - 1]), put(to, now[RINGS - 1]);
+        memcpy(last, now, sizeof last);
+    }
+}
+
+/* The picture on the screen, and the walls around it. */
+static void add_screen(Verts *to, const Panel *p)
+{
+    const float n = TV.corner, x0 = TV.x0, y0 = TV.y0, x1 = TV.x1, y1 = TV.y1, height = -TV.depth / 1000;
+    const float at[8][2] = {{x0+n, y0}, {x1-n, y0}, {x1, y0+n}, {x1, y1-n}, {x1-n, y1}, {x0+n, y1}, {x0, y1-n}, {x0, y0+n}};
+    for (int i = 0; i < 8; ++i) {
+        const float *a = at[i], *b = at[(i + 1) % 8];
+        Vert q[4] = {art_vert(p, a[0], a[1], height, 1), art_vert(p, b[0], b[1], height, 1),
+                     art_vert(p, b[0], b[1], 0, 1), art_vert(p, a[0], a[1], 0, 1)};
+        if (i > 0 && i < 7) put(to, art_vert(p, at[0][0], at[0][1], height, 1)), put(to, q[0]), put(to, q[1]);
+        for (int k = 0; k < 4; ++k) q[k].u = -1, q[k].colour = grey(k < 2 ? 0.07f : 0.24f);
+        put_quad(to, q[0], q[1], q[2], q[3]);
     }
 }
 
@@ -872,13 +963,17 @@ static Vec3 behind(const Panel *p, float x, float y);
 
 static void add_wheel(Verts *to, const Panel *p, const float wheel[3])
 {
-    enum { PARTS = 10 };
-    const float half = 6.5f, high = 0.005f;
+    enum { RIBS = 8, PARTS = 4 * RIBS };
+    const float half = 5.2f, high = 0.005f;
     Vert last[4];
     for (int i = 0; i <= PARTS; ++i) {
-        float t = SDL_PI_F * (float)i / PARTS, y = wheel[1] - wheel[2] * cosf(t), up = high * sinf(t);
-        Vert now[4] = {art_vert(p, wheel[0] - half, y, 0, 0.4f), art_vert(p, wheel[0] - half, y, up, 1),
-                       art_vert(p, wheel[0] + half, y, up, 1), art_vert(p, wheel[0] + half, y, 0, 0.4f)};
+        /* Up, along the rib, down, along the gap. */
+        const bool rib = i % 4 == 1 || i % 4 == 2;
+        const float t = SDL_PI_F * ((float)i + (i % 4 == 0 ? 0.35f : i % 4 == 3 ? -0.35f : 0)) / PARTS, far = rib ? 1 : 0.86f;
+        const float y = wheel[1] - wheel[2] * far * cosf(t), up = fmaxf(high * far * sinf(t), 0);
+        const float level = (rib ? 0.86f : 0.42f) * (0.50f + 0.40f * sinf(t) + 0.14f * cosf(t));
+        Vert now[4] = {own_vert(p, wheel[0] - half, y, 0, 0.16f), own_vert(p, wheel[0] - half, y, up, level),
+                       own_vert(p, wheel[0] + half, y, up, level), own_vert(p, wheel[0] + half, y, 0, 0.12f)};
         for (int k = 0; i && k < 3; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
         memcpy(last, now, sizeof last);
     }
@@ -914,10 +1009,7 @@ static void add_grip(Verts *to, const Panel *p, float x, float y, float r, int f
 /* In the colour of the panel, so that it has the same light. */
 static Vert plain_vert(const Panel *p, float x, float y, float height, float level)
 {
-    Vert v = art_vert(p, x, y, height, level);
-    v.u = PLAIN[0] * p->art / (float)p->c->width;
-    v.v = to_row(p, PLAIN[1]) / (float)p->c->height;
-    return v;
+    return own_vert(p, x, y, height, 0.32f * level);
 }
 
 /* A round lip along a line in the plane of the panel. */
@@ -944,20 +1036,24 @@ static void add_lip(Verts *to, const Panel *p, const float (*line)[2], int count
     }
 }
 
-/* The outline of the glare shield without the steps of its pixels, going on
- * to the rails of the canopy. Then boards from the instruments to the walls. */
+static float top_of(float x)
+{
+    size_t i = 1;
+    x = fminf(x, TWICE_MIDDLE - x);
+    while (i < SDL_arraysize(OUTLINE) && OUTLINE[i][0] < x) ++i;
+    if (i == SDL_arraysize(OUTLINE)) return OUTLINE[i - 1][1];
+    const float *a = OUTLINE[i - 1], *b = OUTLINE[i];
+    return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]);
+}
+
+/* The edge of the glare shield, which goes on to the rails of the canopy. Then boards from the instruments to the walls. */
 static void add_surroundings(Verts *to, const Panel *p)
 {
     enum { STEP = 8, SIDE = 184, BESIDE = SIDE / STEP, ACROSS = ART_WIDTH / STEP,
            COUNT = ACROSS + 1 + 2 * BESIDE, AVERAGE = 12 };
     const float RAIL = 676, bottom = from_row(p, (float)p->c->height);
-    int w = p->c->width, h = p->c->height;
     float top[ART_WIDTH], line[COUNT][2];
-    for (int x = 0; x < ART_WIDTH; ++x) {
-        int px = SDL_min((int)(((float)x + 0.5f) * p->art), w - 1), y = (int)to_row(p, HUD_END);
-        while (y < h - 1 && (!p->solid[y * w + px] || p->solid[y * w + px] == 4)) ++y;
-        top[x] = from_row(p, (float)y);
-    }
+    for (int x = 0; x < ART_WIDTH; ++x) top[x] = top_of((float)x + 0.5f);
     for (int i = 0; i <= ACROSS; ++i) {
         float sum = 0;
         int x = SDL_min(i * STEP, ART_WIDTH - 1), reach = SDL_min(AVERAGE, SDL_min(x, ART_WIDTH - 1 - x));
@@ -982,8 +1078,6 @@ static void add_surroundings(Verts *to, const Panel *p)
                 put_quad(to, plain_vert(p, a[0], ya, -0.003f, 0.92f), plain_vert(p, b[0], yb, -0.003f, 0.92f),
                          plain_vert(p, b[0], end, -0.003f, 0.80f), plain_vert(p, a[0], end, -0.003f, 0.80f));
             }
-            flat(to, on_panel(p, a[0], a[1], 0), on_panel(p, b[0], b[1], 0),
-                 behind(p, b[0], b[1]), behind(p, a[0], a[1]), grey(0.17f));
         }
         /* The seam at the edge of the instruments, and screws. */
         float x = s ? ART_WIDTH : 0, out = s ? 1.0f : -1.0f;
@@ -996,6 +1090,11 @@ static void add_surroundings(Verts *to, const Panel *p)
             cone(to, low, high, 7 * p->size, 6 * p->size, 14, grey(0.42f));
         }
     }
+    for (int i = 0; i < COUNT - 1; ++i)
+        flat(to, on_panel(p, line[i][0], line[i][1], 0), on_panel(p, line[i + 1][0], line[i + 1][1], 0),
+             behind(p, line[i + 1][0], line[i + 1][1]), behind(p, line[i][0], line[i][1]), grey(0.17f));
+    flat(to, on_panel(p, 0, bottom, 0), on_panel(p, ART_WIDTH, bottom, 0), behind(p, ART_WIDTH, bottom),
+         behind(p, 0, bottom), grey(0.17f));
     add_lip(to, p, line, COUNT, 7, 0.009f, 0.5f);
     const float low[2][2] = {{ART_WIDTH + SIDE, bottom}, {-SIDE, bottom}};
     add_lip(to, p, low, 2, 5, 0.004f, 0.6f);
@@ -1003,11 +1102,8 @@ static void add_surroundings(Verts *to, const Panel *p)
 
 static bool in_dial(float x, float y)
 {
-    for (size_t i = 0; i < SDL_arraysize(parts); ++i) {
-        if (parts[i].h > 0 || parts[i].depth < 0) continue;
-        float dx = x - parts[i].x, dy = y - parts[i].y, r = parts[i].w + 1;
-        if (dx * dx + dy * dy < r * r) return true;
-    }
+    for (size_t i = 0; i < SDL_arraysize(DIALS); ++i)
+        if (hypotf(x - DIALS[i].x, y - DIALS[i].y) < DIALS[i].r + 1) return true;
     float left = x - TV.x0, right = TV.x1 - x, up = y - TV.y0, down = TV.y1 - y;
     return fminf(left, right) > 0 && fminf(up, down) > 0 &&
            fminf(left, right) + fminf(up, down) > TV.corner;
@@ -1015,7 +1111,6 @@ static bool in_dial(float x, float y)
 
 /* ---- Plates, housings and screws ------------------------------------------- */
 
-#define BACKING 0.17f
 /* Flat parts of the panel, corners up to a 0, and how bright they are. */
 static const struct { float level; float at[8][2]; } PLATES[] = {
     {0.31f, {{2, 646}, {137, 509}, {277, 509}, {277, 699}, {2, 699}}},
@@ -1023,8 +1118,9 @@ static const struct { float level; float at[8][2]; } PLATES[] = {
     {0.30f, {{5, 867}, {478, 867}, {478, 1195}, {5, 1195}}},
     {0.37f, {{483, 1078}, {699, 1078}, {699, 1198}, {483, 1198}}},
     {0.38f, {{705, 874}, {1149, 874}, {1149, 1197}, {705, 1197}}},
-    /* What is behind the housings, without an edge. */
-    {BACKING, {{474, 487}, {903, 487}, {903, 874}, {705, 874}, {705, 1200}, {478, 1200}, {478, 866}, {474, 866}}},
+    /* Behind the handles, and the four lamps on the right. */
+    {0.30f, {{326, 386}, {839, 386}, {839, 432}, {326, 432}}},
+    {0.22f, {{899, 517}, {1056, 517}, {1093, 552}, {1093, 604}, {899, 604}}},
 };
 /* Housings of the instruments: outside, radius of its corners, middle and radius
  * of the hole, brightness, and which corners have a screw: 1 upper left, 2 upper
@@ -1043,12 +1139,8 @@ static const float SCREWS[][2] = {
     {492, 1086}, {691, 1086}, {490, 1191}, {691, 1191},
     {713, 885}, {830.5f, 984.5f}, {830.5f, 1089.5f}, {725.5f, 984.5f}, {725.5f, 1089.5f}, {713, 1187}, {936, 984.5f}, {1141, 980},
     {494, 499}, {692, 499}, {494, 610}, {692, 610},
+    {507.7f, 462.7f}, {662.3f, 462.7f}, {906, 540}, {906, 583},
 };
-
-static Vert own_vert(const Panel *p, float x, float y, float height, float level)
-{
-    return art_vert(p, x, y, height, 2 + level);
-}
 
 static bool in_plate(int which, float x, float y)
 {
@@ -1256,6 +1348,125 @@ static void add_hud_frame(Verts *to, const Panel *p)
     }
 }
 
+/* ---- Below the glare shield ------------------------------------------------ */
+
+/* The lip around the striped plate on the left, and a place to see all of it
+ * from. The one on the right is as in a mirror. */
+static const float STRIPED[][2] = {
+    {320.5f, 460}, {320.5f, 395}, {318.5f, 387}, {312, 383.5f}, {260, 383.5f}, {243, 386}, {227, 390}, {210, 397},
+    {193, 405}, {177, 414}, {160, 423.5f}, {143.5f, 433.5f}, {135, 439}, {133.2f, 443.5f}, {134.5f, 449}, {140, 458.5f},
+    {147.5f, 470}, {153.5f, 479}, {158.5f, 481.5f}, {164, 480.5f}, {181, 473.5f}, {196, 469.5f}, {211, 468.3f}, {311, 468.3f}, {318, 466},
+}, STRIPED_MIDDLE[2] = {235, 432};
+
+static float other_side(float x, int side)
+{
+    return side ? TWICE_MIDDLE - x : x;
+}
+
+typedef struct { float x, y, level; } Spot;
+
+/* Yellow and black, by which part of COUNT corners is where. */
+static void add_stripes(Verts *to, const Panel *p, const Spot *corners, int count, float height, int side)
+{
+    const float EACH = 24, BLACK = 9;
+    float from = 1e9f, till = -1e9f;
+    for (int i = 0; i < count; ++i) from = fminf(from, corners[i].x + corners[i].y), till = fmaxf(till, corners[i].x + corners[i].y);
+    for (int n = 2 * (int)floorf(from / EACH); (float)(n / 2) * EACH < till; ++n) {
+        const float limits[2] = {(float)(n / 2) * EACH + (n % 2 ? BLACK : 0), (float)(n / 2) * EACH + (n % 2 ? EACH : BLACK)};
+        Spot in[12], out[12];
+        int left = count;
+        memcpy(in, corners, (size_t)count * sizeof *in);
+        for (int k = 0; k < 2 && left; ++k) {
+            int kept = 0;
+            for (int i = 0; i < left; ++i) {
+                const Spot a = in[i], b = in[(i + 1) % left];
+                const float way = k ? -1.0f : 1.0f, da = way * (a.x + a.y - limits[k]), db = way * (b.x + b.y - limits[k]);
+                if (da >= 0) out[kept++] = a;
+                if ((da >= 0) == (db >= 0)) continue;
+                const float s = da / (da - db);
+                out[kept++] = (Spot){a.x + s * (b.x - a.x), a.y + s * (b.y - a.y), a.level + s * (b.level - a.level)};
+            }
+            left = kept;
+            memcpy(in, out, (size_t)kept * sizeof *in);
+        }
+        for (int i = 1; i + 1 < left; ++i) for (int k = 0; k < 3; ++k) {
+            const Spot *a = &in[k ? i + k - 1 : 0];
+            put(to, own_colour(p, other_side(a->x, side), a->y, height,
+                               plus(vec(0, 0, 0), n % 2 ? vec(1, 0.96f, 0.1f) : grey(0.10f), a->level)));
+        }
+    }
+}
+
+static void add_striped_plate(Verts *to, const Panel *p, int side)
+{
+    enum { COUNT = SDL_arraysize(STRIPED) };
+    const float FLOOR = 0.0003f, BAND[2] = {4.5f, 11}, x = STRIPED_MIDDLE[0], y = STRIPED_MIDDLE[1];
+    float in[COUNT][2][2], line[COUNT + 1][2];
+    for (int i = 0; i < COUNT; ++i) {
+        const float *a = STRIPED[(i + COUNT - 1) % COUNT], *b = STRIPED[(i + 1) % COUNT];
+        const float dx = b[0] - a[0], dy = b[1] - a[1], far = hypotf(dx, dy);
+        for (int k = 0; k < 2; ++k) {
+            in[i][k][0] = STRIPED[i][0] + dy / far * -BAND[k];
+            in[i][k][1] = STRIPED[i][1] + dx / far * BAND[k];
+            if ((in[i][k][0] - x) * (in[i][k][0] - x) + (in[i][k][1] - y) * (in[i][k][1] - y) >
+                (STRIPED[i][0] - x) * (STRIPED[i][0] - x) + (STRIPED[i][1] - y) * (STRIPED[i][1] - y)) {
+                in[i][k][0] = STRIPED[i][0] + dy / far * BAND[k];
+                in[i][k][1] = STRIPED[i][1] - dx / far * BAND[k];
+            }
+        }
+    }
+    for (int i = 0; i <= COUNT; ++i) {
+        /* A lip has its light on the left of its way. */
+        const int at = side ? i % COUNT : (COUNT - i) % COUNT;
+        line[i][0] = other_side(STRIPED[at][0], side), line[i][1] = STRIPED[at][1];
+    }
+    for (int i = 0; i < COUNT; ++i) {
+        const int next = (i + 1) % COUNT;
+        const float *a = STRIPED[i], *b = STRIPED[next];
+#define ON(P, LEVEL) own_vert(p, other_side((P)[0], side), (P)[1], FLOOR, LEVEL)
+        put(to, ON(STRIPED_MIDDLE, 0.31f)), put(to, ON(in[i][0], 0.31f)), put(to, ON(in[next][0], 0.31f));
+        put_quad(to, ON(in[i][0], 0.16f), ON(in[next][0], 0.16f), ON(b, 0.22f), ON(a, 0.22f));
+#undef ON
+        /* The lip above throws a shadow. */
+        float light[2];
+        for (int k = 0; k < 2; ++k) light[k] = SDL_clamp(0.62f + (STRIPED[k ? next : i][1] - 400) / 100, 0.62f, 1.0f);
+        const Spot band[4] = {{in[i][0][0], in[i][0][1], light[0]}, {in[next][0][0], in[next][0][1], light[1]},
+                              {in[next][1][0], in[next][1][1], light[1]}, {in[i][1][0], in[i][1][1], light[0]}};
+        add_stripes(to, p, band, 4, FLOOR + 0.0001f, side);
+    }
+    add_lip(to, p, line, COUNT + 1, 3.6f, 0.0032f, 1.75f);
+    add_screw(to, p, other_side(159.5f, side), 454.5f, 8, FLOOR);
+    add_screw(to, p, other_side(306, side), 425.5f, 8, FLOOR);
+}
+
+/* The beam between the instruments and the glare shield. */
+static void add_beam(Verts *to, const Panel *p, int side)
+{
+    enum { PAIRS = 5, BESIDE = 10, RINGS = 6 };
+    static const float pairs[PAIRS][4] = {{130, 432, 154, 487}, {100, 452, 121, 508}, {72, 480, 82, 533}, {36, 515, 40, 570}, {0, 550, 0, 606}};
+    static const float along[RINGS] = {0, 0.12f, 0.78f, 0.92f, 1, 1.22f}, high[RINGS] = {0.001f, 0.0055f, 0.0060f, 0.0045f, 0.0002f, 0.0001f};
+    static const float level[RINGS] = {0.34f, 0.47f, 0.45f, 0.30f, 0.12f, 0.25f};
+    Vert last[RINGS];
+    for (int i = 0; i < PAIRS + BESIDE; ++i) {
+        float at[4];
+        if (i < PAIRS) {
+            memcpy(at, pairs[i], sizeof at);
+        } else {
+            const float t = (float)(i - PAIRS + 1) / BESIDE, down = 1 - (1 - t) * (1 - t);
+            at[0] = at[2] = -184 * t;
+            at[1] = 550 + (676 - 550) * down;
+            at[3] = 606 + (690 - 606) * down;
+        }
+        Vert now[RINGS];
+        for (int k = 0; k < RINGS; ++k) {
+            now[k] = own_vert(p, other_side(at[0] + (at[2] - at[0]) * along[k], side), at[1] + (at[3] - at[1]) * along[k], high[k], level[k]);
+            if (k == 0 || k == 3) now[k].normal = unit(plus(now[k].normal, vec(side ? 0.4f : -0.4f, k ? -0.6f : 0.6f, 0), 1));
+        }
+        for (int k = 0; i && k < RINGS - 1; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
+        memcpy(last, now, sizeof last);
+    }
+}
+
 /* The light ring around the horizon, and the ball below it that shows slip. It
  * does not move in the game. */
 static void add_horizon_trim(Verts *to, const Panel *p)
@@ -1312,7 +1523,8 @@ static void add_plate_edge(Verts *to, const Panel *p, int which)
 static void add_sheet(Verts *to, const Panel *p, int kind, float level)
 {
     typedef struct { int x0, x1, y; } Run;
-    int w = p->c->width, h = p->c->height, open = 0, fold = (int)to_row(p, FOLD);
+    const int w = ART_WIDTH, h = p->rows;
+    int open = 0;
     Run *runs = malloc(2 * (size_t)(w + 1) * sizeof *runs), *next = runs + w + 1;
     if (!runs) {
         to->full = true;
@@ -1330,15 +1542,13 @@ static void add_sheet(Verts *to, const Panel *p, int kind, float level)
         for (int i = 0; i <= count; ++i) {
             for (; old < open && (i == count || runs[old].x0 <= next[i].x0); ++old) {
                 Run r = runs[old];
-                if (i < count && y != fold && r.x0 == next[i].x0 && r.x1 == next[i].x1) {
+                if (i < count && y != FOLD && r.x0 == next[i].x0 && r.x1 == next[i].x1) {
                     next[i].y = r.y;
                     continue;
                 }
-                float x0 = (float)r.x0 / p->art, x1 = (float)r.x1 / p->art;
-                float y0 = from_row(p, (float)r.y), y1 = from_row(p, (float)y);
-                /* The row of the fold belongs to both parts. */
-                put_quad(to, art_vert(p, x0, y0, 0, level), art_vert(p, x1, y0, 0, level),
-                         art_vert(p, x1, y1, 0, level), art_vert(p, x0, y1, 0, level));
+                float x0 = (float)r.x0, x1 = (float)r.x1, y0 = (float)r.y, y1 = (float)y;
+                put_quad(to, own_vert(p, x0, y0, 0, level), own_vert(p, x1, y0, 0, level),
+                         own_vert(p, x1, y1, 0, level), own_vert(p, x0, y1, 0, level));
             }
         }
         Run *swap = runs;
@@ -1359,33 +1569,6 @@ static Vec3 behind(const Panel *p, float x, float y)
     return vec(at.x * times, at.y * times, at.z * times);
 }
 
-static void add_edges(Verts *to, const Panel *p)
-{
-    enum { AROUND = 4 };
-    int w = p->c->width, h = p->c->height;
-#define SOLID(X, Y) ((X) >= 0 && (X) < w && (Y) >= 0 && (Y) < h && p->solid[(Y) * w + (X)] && p->solid[(Y) * w + (X)] != 4)
-    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
-        if (!SOLID(x, y)) continue;
-        static const signed char way[4][2] = {{0,-1}, {1,0}, {0,1}, {-1,0}};
-        for (int k = 0; k < 4; ++k) {
-            if (SOLID(x + way[k][0], y + way[k][1])) continue;
-            float nx = 0, ny = 0;
-            for (int i = -AROUND; i <= AROUND; ++i) for (int j = -AROUND; j <= AROUND; ++j)
-                if (!SOLID(x + i, y + j)) nx += (float)i, ny += (float)j;
-            /* Two corners of the pixel's side. */
-            float x0 = (float)(x + (k == 1 || k == 2)), y0 = (float)(y + (k == 2 || k == 3));
-            float x1 = (float)(x + (k == 0 || k == 1)), y1 = (float)(y + (k == 1 || k == 2));
-            x0 /= p->art, x1 /= p->art, y0 = from_row(p, y0), y1 = from_row(p, y1);
-            Vert v = {.normal = unit(vec(nx, -ny, 0)), .u = -1, .colour = grey(0.17f)};
-            Vert q[4] = {v, v, v, v};
-            q[0].at = on_panel(p, x0, y0, 0), q[1].at = on_panel(p, x1, y1, 0);
-            q[2].at = behind(p, x1, y1), q[3].at = behind(p, x0, y0);
-            put_quad(to, q[0], q[1], q[2], q[3]);
-        }
-    }
-#undef SOLID
-}
-
 static int upload(GlView *v, unsigned vbo, Verts *from)
 {
     v->gl.BindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -1396,30 +1579,33 @@ static int upload(GlView *v, unsigned vbo, Verts *from)
     return count;
 }
 
-static void build_panel(GlView *v, const uint32_t *pixels)
+static void build_panel(GlView *v)
 {
     struct CockpitGl *c = v->cockpit;
-    int w = c->width, h = c->height;
     Verts to = {0};
-    Panel p = {.c = c, .art = (float)w / ART_WIDTH, .size = DISTANCE / (float)c->focal * (float)w / ART_WIDTH,
-               .shift = cockpit_art_shift(w),
-               .solid = malloc((size_t)w * (size_t)h)};
+    Panel p = {.c = c, .art = (float)c->width / ART_WIDTH, .size = DISTANCE / (float)c->focal * (float)c->width / ART_WIDTH,
+               .shift = cockpit_art_shift(c->width)};
+    const float bottom = from_row(&p, (float)c->height);
+    p.rows = (int)bottom;
+    unsigned char *solid = calloc(ART_WIDTH, (size_t)p.rows);
     c->panel_verts = c->glass_verts = 0;
-    if (!p.solid) return;
-    bool glass = false;
-    for (int i = 0; i < w * h; ++i) {
-        unsigned alpha = pixels[i] >> 24;
-        float x = ((float)(i % w) + 0.5f) / p.art, y = from_row(&p, (float)(i / w) + 0.5f);
-        p.solid[i] = alpha == 255 ? in_dial(x, y) ? 2 : 1 : alpha ? 4 : 0;
-        glass |= p.solid[i] == 4;
-        if (y < HUD_END) p.solid[i] = 0;
-        for (int k = 0; p.solid[i] == 1 && k < (int)SDL_arraysize(PLATES); ++k)
-            if (in_plate(k, x, y)) p.solid[i] = (unsigned char)(5 + k);
+    if (!solid) return;
+    for (int y = HUD_END; y < p.rows; ++y) for (int x = 0; x < ART_WIDTH; ++x) {
+        const float ax = (float)x + 0.5f, ay = (float)y + 0.5f;
+        if (ay < top_of(ax) || in_dial(ax, ay)) continue;
+        int kind = 1;
+        for (int k = 0; kind == 1 && k < (int)SDL_arraysize(PLATES); ++k) if (in_plate(k, ax, ay)) kind = 2 + k;
+        solid[y * ART_WIDTH + x] = (unsigned char)kind;
     }
-    add_sheet(&to, &p, 1, 1);
+    p.solid = solid;
+    add_sheet(&to, &p, 1, 0.25f);
     for (int i = 0; i < (int)SDL_arraysize(PLATES); ++i) {
-        add_sheet(&to, &p, 5 + i, 2 + PLATES[i].level);
-        if (PLATES[i].level > BACKING) add_plate_edge(&to, &p, i);
+        add_sheet(&to, &p, 2 + i, PLATES[i].level);
+        add_plate_edge(&to, &p, i);
+    }
+    for (int side = 0; side < 2; ++side) {
+        add_striped_plate(&to, &p, side);
+        add_beam(&to, &p, side);
     }
     for (size_t i = 0; i < SDL_arraysize(HOUSINGS); ++i) add_housing(&to, &p, &HOUSINGS[i]);
     add_horizon_trim(&to, &p);
@@ -1427,24 +1613,16 @@ static void build_panel(GlView *v, const uint32_t *pixels)
     add_strip(&to, &p, (Rect){161, 892, 318, 914}, 0, 0.30f);
     add_strip(&to, &p, (Rect){26, 995, 455, 1017}, 0, 0.30f);
     for (size_t i = 0; i < SDL_arraysize(SCREWS); ++i) add_screw(&to, &p, SCREWS[i][0], SCREWS[i][1], 5, 0);
-    add_edges(&to, &p);
-    for (size_t i = 0; i < SDL_arraysize(parts); ++i) {
-        float x = parts[i].x, y = parts[i].y, a = parts[i].w, b = parts[i].h;
-        float height = -parts[i].depth / 1000;
-        if (!b) add_round(&to, &p, x, y, a, height);
-        else add_plate(&to, &p, (const float[4][2]){{x-a, y-b}, {x+a, y-b}, {x+a, y+b}, {x-a, y+b}},
-                       4, height);
-    }
-    float n = TV.corner, x0 = TV.x0, y0 = TV.y0, x1 = TV.x1, y1 = TV.y1;
-    add_plate(&to, &p, (const float[8][2]){{x0+n, y0}, {x1-n, y0}, {x1, y0+n}, {x1, y1-n},
-                                           {x1-n, y1}, {x0+n, y1}, {x0, y1-n}, {x0, y0+n}},
-              8, -TV.depth / 1000);
+    for (int i = 0; i < (int)SDL_arraysize(DIALS); ++i) add_dial(&to, &p, i);
+    add_flaps(&to, &p);
+    for (size_t i = 0; i < SDL_arraysize(PUSHES); ++i) add_push(&to, &p, PUSHES[i][0], PUSHES[i][1]);
+    add_reset(&to, &p);
+    add_screen(&to, &p);
     for (size_t i = 0; i < SDL_arraysize(WHEELS); ++i) add_wheel(&to, &p, WHEELS[i]);
     for (size_t i = 0; i < SDL_arraysize(GRIPS); ++i)
         add_grip(&to, &p, GRIPS[i].x, GRIPS[i].y, GRIPS[i].r, GRIPS[i].flutes);
     add_surroundings(&to, &p);
     /* What holds the panel. */
-    float bottom = from_row(&p, (float)h);
     Vec3 low = on_panel(&p, 0, bottom, -0.03f);
     for (int s = -1; s <= 1; s += 2)
         flat(&to, vec((float)s * 0.27f, SILL - 0.02f, 0.785f), vec((float)s * 0.43f, SILL - 0.02f, 0.785f),
@@ -1452,14 +1630,14 @@ static void build_panel(GlView *v, const uint32_t *pixels)
              grey(0.22f));
     flat(&to, vec(-0.31f, low.y, low.z), vec(0.31f, low.y, low.z), vec(0.31f, low.y - 0.02f, 0.9f),
          vec(-0.31f, low.y - 0.02f, 0.9f), grey(0.18f));
-    int solid = to.count;
-    for (int i = 1; glass && i < 5; ++i)
+    const int before = to.count;
+    for (int i = 1; c->glass && i < 5; ++i)
         put(&to, art_vert(&p, GLASS_AT[0][0], GLASS_AT[0][1], 0, 1)), put(&to, art_vert(&p, GLASS_AT[i][0], GLASS_AT[i][1], 0, 1)),
             put(&to, art_vert(&p, GLASS_AT[i + 1][0], GLASS_AT[i + 1][1], 0, 1));
     int all = upload(v, c->panel_vbo, &to);
-    c->panel_verts = all ? solid : 0;
-    c->glass_verts = all ? all - solid : 0;
-    free(p.solid);
+    c->panel_verts = all ? before : 0;
+    c->glass_verts = all ? all - before : 0;
+    free(solid);
 }
 
 /* ---- Needles --------------------------------------------------------------- */
@@ -1571,10 +1749,8 @@ static void take_needles(struct CockpitGl *c, const GlPanel *panel)
 /* How far below the panel the instrument at a place is, in metres. */
 static float dial_height(float x, float y)
 {
-    for (size_t i = 0; i < SDL_arraysize(parts); ++i) {
-        float dx = x - parts[i].x, dy = y - parts[i].y, r = parts[i].w;
-        if (!parts[i].h && parts[i].depth > 0 && dx * dx + dy * dy < r * r) return -parts[i].depth / 1000;
-    }
+    for (size_t i = 0; i < SDL_arraysize(DIALS); ++i)
+        if (hypotf(x - DIALS[i].x, y - DIALS[i].y) < DIALS[i].r) return -DIALS[i].depth / 1000;
     return 0;
 }
 
@@ -1612,40 +1788,6 @@ static void add_needle(Verts *to, const Panel *p, const struct vr_needle *n, flo
 
 /* ---- Levers and knobs ------------------------------------------------------ */
 
-void cockpit_gl_clean(uint32_t *pixels, int width, int height)
-{
-    const float art = (float)width / ART_WIDTH, shift = cockpit_art_shift(width);
-    for (size_t i = 0; i < SDL_arraysize(CONTROLS); ++i) {
-        const struct control *c = &CONTROLS[i];
-        const float *box = c->box, r = c->radius + 9;
-        int from_w = SDL_max((int)(c->from[2] * art), 1), from_h = SDL_max((int)(c->from[3] * art), 1);
-        bool boxed = box[2] > 0;
-        int x0 = (int)((boxed ? SDL_min(box[0], c->x - c->round) : c->x - c->round) * art);
-        int y0 = (int)(((boxed ? SDL_min(box[1], c->y - c->round) : c->y - c->round) + shift) * art);
-        int x1 = SDL_min((int)(SDL_max(box[2], c->x + c->round) * art), width - 1);
-        int y1 = SDL_min((int)((SDL_max(box[3], c->y + c->round) + shift) * art), height - 1);
-        for (int y = SDL_max(y0, 0); y <= y1; ++y)
-            for (int x = SDL_max(x0, 0); x <= x1; ++x) {
-                float ax = ((float)x + 0.5f) / art, ay = ((float)y + 0.5f) / art - shift;
-                bool in = hypotf(ax - c->x, ay - c->y) < c->round ||
-                          (ax > box[0] && ax < box[2] && ay > box[1] && ay < box[3]);
-                /* The jettison button is needed. It is under the knob. */
-                if (!in || (c->which == SWITCH_RELEASE_MODE &&
-                            hypotf(ax - JETTISON[0], ay - JETTISON[1]) < JETTISON[2] + 1)) continue;
-                int sx = SDL_min((int)(c->from[0] * art) + (x - x0) % from_w, width - 1);
-                int sy = SDL_min((int)((c->from[1] + shift) * art) + (y - y0) % from_h, height - 1);
-                uint32_t rgb = pixels[sy * width + sx];
-                /* A soft shadow to the lower left, as others in the art. */
-                float away = hypotf(ax - c->x + 4, ay - c->y - 5) / r;
-                float dark = 1 - 0.45f * SDL_clamp(2 - 2 * away, 0.0f, 1.0f);
-                pixels[y * width + x] = 0xff000000u | (uint32_t)((float)(rgb >> 16 & 255) * dark) << 16 |
-                                        (uint32_t)((float)(rgb >> 8 & 255) * dark) << 8 |
-                                        (uint32_t)((float)(rgb & 255) * dark);
-            }
-    }
-    cockpit_ink_wipe(pixels, width, height);
-}
-
 /* Where it is on the way to its position. */
 static float position(const struct CockpitGl *c, int which)
 {
@@ -1680,6 +1822,9 @@ static void add_lever(Verts *to, const Panel *p, const struct control *c, float 
     cone(to, tip, end, 0.0031f * big, 0.0016f * big, 14, grey(0.86f));
 }
 
+static void add_turned_text(Verts *to, const Panel *p, const char *text, float x, float y, float turn, float wide,
+                            float high, float half, float height, Vec3 colour);
+
 static void add_knob(Verts *to, const Panel *p, const struct control *c, float at)
 {
     enum { SIDES = 32 };
@@ -1712,16 +1857,19 @@ static void add_knob(Verts *to, const Panel *p, const struct control *c, float a
     flat(to, mark[0], mark[1], mark[2], mark[3], c->which < 0 ? vec(0.6f, 0.05f, 0.04f) : grey(0.08f));
     if (!release) return;
     /* PUSH TO JET. */
-    float s = JETTISON[2] * 0.93f;
-    cone(to, UP(0.007f), UP(0.0132f), JETTISON[2] * p->size, s * p->size, SIDES, grey(0.70f));
-    Vert middle = art_vert(p, JETTISON[0], JETTISON[1], 0, 1), last = middle;
-    middle.at = UP(0.0135f);
+    const float s = JETTISON * 0.93f, day = p->c->needle_colour.x;
+    cone(to, UP(0.007f), UP(0.0132f), JETTISON * p->size, s * p->size, SIDES, grey(0.70f));
+    Vert middle = own_colour(p, c->x, c->y, 0.0135f, RED_GLASS[1]), last = middle;
     for (int i = 0; i <= SIDES; ++i) {
-        float t = 2 * SDL_PI_F * (float)i / SIDES, x = s * cosf(t), y = s * sinf(t);
-        Vert now = art_vert(p, JETTISON[0] + x, JETTISON[1] + y, 0, 1);
-        now.at = on_panel(p, c->x + x, c->y + y, 0.0135f);
+        float t = 2 * SDL_PI_F * (float)i / SIDES;
+        Vert now = own_colour(p, c->x + s * 0.93f * cosf(t), c->y + s * 0.93f * sinf(t), 0.0135f, RED_GLASS[1]);
         if (i) put(to, middle), put(to, last), put(to, now);
         last = now;
+    }
+    static const char *const words[3] = {"PUSH", "TO", "JET"};
+    for (int i = 0; i < 3; ++i) {
+        const float down = 9 * (float)(i - 1);
+        add_turned_text(to, p, words[i], c->x - dx * down, c->y - dy * down, angle, 5.4f, 6, 0.5f, 0.0137f, grey(day));
     }
 #undef UP
 }
@@ -1834,7 +1982,8 @@ static void add_horizon(Verts *to, const Panel *p, const struct CockpitGl *c)
 {
     const float r = HORIZON[2], ring = HORIZON[3], ten = r * 10 / 45, part = turned(c);
     const float roll = c->roll + part * c->roll_by, pitch = c->pitch + part * c->pitch_by;
-    const Vec3 white = c->needle_colour, black = grey(0.13f);
+    const float day = c->needle_colour.x;
+    const Vec3 white = c->needle_colour, black = by_day(grey(0.13f), day);
     Ball b = {to, p, {cosf(roll), sinf(roll)}, {sinf(roll), -cosf(roll)}, r * pitch / (SDL_PI_F / 4)};
     add_side(&b, -b.moved, r, c->sky);
     add_side(&b, -r, -b.moved, c->ground);
@@ -1850,12 +1999,12 @@ static void add_horizon(Verts *to, const Panel *p, const struct CockpitGl *c)
     /* The ring only rolls. */
     add_ring(to, p, roll + SDL_PI_F, roll + 2 * SDL_PI_F, r + 0.8f, ring + 0.5f, -0.0060f, -0.0070f, c->sky);
     add_ring(to, p, roll, roll + SDL_PI_F, r + 0.8f, ring + 0.5f, -0.0060f, -0.0070f, c->ground);
-    add_ring(to, p, 0, 2 * SDL_PI_F, r - 0.6f, r + 0.9f, -0.0057f, -0.0057f, grey(0.80f));
+    add_ring(to, p, 0, 2 * SDL_PI_F, r - 0.6f, r + 0.9f, -0.0057f, -0.0057f, by_day(grey(0.80f), day));
     /* Marks at 0, 30, 60, 70 and 90 degrees stay. */
     static const float at[] = {0, 30, 60, 72, 108, 120, 150, 180, 210, 240, 252, 288, 300, 330};
     for (size_t i = 0; i < SDL_arraysize(at); ++i) {
         float t = (at[i] - 90) * SDL_PI_F / 180, half = 0.5f / ring;
-        add_ring(to, p, t - half, t + half, ring - 8, ring - 0.5f, -0.0063f, -0.0067f, grey(0.88f));
+        add_ring(to, p, t - half, t + half, ring - 8, ring - 0.5f, -0.0063f, -0.0067f, by_day(grey(0.88f), day));
     }
     static const float wing[][2] = {{0, 0}, {9, 9.5f}, {17, 1}, {41, 1}, {41, -8}, {78, -14}, {41, 8}, {78, 14.5f}};
     static const unsigned char bars[][2] = {{0, 1}, {1, 2}, {2, 3}, {4, 6}, {4, 5}, {6, 7}};
@@ -1962,17 +2111,17 @@ static void add_counters(Verts *to, const Panel *p, const struct CockpitGl *c)
         float value = c->drums[WINDOWS[i].which] + turned(c) * c->drums_by[WINDOWS[i].which];
         value = fmodf(value + 100000, 100000);
         float right = x + 14 * (float)(WINDOWS[i].count - 1) + 7, high = WINDOW_HIGH;
-        add_rail(to, p, x - 9, y - high - 2, right + 2, y - high, base, 0.36f * day);
-        add_rail(to, p, x - 9, y + high, right + 2, y + high + 2, base, 0.62f * day);
-        add_rail(to, p, x - 9, y - high, x - 6, y + high, base, 0.46f * day);
-        add_rail(to, p, right - 1, y - high, right + 2, y + high, base, 0.54f * day);
+        add_rail(to, p, x - 9, y - high - 2, right + 2, y - high, base, by_day(grey(0.36f), day).x);
+        add_rail(to, p, x - 9, y + high, right + 2, y + high + 2, base, by_day(grey(0.62f), day).x);
+        add_rail(to, p, x - 9, y - high, x - 6, y + high, base, by_day(grey(0.46f), day).x);
+        add_rail(to, p, right - 1, y - high, right + 2, y + high, base, by_day(grey(0.54f), day).x);
         for (int k = 0; k < WINDOWS[i].count; ++k, x += 14) {
-            if (k) add_rail(to, p, x - 8, y - high, x - 6, y + high, base, 0.32f * day);
+            if (k) add_rail(to, p, x - 8, y - high, x - 6, y + high, base, by_day(grey(0.32f), day).x);
             Vert last[2];
             for (int row = 0; row <= ROWS; ++row) {
                 float dy = high * (2 * (float)row / ROWS - 1);
-                Vert now[2] = {drum_vert(p, x - WINDOW_WIDE, y, dy, base, grey(0.58f * day)),
-                               drum_vert(p, x + WINDOW_WIDE, y, dy, base, grey(0.58f * day))};
+                Vert now[2] = {drum_vert(p, x - WINDOW_WIDE, y, dy, base, by_day(grey(0.58f), day)),
+                               drum_vert(p, x + WINDOW_WIDE, y, dy, base, by_day(grey(0.58f), day))};
                 if (row) put_quad(to, last[0], last[1], now[1], now[0]);
                 memcpy(last, now, sizeof last);
             }
@@ -2092,6 +2241,12 @@ static const float STATIONS[VR_STATIONS][4] = {
     {246, 1036, 268.5f, 1006}, {302, 1036, 322.5f, 1006}, {358, 1036, 376.5f, 1006}, {414, 1036, 431.5f, 1006},
 };
 
+/* What is lit shines as bright at night. */
+static Vec3 lens(int colour, bool lit, float day)
+{
+    return lit ? LENS[colour][1] : by_day(LENS[colour][0], day);
+}
+
 static Rect around(float x, float y, float w, float h)
 {
     return (Rect){x - w, y - h, x + w, y + h};
@@ -2138,17 +2293,19 @@ static void add_tile(Verts *to, const Panel *p, Rect r, float height, Vec3 colou
     }
 }
 
-/* Around X and Y. WIDE is from one letter to the next, HALF that of a stroke. */
-static void add_heavy_text(Verts *to, const Panel *p, const char *text, float x, float y, float wide, float high,
-                     float half, float height, Vec3 colour)
+/* Around X and Y, turned to the right. WIDE is from one letter to the next, HALF
+ * that of a stroke. */
+static void add_turned_text(Verts *to, const Panel *p, const char *text, float x, float y, float turn, float wide,
+                            float high, float half, float height, Vec3 colour)
 {
-    const float sx = wide * 0.72f / 8, sy = high / 12;
-    x -= wide * ((float)strlen(text) - 1) / 2;
-    for (; *text; ++text, x += wide) {
+    const float sx = wide * 0.72f / 8, sy = high / 12, c = cosf(turn), s = sinf(turn);
+    float along = -wide * ((float)strlen(text) - 1) / 2;
+    for (; *text; ++text, along += wide) {
         const signed char *at = cockpit_glyph(*text);
         for (; at && at[0] != 99 && at[2] != 99; at += 2) {
             if (at[0] == 98 || at[2] == 98) continue;
-            float x0 = x + sx * at[0], y0 = y + sy * at[1], x1 = x + sx * at[2], y1 = y + sy * at[3];
+            const float ax = along + sx * at[0], ay = sy * at[1], bx = along + sx * at[2], by = sy * at[3];
+            float x0 = x + ax * c - ay * s, y0 = y + ax * s + ay * c, x1 = x + bx * c - by * s, y1 = y + bx * s + by * c;
             float far = fmaxf(hypotf(x1 - x0, y1 - y0), 1e-3f);
             float ex = (x1 - x0) / far * half, ey = (y1 - y0) / far * half;
             x0 -= ex * 0.6f, y0 -= ey * 0.6f, x1 += ex * 0.6f, y1 += ey * 0.6f;
@@ -2156,6 +2313,12 @@ static void add_heavy_text(Verts *to, const Panel *p, const char *text, float x,
                      plain(p, x1 + ey, y1 - ex, height, colour, 1), plain(p, x0 + ey, y0 - ex, height, colour, 1));
         }
     }
+}
+
+static void add_heavy_text(Verts *to, const Panel *p, const char *text, float x, float y, float wide, float high,
+                           float half, float height, Vec3 colour)
+{
+    add_turned_text(to, p, text, x, y, 0, wide, high, half, height, colour);
 }
 
 static void add_text(Verts *to, const Panel *p, const char *text, float x, float y, float wide, float high,
@@ -2201,7 +2364,7 @@ static void add_contacts(Verts *to, const Panel *p, const struct CockpitGl *c, f
 static void add_compass(Verts *to, const Panel *p, float heading, float day)
 {
     enum { STRIPS = 12 };
-#define DAY(COLOUR) plus(vec(0, 0, 0), (COLOUR), day)
+#define DAY(COLOUR) by_day((COLOUR), day)
     const float x = 835.5f, y = 85.5f, r = 51.6f, half = 35.5f, high = 14.5f;
     const float low = dial_height(x, y) + 0.0006f, front = low + 0.0016f, ink = low + 0.0002f;
     const Vec3 paper = DAY(grey(0.96f)), black = DAY(grey(0.10f)), metal = DAY(grey(0.17f)), yellow = DAY(vec(0.75f, 0.62f, 0.12f));
@@ -2248,7 +2411,7 @@ static void add_fire_handle(Verts *to, const Panel *p, float x, float y, const c
     /* A foot, the side, a round edge. */
     static const float less[RINGS] = {3, 3, 0, 0.8f, 3}, high[RINGS] = {0, 0.004f, 0.006f, 0.0118f, 0.0130f};
     const float wide = 65.5f, tall = 26, ink = 0.0002f, up = high[RINGS - 1];
-    const Vec3 yellow = {day, day, 0.1f * day}, black = grey(0.08f * day);
+    const Vec3 yellow = by_day(vec(1, 1, 0.1f), day), black = by_day(grey(0.08f), day);
     Vert rings[RINGS][AROUND];
     for (int k = 0; k < RINGS; ++k) for (int j = 0; j < AROUND; ++j) {
         float at[2], n[2];
@@ -2262,7 +2425,7 @@ static void add_fire_handle(Verts *to, const Panel *p, float x, float y, const c
             put_quad(to, rings[k][j], rings[k][next], rings[k + 1][next], rings[k + 1][j]);
         put(to, plain(p, x, y, up, yellow, 1)), put(to, rings[RINGS - 1][j]), put(to, rings[RINGS - 1][next]);
     }
-    const Vec3 stripe = fire ? vec(day, 0.1f * day, 0.1f * day) : black;
+    const Vec3 stripe = fire ? LENS[RED][1] : black;
     for (int k = 0; k < 2; ++k) for (int i = 0; i < 3; ++i) {
         float left = x - 54.5f + 37.5f * (float)i, high_y = y + (k ? 12.5f : -23), low_y = high_y + 10.5f;
         put_quad(to, plain(p, left, low_y, up + ink, stripe, 1), plain(p, left + 14, low_y, up + ink, stripe, 1),
@@ -2305,11 +2468,11 @@ static void add_round_lamp(Verts *to, const Panel *p, float x, float y, float r,
 static void add_lamps(Verts *to, const Panel *p, const struct CockpitGl *c)
 {
     const float TOP = 0.0035f, GLASS = 0.0021f, INK = 0.0002f, day = c->needle_colour.x;
-#define DAY(COLOUR) plus(vec(0, 0, 0), (COLOUR), day)
+#define DAY(COLOUR) by_day((COLOUR), day)
 #define LIT(I) (c->lamps.lit[(I) / 32] >> (I) % 32 & 1)
     for (int i = 0; i < (int)SDL_arraysize(PANES); ++i) {
         float x = PANES[i].x, y = PANES[i].y, frame = PANES[i].frame;
-        Vec3 metal = DAY(grey(PANES[i].level)), glass = DAY(LENS[PANES[i].colour][LIT(i)]);
+        Vec3 metal = DAY(grey(PANES[i].level)), glass = lens(PANES[i].colour, LIT(i), day);
         if (PANES[i].h > 0) {
             Rect all = around(x, y, PANES[i].w, PANES[i].h);
             add_slopes(to, p, grown(all, -1), TOP, all, 0, metal);
@@ -2327,7 +2490,7 @@ static void add_lamps(Verts *to, const Panel *p, const struct CockpitGl *c)
     for (int i = 0; i < (int)SDL_arraysize(BUTTONS); ++i) for (int k = 0; k < 5; ++k) {
         float x = BUTTONS[i].x + BUTTONS[i].step * (float)k, y = BUTTONS[i].y;
         const float edge = 0.0036f, high = 0.0046f;
-        Vec3 cap = DAY(grey(0.47f)), glass = DAY(LENS[BUTTONS[i].colour][LIT(BUTTONS[i].first + k)]);
+        Vec3 cap = DAY(grey(0.47f)), glass = lens(BUTTONS[i].colour, LIT(BUTTONS[i].first + k), day);
         Rect all = around(x, y, 19.5f, 19.5f);
         add_slopes(to, p, grown(all, -1.2f), edge, all, 0, cap);
         add_slopes(to, p, grown(all, -3.5f), high, grown(all, -1.2f), edge, cap);
@@ -2390,7 +2553,7 @@ static void add_lamps(Verts *to, const Panel *p, const struct CockpitGl *c)
     /* Beside the HUD: the signs for the angle of attack, and three lamps that
      * the game never changes. */
     for (int i = 0; i < 3; ++i) {
-        const Vec3 metal = DAY(grey(0.20f)), sign = DAY(LENS[i == 1 ? GREEN : RED][LIT(LAMP_ATTACK + i)]);
+        const Vec3 metal = DAY(grey(0.20f)), sign = lens(i == 1 ? GREEN : RED, LIT(LAMP_ATTACK + i), day);
         const float y = 172 + 30.5f * (float)i, ink = GLASS + INK;
         Rect pane = around(325, y, 21, 14);
         add_slopes(to, p, grown(pane, 2.5f), TOP, grown(pane, 3.5f), 0, metal);
@@ -2420,7 +2583,7 @@ static void add_lamps(Verts *to, const Panel *p, const struct CockpitGl *c)
         static const float places[3][2] = {{43, 758}, {26, 783}, {60, 783}};
         const float x = places[i][0], y = places[i][1], low = dial_height(x, y);
         bool down = LIT(LAMP_GEAR_DOWN + i), moves = LIT(LAMP_GEAR_MOVES + i);
-        Vec3 glass = DAY(LENS[down ? GREEN : RED][down || moves]);
+        Vec3 glass = lens(down ? GREEN : RED, down || moves, day);
         const float shape[5][2] = {{0, -18}, {5.5f, -13}, {5.5f, 18}, {-5.5f, 18}, {-5.5f, -13}};
         static const float light[5] = {1.0f, 0.55f, 0.45f, 0.75f, 1.1f};
         for (int k = 0; k < 5; ++k) {
@@ -2449,7 +2612,7 @@ static void add_lamps(Verts *to, const Panel *p, const struct CockpitGl *c)
             float x = at[0] + 11 + 24 * (float)(k % 2), y = at[1] + 11 + 24 * (float)(k / 2);
             Rect pane = around(x, y, 11, 11);
             add_slopes(to, p, pane, GLASS, grown(pane, 1), TOP, metal);
-            add_tile(to, p, pane, GLASS, DAY(LENS[colour][on]), 0.85f);
+            add_tile(to, p, pane, GLASS, lens(colour, on, day), 0.85f);
             add_text(to, p, text, x, y, k == 2 && i >= 9 ? 9 : 11.5f, 13, GLASS + INK, DAY(WRITING[colour][on]));
         }
         Rect plate = around(at[2], at[3], 17.5f, 6.5f);
@@ -2573,11 +2736,9 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
 {
     struct CockpitGl *c = v->cockpit;
     if (!c->ink) make_ink(v);
-    uint32_t hash = 2166136261u;
-    /* Some of the pixels are enough to see that it is another one. Windows
-     * can have text, which changes nothing here. */
-    for (int i = 0; i < panel->width * panel->height; i += 7)
-        hash = (hash ^ (panel->pixels[i] >> 24 == 255)) * 16777619u;
+    /* Smaller art can be without it. */
+    bool glass = false;
+    for (int i = 0; !glass && i < panel->width * panel->height; ++i) glass = (panel->pixels[i] >> 24) % 255 != 0;
     c->texture = panel->texture ? panel->texture : own_texture(v, panel);
     take_held(c, panel);
     take_drums(c, panel);
@@ -2586,19 +2747,19 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     const Vec3 colour_before = c->needle_colour;
     take_needles(c, panel);
     take_switches(c, panel);
-    if (hash == c->outline && panel->width == c->width && panel->height == c->height &&
+    if (glass == c->glass && panel->width == c->width && panel->height == c->height &&
         panel->top == c->top && panel->focal == c->focal && panel->window == c->window) {
         take_lamps(v, panel, colour_before, false);
         return;
     }
     c->window = panel->window;
     c->lean = panel->window ? 0 : LEAN;
-    c->outline = hash;
+    c->glass = glass;
     c->width = panel->width;
     c->height = panel->height;
     c->top = panel->top;
     c->focal = panel->focal;
-    build_panel(v, panel->pixels);
+    build_panel(v);
     take_lamps(v, panel, colour_before, true);
 }
 

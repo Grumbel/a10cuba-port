@@ -70,8 +70,6 @@ typedef struct {
     uint32_t sky, ground;       /* colours of that */
 } GlPanel;
 void gl_flight_panel(GlView *view, const GlPanel *panel);
-/* Take the painted controls out of such a picture that the cockpit has in 3D. */
-void gl_flight_clean_panel(uint32_t *pixels, int width, int height);
 void gl_flight_cockpit(GlView *view, bool on);
 bool gl_flight_has_cockpit(const GlView *view);
 /* The same in the window, which has a panel of its own. */

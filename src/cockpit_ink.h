@@ -17,9 +17,6 @@ unsigned char *cockpit_ink_draw(void);
  * rows lower than in the largest, or higher. In rows of the largest. */
 float cockpit_art_shift(int width);
 
-/* Removes what cockpit_ink_draw() has from the game's picture, of any size. */
-void cockpit_ink_wipe(uint32_t *pixels, int width, int height);
-
 /* In cockpit_gl.c: strokes of a letter, pairs of -4 to 4 and -6 to 6. 98 lifts
  * the pen, 99 ends. NULL if there is none. */
 const signed char *cockpit_glyph(char c);

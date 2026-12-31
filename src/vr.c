@@ -421,7 +421,6 @@ static void update_panel(void)
         overlay[i] = mask == LIVE_OVERLAY ? color : 0;
         panel[i] = mask == LIVE_PANEL ? color : mask == LIVE_GLASS ? 0x20000000u : 0;
     }
-    if (vr.scene && gl_flight_has_cockpit(vr.flight)) gl_flight_clean_panel(panel, w, h);
     glBindTexture(GL_TEXTURE_2D, vr.panel);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, panel);
     if (vr.scene) {

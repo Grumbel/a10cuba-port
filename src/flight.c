@@ -772,7 +772,6 @@ static void use_panel(void)
                   .lamps = &p->lamps, .contacts = p->contacts,
                   .contact_colour = {palette[RADAR_CONTACT], palette[RADAR_FIRED]},
                   .sky = palette[0xe0], .ground = palette[0xe4]};
-    gl_flight_clean_panel(p->rgba, p->width, p->height);
     p->fresh = false;
     if (to.focal > 0) gl_flight_panel(app.gl, &to);
 }

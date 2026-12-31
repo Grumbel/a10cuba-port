@@ -1,8 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com> */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Lettering of the instrument panel: ours is where it should be, and the old
- * one goes away without touching anything else. */
+/* Lettering of the instrument panel: it is where it should be. */
 
 #include "cockpit_ink.h"
 
@@ -14,44 +13,6 @@
 static int covered(const unsigned char *ink, float x, float y)
 {
     return ink[(int)(y * 4) * COCKPIT_INK_WIDTH + (int)(x * 4)];
-}
-
-static int check_wipe(int width, int height)
-{
-    enum { PANEL = 0xff505050, WHITE = 0xffffffff, YELLOW = 0xff20ffff, FACE = 0xff404040 };
-    const float art = (float)width / 1152, shift = cockpit_art_shift(width);
-    uint32_t *p = malloc((size_t)width * (size_t)height * sizeof *p);
-    CHECK(p);
-#define AT(X, Y) p[(int)(((Y) + shift) * art) * width + (int)((X) * art)]
-    for (int i = 0; i < width * height; ++i) p[i] = PANEL;
-    /* The clock has a mark, HUD MODE a stroke, and there are others beside. */
-    for (float y = 712; y < 852; y += 0.5f) for (float x = 160; x < 298; x += 0.5f)
-        if ((x - 229) * (x - 229) + (y - 781.5f) * (y - 781.5f) < 68 * 68) AT(x, y) = FACE;
-    for (float x = 170; x < 220; x += 0.4f) {
-        AT(x, 781.5f) = WHITE;
-        AT(x, 519.5f) = WHITE;
-        AT(x, 480) = WHITE;
-        AT(x, 524) = YELLOW;
-    }
-    AT(10, 600) = 0;
-    cockpit_ink_wipe(p, width, height);
-    for (int again = 0; again < 2; ++again) {
-        for (float x = 175; x < 215; x += 1) {
-            CHECK(AT(x, 519.5f) == PANEL || AT(x, 519.5f) == YELLOW);
-            CHECK(AT(x, 480) == WHITE);
-            CHECK(AT(x, 524) == YELLOW);
-        }
-        CHECK(AT(190, 781.5f) == FACE);
-        CHECK(AT(10, 600) == 0);
-        /* Darker at the edge, once only. */
-        unsigned edge = AT(229, 714) & 255;
-        CHECK(edge < 0x40 && edge > 0x10);
-        cockpit_ink_wipe(p, width, height);
-        CHECK((AT(229, 714) & 255) == edge);
-    }
-#undef AT
-    free(p);
-    return 0;
 }
 
 int main(void)
@@ -75,5 +36,5 @@ int main(void)
     /* The frame around the weapons. */
     CHECK(covered(ink, 145, 910) > 200);
     free(ink);
-    return check_wipe(1152, 1206) || check_wipe(1024, 1066) || check_wipe(640, 670);
+    return 0;
 }

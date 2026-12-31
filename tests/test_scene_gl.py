@@ -521,6 +521,38 @@ class SceneTests(unittest.TestCase):
         self.assertTrue(marks(9) and all(abs(x) < 3 for x in marks(9)), marks(9))
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_colours_of_the_panel(self):
+        """Our panel has the light of the game's by day and at night, when only lamps stay bright."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            hosts, paths = [], {}
+            for mission in (2, 12):
+                for option in ("--polygons", "--cockpit-3d"):
+                    path = paths[mission, option] = Path(directory, f"{mission}{option}.bmp")
+                    more = [option] if option == "--cockpit-3d" else []
+                    hosts.append(subprocess.Popen(
+                        [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", str(mission),
+                         "--new-renderer", "--screen", "1544x870", "--max-frames", "24",
+                         "--snapshot", path, *more],
+                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            self.assertEqual([host.wait(timeout=60) for host in hosts], [0] * 4)
+            get = {key: picture(path)[1] for key, path in paths.items()}
+
+        def mean(key, x, y):
+            at = [get[key](196 + x + i, y + j) for i in range(-3, 4) for j in range(-3, 4)]
+            return [sum(p[k] for p in at) / len(at) for k in range(3)]
+        # Dials for speed, time, climb and height, the panel, the screen, a red button.
+        for mission in (2, 12):
+            for x, y in ((370, 745), (215, 765), (770, 575), (770, 755), (230, 490), (560, 470), (1000, 700),
+                         (265, 424)):
+                old, new = mean((mission, "--polygons"), x, y), mean((mission, "--cockpit-3d"), x, y)
+                self.assertLess(max(abs(a - b) for a, b in zip(old, new)), 12, (mission, x, y, old, new))
+        # The lamp of the SAS, and white paint.
+        self.assertGreater(mean((12, "--cockpit-3d"), 1020, 532)[1], 180)
+        self.assertLess(max(mean((12, "--cockpit-3d"), 581, 419)), 130)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_levers_in_the_window(self):
         """The 3D levers follow the master arm and the gun rate."""
         with tempfile.TemporaryDirectory() as directory:

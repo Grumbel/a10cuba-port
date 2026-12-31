@@ -1,9 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com> */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Scales and lettering of the instrument panel, drawn by ourselves: the old
- * ones go away from the game's picture, ours are in a finer one that only has
- * the ink. Places are pixels of the largest art, angles are 0 for up and turn
+/* Scales and lettering of the instrument panel, in a picture that only has the
+ * ink. Places are pixels of the largest art, angles are 0 for up and turn
  * to the right. */
 
 #include "cockpit_ink.h"
@@ -17,17 +16,6 @@ enum { FINE = 4 };              /* pixels of the ink for one of the largest art 
 typedef struct { unsigned char *data; } Ink;
 
 /* ---- The dials ------------------------------------------------------------- */
-
-/* A face gets the colour that most of it has, except in the box. */
-static const struct face { float x, y, r, keep[4]; } FACES[] = {
-    {319.4f, 84.5f, 48, {0}}, {377.5f, 587.5f, 86, {0}}, {393.5f, 771.5f, 76, {0}}, {229, 781.5f, 70, {0}}, {76.5f, 779, 69, {0}},
-    {803.5f, 587.5f, 83, {0}}, {798, 774.5f, 83, {760, 796, 834, 816}}, {590, 970.5f, 85, {0}},
-    {1043, 1091, 82, {1006, 1107, 1080, 1129}},
-    {778, 932, 52, {0}}, {883, 932, 52, {0}}, {991.5f, 932, 52, {0}}, {1096.5f, 932, 52, {0}},
-    {778, 1037, 52, {0}}, {883, 1037, 52, {0}}, {778, 1141.5f, 52, {0}}, {883, 1141.5f, 52, {0}},
-};
-/* The scale of the flaps is lighter: middle, radius from and to. */
-static const float FLAPS[4] = {73.5f, 780.5f, 36, 70};
 
 /* COUNT lines from FIRST on, every EACHth is longer. */
 static const struct { float x, y, first, step; int count, each; float out, in, longer, half, half_longer; } SCALES[] = {
@@ -88,55 +76,55 @@ static const struct { float x, y, first, step, r, high, half; const char *text[1
 
 /* ---- Lettering ------------------------------------------------------------- */
 
-/* WIPE: half of the width of the old text, 0 on a face. DOWN: from one letter
- * to the next one below. */
-static const struct { float x, y, high, half, wipe, down; const char *text; } WORDS[] = {
-    {99, 748.5f, 10.5f, 1, 0, 0, "FLAPS"}, {99, 760, 6, 0.6f, 0, 0, "DEGREES"}, {42, 812, 9.5f, 0.95f, 0, 0, "GEAR"},
-    {43, 732.5f, 8.5f, 0.7f, 0, 0, "N"}, {26, 757, 8.5f, 0.7f, 0, 0, "L"}, {60, 757, 8.5f, 0.7f, 0, 0, "R"},
-    {122.5f, 785.5f, 9, 0.8f, 0, 0, "0"}, {116.5f, 801.5f, 9, 0.8f, 0, 0, "10"},
-    {101, 819, 9, 0.8f, 0, 0, "20"}, {83.5f, 829.5f, 9, 0.8f, 0, 0, "30"},
-    {393.5f, 791.5f, 14, 1.35f, 0, 0, "CAI"}, {393.5f, 806.5f, 7.5f, 0.7f, 0, 0, "100xKNOTS"},
-    {804.5f, 549, 11, 1, 0, 0, "CLIMB"}, {804, 561.5f, 5.5f, 0.5f, 0, 0, "1000FT PER MIN"},
-    {747.5f, 560, 6.5f, 0.6f, 0, 0, ".5"}, {750.5f, 569, 6.5f, 0.6f, 0, 0, "UP"},
-    {758, 606, 6.5f, 0.6f, 0, 0, "DOWN"}, {747.5f, 615.5f, 6.5f, 0.6f, 0, 0, ".5"},
-    {820, 748, 13, 1.2f, 0, 0, "ALT"},
-    {779, 911.5f, 5.5f, 0.5f, 0, 0, "TEMP"}, {778.5f, 920, 5.5f, 0.5f, 0, 0, "*C x 100"},
-    {883.5f, 911.5f, 5.5f, 0.5f, 0, 0, "TEMP"}, {883, 920, 5.5f, 0.5f, 0, 0, "*C x 100"},
-    {992, 920, 6.5f, 0.6f, 0, 0, "FUEL"}, {992, 942.5f, 6.5f, 0.6f, 0, 0, "FLOW"},
-    {1096.6f, 920, 6.5f, 0.6f, 0, 0, "FUEL"}, {1096.6f, 942.5f, 6.5f, 0.6f, 0, 0, "FLOW"},
-    {778.5f, 1047.5f, 5.3f, 0.5f, 0, 0, "PERCENT"}, {778.5f, 1056, 5.3f, 0.5f, 0, 0, "RPM"},
-    {883, 1047.5f, 5.3f, 0.5f, 0, 0, "PERCENT"}, {883, 1056, 5.3f, 0.5f, 0, 0, "RPM"},
-    {796, 1126, 8, 0.8f, 0, 0, "APU"}, {779, 1155, 6, 0.55f, 0, 0, "%RPM"},
-    {881, 1123.5f, 7.5f, 0.75f, 0, 0, "APU"}, {907, 1129, 7, 0.65f, 0, 0, "EGT"}, {883, 1154, 5.5f, 0.5f, 0, 0, "*C x 100"},
-    {1043, 1061.5f, 12, 1.15f, 0, 0, "FUEL"}, {1043, 1074.5f, 6.5f, 0.6f, 0, 0, "LBS x 1000"},
-    {1043, 1134.5f, 5, 0.45f, 0, 0, "TOTAL LBS"}, {319.4f, 67, 9, 0.8f, 0, 0, "G"},
+/* LABEL: not on a dial, a little brighter. DOWN: from one letter to the next one
+ * below. */
+static const struct { float x, y, high, half; bool label; float down; const char *text; } WORDS[] = {
+    {99, 748.5f, 10.5f, 1, false, 0, "FLAPS"}, {99, 760, 6, 0.6f, false, 0, "DEGREES"}, {42, 812, 9.5f, 0.95f, false, 0, "GEAR"},
+    {43, 732.5f, 8.5f, 0.7f, false, 0, "N"}, {26, 757, 8.5f, 0.7f, false, 0, "L"}, {60, 757, 8.5f, 0.7f, false, 0, "R"},
+    {122.5f, 785.5f, 9, 0.8f, false, 0, "0"}, {116.5f, 801.5f, 9, 0.8f, false, 0, "10"},
+    {101, 819, 9, 0.8f, false, 0, "20"}, {83.5f, 829.5f, 9, 0.8f, false, 0, "30"},
+    {393.5f, 791.5f, 14, 1.35f, false, 0, "CAI"}, {393.5f, 806.5f, 7.5f, 0.7f, false, 0, "100xKNOTS"},
+    {804.5f, 549, 11, 1, false, 0, "CLIMB"}, {804, 561.5f, 5.5f, 0.5f, false, 0, "1000FT PER MIN"},
+    {747.5f, 560, 6.5f, 0.6f, false, 0, ".5"}, {750.5f, 569, 6.5f, 0.6f, false, 0, "UP"},
+    {758, 606, 6.5f, 0.6f, false, 0, "DOWN"}, {747.5f, 615.5f, 6.5f, 0.6f, false, 0, ".5"},
+    {820, 748, 13, 1.2f, false, 0, "ALT"},
+    {779, 911.5f, 5.5f, 0.5f, false, 0, "TEMP"}, {778.5f, 920, 5.5f, 0.5f, false, 0, "*C x 100"},
+    {883.5f, 911.5f, 5.5f, 0.5f, false, 0, "TEMP"}, {883, 920, 5.5f, 0.5f, false, 0, "*C x 100"},
+    {992, 920, 6.5f, 0.6f, false, 0, "FUEL"}, {992, 942.5f, 6.5f, 0.6f, false, 0, "FLOW"},
+    {1096.6f, 920, 6.5f, 0.6f, false, 0, "FUEL"}, {1096.6f, 942.5f, 6.5f, 0.6f, false, 0, "FLOW"},
+    {778.5f, 1047.5f, 5.3f, 0.5f, false, 0, "PERCENT"}, {778.5f, 1056, 5.3f, 0.5f, false, 0, "RPM"},
+    {883, 1047.5f, 5.3f, 0.5f, false, 0, "PERCENT"}, {883, 1056, 5.3f, 0.5f, false, 0, "RPM"},
+    {796, 1126, 8, 0.8f, false, 0, "APU"}, {779, 1155, 6, 0.55f, false, 0, "%RPM"},
+    {881, 1123.5f, 7.5f, 0.75f, false, 0, "APU"}, {907, 1129, 7, 0.65f, false, 0, "EGT"}, {883, 1154, 5.5f, 0.5f, false, 0, "*C x 100"},
+    {1043, 1061.5f, 12, 1.15f, false, 0, "FUEL"}, {1043, 1074.5f, 6.5f, 0.6f, false, 0, "LBS x 1000"},
+    {1043, 1134.5f, 5, 0.45f, false, 0, "TOTAL LBS"}, {319.4f, 67, 9, 0.8f, false, 0, "G"},
     /* HUD. */
-    {197.5f, 519.5f, 9.5f, 0.9f, 39, 0, "HUD MODE"}, {200, 534.8f, 7.5f, 0.6f, 11, 0, "OFF"},
-    {231, 544.8f, 7.5f, 0.6f, 13, 0, "NAV"}, {252.3f, 578.7f, 7.5f, 0.6f, 14.5f, 0, "PAVE"},
-    {231, 612.6f, 7.5f, 0.6f, 13.5f, 0, "CCIP"}, {138, 635.7f, 9.5f, 0.9f, 49, 0, "HUD OPTIONS"},
-    {592.3f, 502, 7.5f, 0.65f, 15, 0, "RWR"}, {592, 555.8f, 7.5f, 0.65f, 13, 0, "MFD"},
+    {197.5f, 519.5f, 9.5f, 0.9f, true, 0, "HUD MODE"}, {200, 534.8f, 7.5f, 0.6f, true, 0, "OFF"},
+    {231, 544.8f, 7.5f, 0.6f, true, 0, "NAV"}, {252.3f, 578.7f, 7.5f, 0.6f, true, 0, "PAVE"},
+    {231, 612.6f, 7.5f, 0.6f, true, 0, "CCIP"}, {138, 635.7f, 9.5f, 0.9f, true, 0, "HUD OPTIONS"},
+    {592.3f, 502, 7.5f, 0.65f, true, 0, "RWR"}, {592, 555.8f, 7.5f, 0.65f, true, 0, "MFD"},
     /* Weapons. */
-    {72.5f, 887.7f, 8.5f, 0.7f, 25, 0, "MASTER"}, {72.5f, 899.7f, 7, 0.6f, 12, 0, "ARM"}, {72.5f, 955.8f, 7, 0.6f, 13, 0, "SAFE"},
-    {237.5f, 875.6f, 7, 0.6f, 50, 0, "WEAPONS STATIONS"}, {369, 896.7f, 8.5f, 0.7f, 30, 0, "RDS REM"},
-    {369.3f, 955.8f, 7, 0.6f, 15, 0, "RESET"}, {442, 900.7f, 8.5f, 0.7f, 32, 0, "GUN RATE"},
-    {443, 912.8f, 7, 0.6f, 7, 0, "HI"}, {443.3f, 963.7f, 7, 0.6f, 8, 0, "LO"},
-    {50.5f, 1137.7f, 7, 0.6f, 22, 0, "RIP QTY"}, {131, 1107.7f, 8.5f, 0.7f, 41, 0, "ELECT FUZING"},
-    {129, 1121.8f, 7, 0.6f, 12, 0, "INST"}, {102.5f, 1129.8f, 7, 0.6f, 8, 0, "VT"}, {94.5f, 1142.3f, 7, 0.6f, 4, 8.1f, "SAFE"},
-    {152.5f, 1131.6f, 7, 0.6f, 4, 0, "1"}, {160.5f, 1155, 7, 0.6f, 4.5f, 0, "2"}, {164.7f, 1141.8f, 7, 0.6f, 10, 0, "DLY"},
-    {245.5f, 1097.7f, 8.5f, 0.7f, 44, 0, "RELEASE MODE"}, {244, 1111.8f, 7, 0.6f, 13, 0, "JETT"},
-    {212.5f, 1122.8f, 7, 0.6f, 11, 0, "PRS"}, {281.7f, 1114.7f, 7, 0.6f, 9, 0, "RIP"}, {281.7f, 1123.8f, 7, 0.6f, 11, 0, "PRS"},
-    {197.8f, 1154.7f, 7, 0.6f, 10, 0, "SGL"}, {291.7f, 1150.8f, 7, 0.6f, 9, 0, "RIP"}, {291.7f, 1159.8f, 7, 0.6f, 10, 0, "SGL"},
-    {358, 1107.7f, 8.5f, 0.7f, 40, 0, "MECH FUZING"}, {363, 1121.8f, 7, 0.6f, 11, 0, "N/T"},
-    {339, 1129.8f, 7, 0.6f, 12, 0, "TAIL"}, {328.5f, 1142.3f, 7, 0.6f, 4, 8.1f, "SAFE"}, {339.5f, 1180.7f, 7, 0.6f, 13.5f, 0, "NOSE"},
-    {439.5f, 1137.8f, 7, 0.6f, 26, 0, "RIP INTVL"}, {438.5f, 1145.9f, 5, 0.45f, 19, 0, "MSEC x 10"},
+    {72.5f, 887.7f, 8.5f, 0.7f, true, 0, "MASTER"}, {72.5f, 899.7f, 7, 0.6f, true, 0, "ARM"}, {72.5f, 955.8f, 7, 0.6f, true, 0, "SAFE"},
+    {237.5f, 875.6f, 7, 0.6f, true, 0, "WEAPONS STATIONS"}, {369, 896.7f, 8.5f, 0.7f, true, 0, "RDS REM"},
+    {369.3f, 955.8f, 7, 0.6f, true, 0, "RESET"}, {442, 900.7f, 8.5f, 0.7f, true, 0, "GUN RATE"},
+    {443, 912.8f, 7, 0.6f, true, 0, "HI"}, {443.3f, 963.7f, 7, 0.6f, true, 0, "LO"},
+    {50.5f, 1137.7f, 7, 0.6f, true, 0, "RIP QTY"}, {131, 1107.7f, 8.5f, 0.7f, true, 0, "ELECT FUZING"},
+    {129, 1121.8f, 7, 0.6f, true, 0, "INST"}, {102.5f, 1129.8f, 7, 0.6f, true, 0, "VT"}, {94.5f, 1142.3f, 7, 0.6f, true, 8.1f, "SAFE"},
+    {152.5f, 1131.6f, 7, 0.6f, true, 0, "1"}, {160.5f, 1155, 7, 0.6f, true, 0, "2"}, {164.7f, 1141.8f, 7, 0.6f, true, 0, "DLY"},
+    {245.5f, 1097.7f, 8.5f, 0.7f, true, 0, "RELEASE MODE"}, {244, 1111.8f, 7, 0.6f, true, 0, "JETT"},
+    {212.5f, 1122.8f, 7, 0.6f, true, 0, "PRS"}, {281.7f, 1114.7f, 7, 0.6f, true, 0, "RIP"}, {281.7f, 1123.8f, 7, 0.6f, true, 0, "PRS"},
+    {197.8f, 1154.7f, 7, 0.6f, true, 0, "SGL"}, {291.7f, 1150.8f, 7, 0.6f, true, 0, "RIP"}, {291.7f, 1159.8f, 7, 0.6f, true, 0, "SGL"},
+    {358, 1107.7f, 8.5f, 0.7f, true, 0, "MECH FUZING"}, {363, 1121.8f, 7, 0.6f, true, 0, "N/T"},
+    {339, 1129.8f, 7, 0.6f, true, 0, "TAIL"}, {328.5f, 1142.3f, 7, 0.6f, true, 8.1f, "SAFE"}, {339.5f, 1180.7f, 7, 0.6f, true, 0, "NOSE"},
+    {439.5f, 1137.8f, 7, 0.6f, true, 0, "RIP INTVL"}, {438.5f, 1145.9f, 5, 0.45f, true, 0, "MSEC x 10"},
     /* Between them. */
-    {513.6f, 1090.4f, 8, 0.65f, 5, 10.1f, "ENGN"}, {589, 1090.4f, 8, 0.65f, 5, 10.1f, "STRT"},
-    {622.5f, 1095.5f, 6.8f, 0.6f, 4, 8, "CLS"}, {675.5f, 1095.5f, 6.8f, 0.6f, 4, 8, "OPN"},
-    {649.5f, 1123.8f, 8.5f, 0.7f, 32, 0, "FUEL DOOR"}, {519.5f, 1174.8f, 7.2f, 0.62f, 28, 0, "CHAFF REM"},
-    {660, 1174.8f, 7.2f, 0.62f, 28, 0, "FLARE REM"}, {590.5f, 1189.8f, 7.2f, 0.62f, 21, 0, "REL QTY"},
+    {513.6f, 1090.4f, 8, 0.65f, true, 10.1f, "ENGN"}, {589, 1090.4f, 8, 0.65f, true, 10.1f, "STRT"},
+    {622.5f, 1095.5f, 6.8f, 0.6f, true, 8, "CLS"}, {675.5f, 1095.5f, 6.8f, 0.6f, true, 8, "OPN"},
+    {649.5f, 1123.8f, 8.5f, 0.7f, true, 0, "FUEL DOOR"}, {519.5f, 1174.8f, 7.2f, 0.62f, true, 0, "CHAFF REM"},
+    {660, 1174.8f, 7.2f, 0.62f, true, 0, "FLARE REM"}, {590.5f, 1189.8f, 7.2f, 0.62f, true, 0, "REL QTY"},
     /* The striped plates. */
-    {205, 424, 7, 0.6f, 12, 0, "EXT"}, {205, 434, 7, 0.6f, 19, 0, "STORES"}, {205, 443.7f, 7, 0.6f, 12.5f, 0, "JETT"},
-    {943.5f, 427, 7, 0.6f, 12.5f, 0, "FIRE"}, {943.5f, 436.8f, 7, 0.6f, 16, 0, "EXTNG"}, {943.5f, 446.3f, 7, 0.6f, 16, 0, "DISCH"},
+    {205, 424, 7, 0.6f, true, 0, "EXT"}, {205, 434, 7, 0.6f, true, 0, "STORES"}, {205, 443.7f, 7, 0.6f, true, 0, "JETT"},
+    {943.5f, 427, 7, 0.6f, true, 0, "FIRE"}, {943.5f, 436.8f, 7, 0.6f, true, 0, "EXTNG"}, {943.5f, 446.3f, 7, 0.6f, true, 0, "DISCH"},
 };
 /* Half of the width, then places up to a 0. */
 static const float LINES[][18] = {
@@ -300,127 +288,14 @@ unsigned char *cockpit_ink_draw(void)
         }
     for (size_t i = 0; i < SDL_arraysize(WORDS); ++i)
         print(&ink, WORDS[i].text, WORDS[i].x, WORDS[i].y, WORDS[i].high, WORDS[i].half, WORDS[i].down,
-              WORDS[i].wipe > 0 ? LABEL : SCALE);
+              WORDS[i].label ? LABEL : SCALE);
     for (size_t i = 0; i < SDL_arraysize(LINES); ++i)
         for (const float *at = LINES[i] + 1; at + 3 < LINES[i] + SDL_arraysize(LINES[i]) && at[2] > 0; at += 2)
             line(&ink, at[0], at[1], at[2], at[3], LINES[i][0], LABEL);
     return ink.data;
 }
 
-/* ---- The old picture ------------------------------------------------------- */
-
-typedef struct { uint32_t *pixels; int width, height; float art, shift; unsigned white; } Picture;
-
 float cockpit_art_shift(int width)
 {
     return width == 640 ? 4 : width == 832 ? -8 : width == 1024 ? -8.5f : 0;
 }
-
-static uint32_t darker(uint32_t rgb, float level)
-{
-    return 0xff000000u | (uint32_t)((float)(rgb >> 16 & 255) * level) << 16 |
-           (uint32_t)((float)(rgb >> 8 & 255) * level) << 8 | (uint32_t)((float)(rgb & 255) * level);
-}
-
-/* The colour that most of a ring from R0 to R1 has. */
-static uint32_t common(const Picture *p, float x, float y, float r0, float r1, float from, float till)
-{
-    struct { uint32_t rgb; int count; } seen[24];
-    int used = 0, best = 0;
-    for (int i = 0; i < 9; ++i) for (int k = 0; k < 40; ++k) {
-        float r = r0 + (r1 - r0) * (float)i / 8, a = (from + (till - from) * ((float)k + 0.5f) / 40) * SDL_PI_F / 180;
-        int px = (int)((x + r * sinf(a)) * p->art), py = (int)((y - r * cosf(a) + p->shift) * p->art), n = 0;
-        if (px < 0 || py < 0 || px >= p->width || py >= p->height) continue;
-        uint32_t rgb = p->pixels[py * p->width + px];
-        while (n < used && seen[n].rgb != rgb) ++n;
-        if (n == used) {
-            if (used == (int)SDL_arraysize(seen)) continue;
-            seen[used].rgb = rgb;
-            seen[used++].count = 0;
-        }
-        if (++seen[n].count > seen[best].count) best = n;
-    }
-    return used ? seen[best].rgb : 0xff000000u;
-}
-
-static void wipe_face(const Picture *p, const struct face *f)
-{
-    const bool flaps = f->x == 76.5f;
-    /* Not where the shadow of the edge is. */
-    const uint32_t rgb = common(p, f->x, f->y, f->r * 0.2f, f->r * 0.75f, flaps ? 200 : 0, 360);
-    const uint32_t light = flaps ? common(p, FLAPS[0], FLAPS[1], FLAPS[2] + 4, FLAPS[3] - 10, 95, 175) : 0;
-    const float r = f->r + 1, inner = f->r * 0.8f, one = 1 / p->art;
-    const float middle = f->y + p->shift;
-    for (int y = SDL_max((int)((middle - r) * p->art), 0); y <= (int)((middle + r) * p->art) && y < p->height; ++y)
-        for (int x = SDL_max((int)((f->x - r) * p->art), 0); x <= (int)((f->x + r) * p->art) && x < p->width; ++x) {
-            float ax = ((float)x + 0.5f) * one, ay = ((float)y + 0.5f) * one - p->shift;
-            float dx = ax - f->x, dy = ay - f->y, away = dx * dx + dy * dy;
-            if (away > r * r || (ax > f->keep[0] && ay > f->keep[1] && ax < f->keep[2] && ay < f->keep[3])) continue;
-            uint32_t *to = &p->pixels[y * p->width + x], colour = rgb;
-            if (*to >> 24 != 255) continue;
-            if (flaps && ax > FLAPS[0] && ay > FLAPS[1] &&
-                hypotf(ax - FLAPS[0], ay - FLAPS[1]) > FLAPS[2]) colour = light;
-            *to = colour;
-            if (away <= inner * inner) continue;
-            /* The edge throws a shadow, mostly from above. */
-            away = sqrtf(away);
-            float edge = fminf((away - inner) / (f->r - inner), 1);
-            *to = darker(colour, 1 - edge * edge * (0.30f - 0.22f * dy / away));
-        }
-}
-
-/* Yellow stripes are not white. */
-#define BRIGHT(RGB) SDL_min(SDL_min((RGB) >> 16 & 255, (RGB) >> 8 & 255), (RGB) & 255)
-
-/* What is as bright as ink gets the colour of the next plain pixel. Only what
- * is less than HALF from a line, or in a box if that is 0. */
-static void wipe_ink(const Picture *p, float x0, float y0, float x1, float y1, float half)
-{
-    y0 += p->shift, y1 += p->shift;
-    int left = SDL_max((int)((fminf(x0, x1) - half) * p->art), 1), up = SDL_max((int)((fminf(y0, y1) - half) * p->art), 0);
-    int right = SDL_min((int)((fmaxf(x0, x1) + half) * p->art), p->width - 2);
-    int down = SDL_min((int)((fmaxf(y0, y1) + half) * p->art), p->height - 1);
-    const float dx = x1 - x0, dy = y1 - y0, far = hypotf(dx, dy);
-#define IN(X, Y) (half <= 0 || far <= 0 || \
-                  fabsf((((float)(X) + 0.5f) / p->art - x0) * dy - (((float)(Y) + 0.5f) / p->art - y0) * dx) < half * far)
-    const unsigned limit = p->white * 13 / 20;
-    for (int y = up; y <= down; ++y) for (int x = left; x <= right; ++x) {
-        uint32_t *at = &p->pixels[y * p->width + x];
-        if (BRIGHT(*at) <= limit || !IN(x, y)) continue;
-        /* Straight lines are long in one direction. */
-        static const signed char ways[4][2] = {{-1, 0}, {0, -1}, {1, 0}, {0, 1}};
-        for (int n = 1; n < 12; ++n) {
-            int k = 0;
-            for (; k < 4; ++k) {
-                int px = x + ways[k][0] * n, py = y + ways[k][1] * n;
-                if (px < 0 || py < 0 || px >= p->width || py >= p->height) continue;
-                uint32_t rgb = p->pixels[py * p->width + px];
-                if (rgb >> 24 != 255 || BRIGHT(rgb) > limit) continue;
-                *at = rgb;
-                break;
-            }
-            if (k < 4) break;
-        }
-    }
-#undef IN
-}
-
-void cockpit_ink_wipe(uint32_t *pixels, int width, int height)
-{
-    Picture p = {pixels, width, height, (float)width * FINE / COCKPIT_INK_WIDTH, cockpit_art_shift(width), 0};
-    /* Labels of the smaller art are not at quite the same places. */
-    const float more = width == COCKPIT_INK_WIDTH / FINE ? 0 : 7;
-    for (size_t i = 0; i < SDL_arraysize(FACES); ++i) wipe_face(&p, &FACES[i]);
-    for (int i = 0; i < width * height; i += 5)
-        if (pixels[i] >> 24 == 255) p.white = SDL_max(p.white, BRIGHT(pixels[i]));
-    for (size_t i = 0; i < SDL_arraysize(WORDS); ++i) {
-        const float x = WORDS[i].x, y = WORDS[i].y, wide = WORDS[i].wipe + more, high = WORDS[i].high / 2 + 1.2f + more;
-        if (WORDS[i].wipe > 0)
-            wipe_ink(&p, x - wide, y - high, x + wide,
-                     y + high + WORDS[i].down * (float)(SDL_strlen(WORDS[i].text) - 1), 0);
-    }
-    for (size_t i = 0; i < SDL_arraysize(LINES); ++i)
-        for (const float *at = LINES[i] + 1; at + 3 < LINES[i] + SDL_arraysize(LINES[i]) && at[2] > 0; at += 2)
-            wipe_ink(&p, at[0], at[1], at[2], at[3], LINES[i][0] + 1.8f + more * 0.7f);
-}
-#undef BRIGHT

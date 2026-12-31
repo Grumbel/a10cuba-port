@@ -900,16 +900,23 @@ the game's shell, unless the headset page of the menu says otherwise
 (`vr-cockpit`). It is made from code, in metres from the pilot's eye, and has
 the look of the game: brown frames, grey panels, white knobs.
 
-* The panel is the picture of the instruments above, at the same place in the
-  view, 75 cm ahead. From row 868 (of 1206) it leans 24° to the pilot.
-  Dials are sunk by 7 to 14 mm, handles, knobs, buttons and lamps stand out by
-  3 to 16 mm. The table `parts` has their places in the largest art. Edges of
-  the art get a thickness; the glare shield goes on along the line of sight.
-* The panel is made anew when the solid part of the picture changes, normally
-  once in a flight. This takes 50 to 70 ms. It has 57,000 triangles, which take
-  0.6 to 0.7 ms for an eye of 2016x2240 on a Radeon RX 6700.
-* Everything but the picture has the light of the sun and the colours of the
-  time of day.
+* The panel is at the same place in the view as the game's, 75 cm ahead. From
+  row 868 (of 1206) it leans 24° to the pilot. Dials are sunk by 4 to 14 mm,
+  handles, knobs, buttons and lamps stand out by 3 to 16 mm. The tables have
+  their places in the largest art. The glare shield goes on along the line of
+  sight.
+* Only what the small screen shows is still the game's picture (`add_screen`).
+  All else is ours: `OUTLINE` is the upper edge, `DIALS` the faces, `PUSHES` the
+  red buttons, `WHEELS` the ribbed wheels, `add_striped_plate` and `add_beam`
+  what is below the glare shield. The right half of these two is a mirror image
+  of the left around column 582.3.
+* Our colours (vertex colours from 2 on, `by_day`) follow the game's palette:
+  25 + (v - 25) * gain, where white tells the gain. At night 66 becomes 39, not
+  24. Lamps that are lit stay as bright as by day (`lens`).
+* The panel is made once in a flight, and again when its size or its place in the
+  view changes. This takes about 0.1 s. It has 71,000 triangles.
+* The frames, walls and controls around the panel have the light of the sun and
+  the colours of the time of day.
 * The needles are ours. The runner takes the angle that the game has for each
   (`src/pe32_panel.c`: methods 0x4cbc0, 0x4d080, 0x4d2f0 and 0x4ce30, and
   0x4ccd0 for the altimeter), which is more exact than the pixels of its line
@@ -918,16 +925,11 @@ the look of the game: brown frames, grey panels, white knobs.
 * Scales, numbers and labels are ours (`src/cockpit_ink.c`). They are in a
   texture of 4608x4824 with only the ink, four times as fine as the largest art,
   with mipmaps so that thin lines do not flicker. It is drawn once, in 40 ms.
-  `cockpit_ink_wipe` removes the old ones from each picture of the panel (1 to
-  2 ms, 20 times a second): a face gets the colour that most of it has, and
-  letters that of the pixel next to them. The colours are still the game's, so
-  they follow the time of day. Lines were measured in the art; they are regular
-  to 0.4°. The names of the buttons are not in there.
+  Lines were measured in the art; they are regular to 0.4°. The names of the
+  buttons are not in there.
 * Plates, housings and screws are ours, too (`PLATES`, `HOUSINGS`, `SCREWS`,
   `add_housing`). Housings stand out by 2 mm, with round edges. They have the
-  greys of the art, brightened and darkened with the white of the palette
-  (vertex colours from 2 on). Of the picture there remain the small screen, the
-  striped plates, the rim below the glare shield and a few buttons.
+  greys of the art.
 * The frame of the HUD is ours down to row 377 (`add_hud_frame`), nothing of the
   picture is left there. `HOLDERS` are slabs with a round edge for the left, the
   right is their mirror image. Behind the glass they end after 6 mm: the leftmost
@@ -942,9 +944,9 @@ the look of the game: brown frames, grey panels, white knobs.
 * Levers and knobs are ours, too. The runner takes the position of the master
   arm, gun rate, fuel door, HUD mode and release mode from the panel object
   (pictures of class 0x9b7b8 at +0x6b2, +0x67a, +0x65e, +0x5b6 and +0x5ee, with
-  the position at +8). The host paints over them in the picture with a plain
-  part of the panel (`CONTROLS`) and moves its own in 0.1 s. The fire
-  extinguisher and both fuzing knobs never move in the game.
+  the position at +8). The host moves its own (`CONTROLS`) in 0.1 s. PUSH TO JET
+  turns with the release knob. The fire extinguisher and both fuzing knobs never
+  move in the game.
 * The horizon is a ball (`add_horizon`). The runner reads pitch and roll of the
   last picture from the object at +0x13aa of the panel (+0x2a, +0x2c; 65536 for
   360°). As in the game (0x77940, 0x78b40) 45° of pitch are the radius of the
