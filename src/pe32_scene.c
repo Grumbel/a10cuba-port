@@ -195,6 +195,7 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
     if (own > SCENE_COLOUR_LIMIT - MORE_COLOURS) return;
     put_shorts(head + SCENE_CAMERA, image + CAMERA_POSE + 2, 9);
     put_shorts(head + SCENE_SUN, scenario + 0x222, 3);
+    for (u32 i = 0; i < 3; ++i) head[SCENE_PLACE + i] = load(image + CAMERA_POSITION + 4 * i);
     const u8 *colour = pointer(database + 0x414);
     for (u32 i = 0; i < 4; ++i) {
         /* One table for ordinary colours, one for glowing ones. */
@@ -233,6 +234,7 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
             u32 class = load(object) - (u32)image;
             u32 kind = class == SHADOW_CLASS ? SCENE_SHADOW : flat ? SCENE_FLAT :
                        class == TERRAIN_CLASS ? SCENE_TERRAIN : SCENE_SOLID;
+            objects[count][9] = (u32)object;
             read_pose(image, object, kind, slot, objects[count++]);
         }
     }
@@ -250,6 +252,7 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
             }
             u32 *out = objects[count++];
             out[0] = (u32)slot | SCENE_SHELL << 16;
+            out[9] = (u32)cockpit;
             put_shorts(out + 1, (const u8 *)shell_axes, 9);
             for (u32 i = 0; i < 3; ++i)
                 out[6 + i] = load(cockpit + OBJECT_POSE + 0x14 + 4 * i);

@@ -38,13 +38,14 @@ def mesh(slot, flags, colour, normal=(0, 0, -1), size=100):
 
 def thing(slot, kind, x, y, z, axes=AHEAD):
     return (struct.pack("<I", slot | kind << 16) + shorts(*(a * 16384 for a in axes)) +
-            struct.pack("<3i", x, y, z))
+            struct.pack("<3iI", x, y, z, 1))
 
 
 def scene(meshes, objects):
     colours = [200 | 100 << 8 | 40 << 16 | 1 << 24, 0 | 80 << 8 | 160 << 16,
                200 | 100 << 8 | 40 << 16 | 2 << 24]
     body = (shorts(*(a * 16384 for a in AHEAD)) + shorts(0, 0, -16384) +
+            struct.pack("<3i", 1000, 2000, 3000) +
             struct.pack("<3I", len(colours), len(meshes), len(objects)) +
             struct.pack("<8I", 0, 256, 20 << 16, 128, 0, 128, 0, 64) +
             struct.pack(f"<{len(colours)}I", *colours) + b"".join(meshes) + b"".join(objects))
@@ -90,13 +91,13 @@ def send_frames():
          thing(8, SHADOW, 0, 700, 1000)])       # under the cockpit
     bad = os.environ["A10_TEST_SCENE"]
     if bad == "short":
-        second = struct.pack("<3I", SCENE, 24, 0) + second[12:108]
+        second = struct.pack("<3I", SCENE, 27, 0) + second[12:120]
     elif bad == "corner":
         # The last vertex number of the only mesh.
-        at = 12 + 4 * 21 + len(mesh(8, UNLIT, 1)) - 12
+        at = 12 + 4 * 24 + len(mesh(8, UNLIT, 1)) - 12
         second = second[:at] + shorts(0, 1, 2, 300, 0, 0) + second[at + 12:]
     elif bad == "slot":
-        second = second[:-36] + struct.pack("<I", 5000) + second[-32:]
+        second = second[:-40] + struct.pack("<I", 5000) + second[-36:]
     with os.fdopen(fd, "wb") as pipe:
         for tag, message in (0xa10f0001, b""), (LIVE, first), (LIVE, second):
             pipe.write(message + struct.pack("<III", tag, width, height))
@@ -223,9 +224,9 @@ class SceneTests(unittest.TestCase):
     def test_stream(self):
         known, sent = set(), []
         for words in self.messages(12):
-            colours, meshes, count = words[7:10]
+            colours, meshes, count = words[10:13]
             self.assertGreater(colours, 0x400)
-            at = 18 + colours
+            at = 21 + colours
             for _ in range(meshes):
                 slot, sizes, indices, exponent = words[at:at + 4]
                 vertices, faces = sizes & 0xffff, sizes >> 16
@@ -236,9 +237,10 @@ class SceneTests(unittest.TestCase):
                 self.assertEqual(sum(w >> 16 for w in words[at:at + 2 * faces:2]), indices)
                 at += 2 * faces + (indices + 1) // 2
                 known.add(slot)
-            self.assertEqual(len(words) - at, 9 * count)
-            kinds = {word >> 16 for word in words[at::9]}
-            self.assertLessEqual({word & 0xffff for word in words[at::9]}, known)
+            self.assertEqual(len(words) - at, 10 * count)
+            kinds = {word >> 16 for word in words[at::10]}
+            self.assertLessEqual({word & 0xffff for word in words[at::10]}, known)
+            self.assertEqual(len(set(words[at + 9::10])), count, "identities")
             self.assertLessEqual({TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD}, kinds)
             sent.append(meshes)
         # The world is sent once. Later messages only have what is new.

@@ -4,6 +4,7 @@
 #include "gl_private.h"
 #include "live_frame.h"
 #include "scene_frame.h"
+#include "scene_motion.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -22,16 +23,24 @@ typedef struct {
 
 typedef struct {
     int mesh, kind;
-    float axes[9], x, y, z;     /* the position relative to the camera */
+    uint32_t identity;
+    float axes[9], place[3];    /* the position relative to the last camera */
+    float old_axes[9], old_place[3];    /* a step before, also to the last camera */
 } SceneObject;
 
 struct SceneGl {
     unsigned prog, colour_tex;
     int u_model, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points;
     SceneMesh meshes[SCENE_SLOTS];
-    SceneObject *objects;
-    int count;
-    float camera[9], sun[3];
+    SceneObject *objects, *before;      /* of the last two messages */
+    int count, count_before;
+    float camera[9], old_camera[9], sun[3];
+    int32_t place[3];
+    float step[3];              /* from the last camera to the one before */
+    float moved[3];             /* the same, or 0 after a jump */
+    struct scene_clock clock;
+    float time;                 /* 1 is the last message, 0 the one before */
+    float eye_camera[9], eye_moved[3];  /* at TIME */
     const GlEye *eye;           /* while drawing for the headset */
     Vec3 gain[4], shift[4];     /* as at SCENE_TINT: in the open, behind glass, glowing */
     /* For building a mesh. */
@@ -123,6 +132,7 @@ void scene_gl_close(GlView *v)
     if (s->colour_tex) v->gl.DeleteTextures(1, &s->colour_tex);
     mesh_free(&s->faces);
     free(s->objects);
+    free(s->before);
     free(s);
     v->scene = NULL;
 }
@@ -237,9 +247,81 @@ static void read_axes(const uint32_t *words, float axes[9])
     for (unsigned i = 0; i < 9; ++i) axes[i] = short_at(words, i) / 16384.0f;
 }
 
+/* The camera and what it saw a step before. */
+static void read_motion(struct SceneGl *s, const uint32_t *words)
+{
+    static uint32_t index[2 * SCENE_WORD_LIMIT / SCENE_OBJECT_WORDS];
+    const unsigned size = sizeof index / sizeof *index;
+    float bend = 0;
+    const float *step = s->step;
+    memcpy(s->old_camera, s->camera, sizeof s->camera);
+    read_axes(words + SCENE_CAMERA, s->camera);
+    for (int i = 0; i < 3; ++i) {
+        int32_t place = (int32_t)words[SCENE_PLACE + i];
+        float way = (float)((int64_t)s->place[i] - place);
+        bend = fmaxf(bend, fabsf(way - s->step[i]));
+        s->step[i] = s->moved[i] = way;
+        s->place[i] = place;
+    }
+    /* No aircraft changes its speed by 3 m in a step: it is another view. */
+    bool jump = bend > 100 || scene_turned_far(s->old_camera, s->camera, 0.9f);
+    if (jump) {
+        memcpy(s->old_camera, s->camera, sizeof s->camera);
+        memset(s->moved, 0, sizeof s->moved);
+    }
+
+    memset(index, 0, sizeof index);
+    for (int i = 0; i < s->count_before; ++i) {
+        unsigned at = s->before[i].identity * 2654435761u % size;
+        while (index[at]) at = (at + 1) % size;
+        index[at] = (uint32_t)i + 1;
+    }
+    for (int i = 0; i < s->count; ++i) {
+        SceneObject *o = &s->objects[i];
+        const SceneObject *old = NULL;
+        unsigned at = o->identity * 2654435761u % size;
+        for (; index[at] && !old; at = (at + 1) % size)
+            if (s->before[index[at] - 1].identity == o->identity) old = &s->before[index[at] - 1];
+        memcpy(o->old_axes, o->axes, sizeof o->axes);
+        memcpy(o->old_place, o->place, sizeof o->place);
+        if (!old || old->kind != o->kind) continue;
+        if (o->kind == SCENE_SHELL) {
+            if (!jump) memcpy(o->old_axes, old->axes, sizeof o->axes);
+            continue;
+        }
+        float far = 0, place[3];
+        for (int k = 0; k < 3; ++k) {
+            place[k] = old->place[k] + step[k];
+            far = fmaxf(far, fabsf(place[k] - o->place[k]));
+        }
+        /* Faster than any missile. */
+        if (far > 3000) continue;
+        memcpy(o->old_place, place, sizeof place);
+        if (!scene_turned_far(old->axes, o->axes, 0.5f))
+            memcpy(o->old_axes, old->axes, sizeof o->axes);
+    }
+}
+
+static void set_time(struct SceneGl *s, float time)
+{
+    s->time = time;
+    if (time == 1) memcpy(s->eye_camera, s->camera, sizeof s->camera);
+    else scene_mix_axes(s->old_camera, s->camera, time, s->eye_camera);
+    for (int i = 0; i < 3; ++i) s->eye_moved[i] = (1 - time) * s->moved[i];
+}
+
+void scene_gl_time(GlView *v, double now)
+{
+    set_time(v->scene, scene_clock_at(&v->scene->clock, now));
+}
+
 int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
 {
     struct SceneGl *s = v->scene;
+    SceneObject *spare = s->before;
+    s->before = s->objects;
+    s->count_before = s->count;
+    s->objects = spare;
     s->count = 0;
     if (count < SCENE_HEAD || words[SCENE_COLOURS] > SCENE_COLOUR_LIMIT ||
         words[SCENE_MESHES] > SCENE_SLOTS || words[SCENE_OBJECTS] > SCENE_WORD_LIMIT ||
@@ -247,7 +329,6 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
         bad("head");
         return -1;
     }
-    read_axes(words + SCENE_CAMERA, s->camera);
     for (unsigned i = 0; i < 3; ++i) s->sun[i] = short_at(words + SCENE_SUN, i) / 16384.0f;
     /* A10Cuba.exe makes every colour of the screen a little brighter. */
     const float lift = 25 / 255.0f;
@@ -297,11 +378,13 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
             return -1;
         }
         read_axes(words + at + 1, o->axes);
-        o->x = (int32_t)words[at + 6];
-        o->y = (int32_t)words[at + 7];
-        o->z = (int32_t)words[at + 8];
+        for (unsigned k = 0; k < 3; ++k) o->place[k] = (int32_t)words[at + 6 + k];
+        o->identity = words[at + 9];
     }
     s->count = (int)objects;
+    read_motion(s, words);
+    scene_clock_step(&s->clock, SDL_GetTicksNS() / 1e6);
+    set_time(s, 1);
     return gl_ok(v, "scene upload");
 }
 
@@ -315,24 +398,30 @@ static void model_matrix(const struct SceneGl *s, const SceneObject *o, float m[
 {
     static const float upright[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     int shell = o->kind == SCENE_SHELL;     /* has a camera, no axes */
-    const float *c = shell ? o->axes : s->camera, *axes = shell ? upright : o->axes;
+    float turned[9], p[3];
+    if (s->time == 1) memcpy(turned, o->axes, sizeof turned);
+    else scene_mix_axes(o->old_axes, o->axes, s->time, turned);
+    for (int i = 0; i < 3; ++i)
+        p[i] = o->old_place[i] + s->time * (o->place[i] - o->old_place[i]) -
+               (shell ? 0 : s->eye_moved[i]);
+    const float *c = shell ? turned : s->eye_camera, *axes = shell ? upright : turned;
     memset(m, 0, 16 * sizeof *m);
     for (int row = 0; row < 3; ++row, c += 3) {
         for (int axis = 0; axis < 3; ++axis) {
             const float *a = axes + 3 * axis;
             m[4 * axis + row] = c[0] * a[0] + c[1] * a[1] + c[2] * a[2];
         }
-        m[12 + row] = c[0] * o->x + c[1] * o->y + c[2] * o->z;
+        m[12 + row] = c[0] * p[0] + c[1] * p[1] + c[2] * p[2];
     }
     m[15] = 1;
     if (shell) for (int i = 0; i < 15; ++i) m[i] *= SHELL_SIZE;
     if (!s->eye) return;
     for (int column = 0; column < 4; ++column) {
-        float *p = m + 4 * column, q[3];
-        for (int i = 0; i < 3; ++i) q[i] = p[i] - (column == 3 ? s->eye->offset[i] : 0);
+        float *to = m + 4 * column, q[3];
+        for (int i = 0; i < 3; ++i) q[i] = to[i] - (column == 3 ? s->eye->offset[i] : 0);
         for (int row = 0; row < 3; ++row) {
             const float *a = s->eye->axes + 3 * row;
-            p[row] = a[0] * q[0] + a[1] * q[1] + a[2] * q[2];
+            to[row] = a[0] * q[0] + a[1] * q[1] + a[2] * q[2];
         }
     }
 }
@@ -445,7 +534,7 @@ int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye, Vec3 air)
 
 void scene_gl_camera(const GlView *v, float rows[9])
 {
-    memcpy(rows, v->scene->camera, sizeof v->scene->camera);
+    memcpy(rows, v->scene->eye_camera, sizeof v->scene->eye_camera);
 }
 
 void scene_gl_glass(const GlView *v, float gain[3], float shift[3])

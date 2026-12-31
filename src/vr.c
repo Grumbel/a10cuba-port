@@ -514,6 +514,7 @@ static int draw_world(int index, int scene)
 
 static int update_views(void)
 {
+    if (vr.flight) gl_flight_scene_now(vr.flight);
     struct vr_mailbox *box = vr.box;
     if (vr.recenter_requested) {
         vr_center(&vr.seat, vr.views);

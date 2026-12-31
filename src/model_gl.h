@@ -43,6 +43,9 @@ typedef struct {
 /* For the headset: only sky, hills and ground, as in gl_flight_eye. */
 int gl_flight_backdrop(GlView *view, int width, int height, const unsigned char *palette,
                        const uint32_t *words, unsigned count);
+/* Move the scene to the present, between the last two steps of the simulator.
+ * It is for all that follows until the next gl_flight_scene. */
+void gl_flight_scene_now(GlView *view);
 /* Draw the scene and the cockpit's shell over what is in the current
  * framebuffer, which needs a depth buffer. */
 int gl_flight_scene_eye(GlView *view, int width, const GlEye *eye);

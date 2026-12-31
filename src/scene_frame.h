@@ -19,7 +19,8 @@
  * mesh replaces the one that was in the slot. Faces have the flags of the
  * database (docs/mission-format.md); hidden ones are left out.
  *
- * Object: {slot | kind << 16, 9 shorts and a zero, x, y, z}. The shorts are
+ * Object: {slot | kind << 16, 9 shorts and a zero, x, y, z, identity}. The
+ * identity is the same in the next message, never 0. The shorts are
  * the local axes X, Y, Z in the world (Q14), the position is relative to the
  * camera. Flat and shadow objects are in the order to paint them.
  * While a headset asks for frames there is also the cockpit's shell. It is
@@ -30,7 +31,8 @@
 enum {
     SCENE_CAMERA,                   /* rows of the matrix from world to eye, like an object's axes */
     SCENE_SUN = SCENE_CAMERA + 5,   /* direction to the sun, 3 shorts (Q14) */
-    SCENE_COLOURS = SCENE_SUN + 2,  /* how many of each */
+    SCENE_PLACE = SCENE_SUN + 2,    /* of the camera in the world: x, y, z */
+    SCENE_COLOURS = SCENE_PLACE + 3,    /* how many of each */
     SCENE_MESHES,
     SCENE_OBJECTS,
     /* {r | g << 8 | b << 16, a}: a colour becomes c * a / 256 + rgb with the
@@ -48,7 +50,7 @@ enum {
 
 enum { SCENE_TERRAIN, SCENE_FLAT, SCENE_SHADOW, SCENE_SOLID,
        SCENE_BILLBOARD /* turned to the camera */, SCENE_SHELL, SCENE_KINDS };
-enum { SCENE_OBJECT_WORDS = 9, SCENE_MESH_WORDS = 4 };
+enum { SCENE_OBJECT_WORDS = 10, SCENE_MESH_WORDS = 4 };
 enum { SCENE_SLOTS = 4096, SCENE_COLOUR_LIMIT = 2048, SCENE_WORD_LIMIT = 1 << 20,
        SCENE_VERTEX_LIMIT = 8192, SCENE_FACE_LIMIT = 8192, SCENE_INDEX_LIMIT = 65535 };
 

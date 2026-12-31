@@ -750,6 +750,15 @@ image to the requested output while preserving the field of view.
   mailbox has the camera it was drawn with (`base`), and the host turns it to
   the camera of the scene. Where it does not reach, the colour of the haze
   shows.
+* The simulator takes a step every 50 ms (`+0x44` of the object at `0xb11cc`
+  is 20). It can blend poses itself between two steps (`+0x48` of 256), but
+  never does here (`+0x198` is 0), and would have to draw everything again
+  each time. Instead the host keeps the last two steps of the scene and shows
+  the headset a time between them (`src/scene_motion.h`), so the world moves
+  in every headset frame. It is up to a step behind the instruments for that.
+  Objects carry their address as an identity. Another view, very fast things
+  and large turns are not blended. In mission 2 the way between two pictures
+  11 ms apart differs by 1.3% (rms) from an even speed.
 * The shell `a10cpito4` spans 2293 units, the A-10 seen from outside 574,
   which is 17.5 m and right. So the game's cockpit is four times too large,
   which only two eyes can see. At a quarter of its size the dashboard would
@@ -788,14 +797,15 @@ mission, and the service was killed in flight.
 **Not tested:** switching at run time with SteamVR and a real headset, and the
 proximity sensor.
 
-The initial headset path worked on hardware. Live SteamVR resolution
+The headset path worked on hardware, and so did the canopy of the scene
+renderer: no wobble. The blending between steps was only simulated. Live SteamVR resolution
 changes, comfort, panel distance and aircraft scale still need hardware
 testing. This path targets the main
 single-window cockpit. The panel is flat, and with `--opengl`
 and `--original` the world and canopy have the game's integer position
 precision and move with each new pair. A fast turn can expose the edge of
 the last image, with the scene renderer that of the sky, before the next one
-arrives. The scene renderer was only run with `--vr-sim`: moving the head
+arrives. With `--vr-sim`, moving the head
 in 6 mm steps moves canopy and panel evenly, and an eye of 2160x2160 takes
 about 1 ms on a Radeon RX 6700. Other view modes, targeting symbology and special
 effects need more flight testing.

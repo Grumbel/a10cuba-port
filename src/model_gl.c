@@ -1368,6 +1368,11 @@ int gl_flight_backdrop(GlView *v, int width, int height, const unsigned char *pa
     return flight_eye(v, width, height, palette, words, count, LAYER_WORLD);
 }
 
+void gl_flight_scene_now(GlView *v)
+{
+    scene_gl_time(v, SDL_GetTicksNS() / 1e6);
+}
+
 int gl_flight_scene_eye(GlView *v, int width, const GlEye *eye)
 {
     gl_bind_vao(v);
