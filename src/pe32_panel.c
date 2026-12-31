@@ -23,6 +23,24 @@ enum { SCREEN_BYTES = 0x68, SCREEN_PIXELS = 2, SCREEN_PITCH = 6, SCREEN_TIER = 0
        STATIONS = 0x222, STATIONS_BYTES = 11 * 0x18, TV_MODE = 0x4ca,
        CONTACTS = 0x4d4, CONTACT_COUNT = 0x4d8 };
 
+/* Needles: the methods that turn one, the calls of the routine that draws the
+ * line, and those that place the two hands of the altimeter. */
+enum { DIRECTION = 0x44250, LINE = 0x6eb00, PLACE = 0x4ccd0,
+       CENTRE = 0x1e, LENGTH = 0x1c, INNER = 0x26, SHOWN = 0x1a };
+static const struct { u32 slot, method; u8 inner, swapped; } TURNS[] = {
+    {0x9b7fc, 0x4cbc0, 0, 0}, {0x9b814, 0x4d080, 1, 0},
+    {0x9b82c, 0x4d2f0, 1, 1}, {0x9b8fc, 0x4ce30, 0, 1},
+};
+static const u32 LINES[] = {0x4cc46, 0x4ccad, 0x4ceb4, 0x4d132, 0x4d39e}, PLACES[] = {0x4e347, 0x4e35f};
+
+static struct {
+    int hidden;                 /* in the pictures */
+    int unwanted;               /* updates since the last one that wanted them */
+    int count;
+    const u8 *objects[VR_NEEDLES];
+    struct vr_needle list[VR_NEEDLES];
+} needles;
+
 static struct {
     u8 *image;
     const u8 *shown;            /* the game's panel of the last update */
@@ -67,12 +85,72 @@ static void fill(u8 *to, u8 value, u32 size)
     __asm__ volatile("rep stosb" : "+D"(to), "+c"(size) : "a"(value) : "memory");
 }
 
+/* Remember where a needle of our panel points: ANGLE is more exact than the
+ * pixels that the game takes. */
+static void turn(const u8 *needle, u32 angle, int inner, int swapped)
+{
+    typedef void (__attribute__((cdecl)) *finder)(u32, short *, short *);
+    short a, b;
+    int i = 0;
+    if (needle < whole.panel || needle >= whole.panel + PANEL_BYTES) return;
+    while (i < needles.count && needles.objects[i] != needle) ++i;
+    if (i == VR_NEEDLES) return;
+    if (i == needles.count) needles.objects[needles.count++] = needle;
+    ((finder)(whole.image + DIRECTION))(angle, &a, &b);
+    needles.list[i] = (struct vr_needle){
+        (short)load16(needle + CENTRE), (short)load16(needle + CENTRE + 2),
+        swapped ? b : (short)-a, swapped ? a : b,
+        (short)(inner ? load16(needle + INNER) : 0), (short)load16(needle + LENGTH)};
+}
+
+#define TURN(I) \
+    static void __attribute__((thiscall)) turn_##I(u8 *needle, u32 angle) \
+    { \
+        typedef void (__attribute__((thiscall)) *method)(u8 *, u32); \
+        turn(needle, angle, TURNS[I].inner, TURNS[I].swapped); \
+        ((method)(whole.image + TURNS[I].method))(needle, angle); \
+    }
+TURN(0) TURN(1) TURN(2) TURN(3)
+
+static int __attribute__((thiscall)) place(u8 *needle, u32 angle, short *x, short *y)
+{
+    typedef int (__attribute__((thiscall)) *method)(u8 *, u32, short *, short *);
+    turn(needle, angle, 0, 0);
+    return ((method)(whole.image + PLACE))(needle, angle, x, y);
+}
+
+static void __attribute__((cdecl)) line(u32 pixels, u32 pitch, u32 x0, u32 y0, u32 x1, u32 y1)
+{
+    typedef void (__attribute__((cdecl)) *drawer)(u32, u32, u32, u32, u32, u32);
+    if (!needles.hidden) ((drawer)(whole.image + LINE))(pixels, pitch, x0, y0, x1, y1);
+}
+
+static int calls(const u8 *at, const u8 *target)
+{
+    return at[0] == 0xe8 && load(at + 1) == (u32)target - (u32)(at + 5);
+}
+
+static void install_needles(u8 *image)
+{
+    static void (__attribute__((thiscall)) *const turns[])(u8 *, u32) = {turn_0, turn_1, turn_2, turn_3};
+    needles.hidden = -1;
+    for (u32 i = 0; i < 4; ++i)
+        if (load(image + TURNS[i].slot) != (u32)(image + TURNS[i].method)) return;
+    for (u32 i = 0; i < 5; ++i) if (!calls(image + LINES[i], image + LINE)) return;
+    for (u32 i = 0; i < 2; ++i) if (!calls(image + PLACES[i], image + PLACE)) return;
+    for (u32 i = 0; i < 4; ++i) store(image + TURNS[i].slot, (u32)turns[i]);
+    for (u32 i = 0; i < 5; ++i) store(image + LINES[i] + 1, (u32)line - (u32)(image + LINES[i] + 5));
+    for (u32 i = 0; i < 2; ++i) store(image + PLACES[i] + 1, (u32)place - (u32)(image + PLACES[i] + 5));
+    needles.hidden = 0;
+}
+
 int pe32_panel_install(u8 *image)
 {
     /* sub esp,0x4c; push ebx..ebp; mov eax,[ecx+0x2c] */
     if (load(image + UPDATE) != 0x534cec83u || load(image + UPDATE + 4) != 0x8b555756u ||
         load(image + PANEL_CLASS + 0x10) != (u32)(image + UPDATE)) return -1;
     whole.image = image;
+    install_needles(image);
     return 0;
 }
 
@@ -83,10 +161,50 @@ static const u8 *aircraft_of(const u8 *panel)
     return seat ? (const u8 *)load(seat + SEAT_AIRCRAFT) : 0;
 }
 
-void pe32_panel_before(const u8 *panel)
+/* The game erases a needle only when it moves. Take the lines of all out of
+ * the picture of PANEL, or put them back, and leave the needles as shown. */
+static void switch_needles(u8 *panel)
+{
+    typedef void (__attribute__((thiscall)) *eraser)(u8 *);
+    for (u32 at = 0; at + 0x2c <= PANEL_BYTES; at += 2) {
+        u8 *needle = panel + at;
+        u32 class = load(needle) - (u32)whole.image, i = 0;
+        while (i < 4 && class != TURNS[i].slot - 0x14) ++i;
+        if (i == 4 || !load16(needle + SHOWN)) continue;
+        if (needles.hidden) {
+            ((eraser)load((u8 *)load(needle) + 0xc))(needle);
+            store16(needle + SHOWN, 1);
+        } else {
+            const u8 *from = needle + (TURNS[i].inner ? 0x28 : CENTRE);
+            line(load(whole.image + ORIGIN), (u32)load16(whole.image + PITCH),
+                 (u32)load16(from), (u32)load16(from + 2),
+                 (u32)load16(needle + 0x22), (u32)load16(needle + 0x24));
+        }
+    }
+}
+
+void pe32_panel_before(u8 *panel, int hide)
 {
     const u8 *aircraft = aircraft_of(panel);
     whole.changed = aircraft ? load(aircraft + CHANGED) : 0;
+    if (!whole.image || needles.hidden < 0 || load(panel) != (u32)whole.image + PANEL_CLASS) return;
+    /* The host can miss a step. */
+    needles.unwanted = hide ? 0 : needles.unwanted + 1;
+    hide = hide || (needles.hidden && needles.unwanted < 10);
+    if (hide == needles.hidden) return;
+    /* Draw all of both panels again. */
+    needles.hidden = hide;
+    switch_needles(panel);
+    if (whole.ready) {
+        u32 origin = load(whole.image + ORIGIN), pitch = load(whole.image + PITCH);
+        store(whole.image + ORIGIN, whole.origin);
+        store(whole.image + PITCH, whole.pitch);
+        switch_needles(whole.panel);
+        store(whole.image + ORIGIN, origin);
+        store(whole.image + PITCH, pitch);
+    }
+    store16(panel + FIRST, 1);
+    whole.shown = 0;
 }
 
 /* Copies of what the panel looks at. No contacts and no TV: those have state
@@ -160,6 +278,7 @@ static int create(const u8 *panel)
     store(whole.screen + SCREEN_PIXELS, (u32)whole.pixels);
     store16(whole.screen + SCREEN_PITCH, whole.width);
     fill(whole.panel, 0, sizeof whole.panel);
+    needles.count = 0;
 
     /* It makes itself the current one. Only its memory from the heap stays:
      * a little, once for each cockpit. */
@@ -228,5 +347,10 @@ int pe32_panel_get(struct pe32_panel_view *view)
     view->down = whole.down;
     view->pixels = whole.pixels;
     view->mask = whole.mask;
+    view->needle_count = needles.hidden > 0 ? needles.count : 0;
+    view->needles = needles.list;
+    for (int i = 0; i < needles.count; ++i)
+        needles.list[i].length = (short)(load16(needles.objects[i] + SHOWN) ?
+                                         load16(needles.objects[i] + LENGTH) : 0);
     return 1;
 }

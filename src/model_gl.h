@@ -53,6 +53,10 @@ typedef struct {
     unsigned texture;
     int width, height, top, focal;
     const uint32_t *pixels;
+    /* Needles that are not in the picture, as in vr_protocol.h. */
+    const struct vr_needle *needles;
+    int needle_count;
+    uint32_t needle_colour;
 } GlPanel;
 void gl_flight_panel(GlView *view, const GlPanel *panel);
 void gl_flight_cockpit(GlView *view, bool on);

@@ -96,6 +96,15 @@ class StereoTests(unittest.TestCase):
                         for pixels in zip(looking_up, looking_down))
         self.assertLess(different, bright / 4)
 
+    def test_vr_needles(self):
+        # The runner leaves the needles out of the picture, the host draws
+        # them. Inside the numbers of the clock is nothing but the two hands.
+        rows, _ = self.eyes("--vr-sim", "-14.3,-23.3,0,1296x1296", "--new-renderer",
+                            size=(1296, 1296), driver="offscreen")
+        hands = sum(min(rows[645 + y][4*(673 + x):4*(673 + x)+3]) > 130
+                    for y in range(-16, 17) for x in range(-16, 17) if x*x + y*y < 256)
+        self.assertGreater(hands, 15)
+
     def check_vr_views(self, *options):
         def preview(pose, mirror):
             return self.eyes("--vr-sim", pose, *options, "--vr-mirror", mirror,

@@ -1404,7 +1404,7 @@ static void __attribute__((fastcall)) stereo_instruments(u8 *panel)
 {
     if (!stereo.second_pass) {
         sim_method update = (sim_method)read32((u8 *)read32(panel) + 0x10);
-        pe32_panel_before(panel);
+        pe32_panel_before(panel, vr && vr_desktop && vr->want_needles);
         update(panel);
         pe32_panel_after(panel, vr && vr_desktop);
         if (scene_wanted()) pe32_hud_read();
@@ -1935,6 +1935,7 @@ static void vr_finish(const u8 *palette, const u8 *pixels, u32 pitch, const u8 *
                       u32 width, u32 height)
 {
     copy_bytes(vr->palette, palette, sizeof vr->palette);
+    vr->needle_count = 0;
     if (vr->panel_focal) {
         u32 margin = a10_cockpit_margin(width, height);
         u32 art = width - 2 * margin;
@@ -1948,6 +1949,8 @@ static void vr_finish(const u8 *palette, const u8 *pixels, u32 pitch, const u8 *
             vr->panel_top += all.down;
             copy_bytes(vr->panel, all.pixels, art * rows);
             copy_bytes(vr->mask, all.mask, art * rows);
+            vr->needle_count = all.needle_count;
+            for (int i = 0; i < all.needle_count; ++i) vr->needles[i] = all.needles[i];
         }
         for (u32 y = 0; y < height; ++y) {
             u8 *to = vr->panel + (top + y) * art, *kind = vr->mask + (top + y) * art;
