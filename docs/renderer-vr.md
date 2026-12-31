@@ -167,7 +167,9 @@ without instruments. The second contains just one triangle.
 (`this+0x190`): mode 2 uses `a10cpito4`, the other modes use `a10cpito14`.
 `FUN_10031c70` sets a renderer flag at `+0x1b0`. `FUN_1000a440` copies the
 head/view orientation into both models each frame, so the shell moves with
-look-around (padlock/snap view). The VR path selects the detailed shell and adds a
+look-around (padlock/snap view). The databases of the Mac game have no
+`a10cpito14`, so the runner makes one (`forward_shell` in `src/pe32_theater.c`):
+without a shell there is no 3D cockpit in the view ahead. The VR path selects the detailed shell and adds a
 separate live instrument plane.
 
 ## Status of the port

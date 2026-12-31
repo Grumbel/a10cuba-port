@@ -137,7 +137,7 @@ folder with the unpacked game or a single theater file, not a `PPC` one.
 launcher flies in `flown-NAME`, a hard-linked copy of the game with the
 converted databases; the installed game is not changed.
 
-Two things had to be adapted:
+Three things had to be adapted:
 
 - **The player's aircraft** (`adapt_missions` in `tools/a10mac.py`). Cuba
   seats the player in the first vehicle of a mission. In several Mac missions
@@ -148,6 +148,9 @@ Two things had to be adapted:
   `*.MACo` objects per mission. They have the same class layout as Cuba's, so
   the runner has them rewritten in C and creates them for groups with a Mac
   name. Cuba's own missions keep their classes.
+- **The cockpit shell for the view ahead**, `a10cpito14`, is missing in the Mac
+  databases. The runner makes the same single triangle (`src/pe32_theater.c`);
+  the [3D cockpit](renderer-vr.md#the-3d-cockpit) depends on it.
 
 Missions are numbered by their titles. Those follow the order of the groups in
 the database, not the numbers in the group names; the briefings agree with

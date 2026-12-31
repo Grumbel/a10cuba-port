@@ -304,21 +304,67 @@ static void *__attribute__((regparm(2), used)) create_scenario(
     return scenario;
 }
 
+/* For the view ahead the simulator wants the cockpit shell "a10cpito14". It is
+ * a single triangle behind the panel, but without a shell nobody learns how the
+ * cockpit is turned, and there is none in 3D. The Mac databases do not have it,
+ * so this is a copy, laid out as in the file (docs/mission-format.md). */
+static void *forward_shell(pe32_u32 argument)
+{
+    static short points[] = {0, 0x80a, 0x3840, 0x10, 0x82a, 0x3840, -0x10, 0x82a, 0x3840,
+                             0, 0, 0x4000 /* normal */};
+    static pe32_u16 corners[] = {0, 1, 2};
+    static pe32_u32 leaf[9], mesh[7];
+    static pe32_u16 face[9];
+    enum { LEAF = 2, MESH = 3, HAS_ADDRESSES = 0x100, RANGE = 100000 };
+    pe32_u32 name = ((pe32_u16 (THISCALL *)(void *, const char *))AT(0x1001db40u))(
+        DATABASE, "a10cpito4");
+    leaf[0] = LEAF | HAS_ADDRESSES | name << 16;
+    leaf[2] = 0x38d;
+    leaf[3] = leaf[4] = RANGE;
+    leaf[5] = (pe32_u32)mesh;
+    mesh[0] = MESH | HAS_ADDRESSES | name << 16;
+    mesh[2] = RANGE;
+    mesh[3] = 3 | 4 << 16;      /* corners, exponent */
+    mesh[4] = (pe32_u32)points;
+    mesh[5] = 1 << 16;          /* faces */
+    mesh[6] = (pe32_u32)face;
+    face[0] = 5;
+    face[2] = (pe32_u16)(pe32_u32)corners;
+    face[3] = (pe32_u16)((pe32_u32)corners >> 16);
+    face[4] = 3;
+    return ((void *(__attribute__((stdcall)) *)(void *, pe32_u32))AT(0x1001e2b0u))(
+        leaf, argument);
+}
+
+static void *THISCALL create_shell(void *database, pe32_u32 name, pe32_u32 argument)
+{
+    void *shell = ((void *(THISCALL *)(void *, pe32_u32, pe32_u32))AT(0x1001e2d0u))(
+        database, name, argument);
+    return shell ? shell : forward_shell(argument);
+}
+
 int pe32_theater_install(pe32_u8 *image, pe32_u32 size)
 {
     /* push esi; call 0x10032df0; add esp,4 */
     static const pe32_u8 expected[] = {0x56, 0xe8, 0x7d, 0x85, 0x00, 0x00,
                                        0x83, 0xc4, 0x04};
-    const pe32_u32 site = 0x2a86d;
+    /* mov ecx,edi; call 0x1001e2d0; mov [0x100b1208],eax */
+    static const pe32_u8 expected_shell[] = {0x8b, 0xcf, 0xe8, 0x11, 0xfe, 0x00, 0x00, 0xa3};
+    const pe32_u32 site = 0x2a86d, shell_site = 0xe4b8;
     pe32_u32 i;
     if (size < site + sizeof expected) return -1;
     for (i = 0; i < sizeof expected; ++i) {
         if (image[site + i] != expected[i]) return -1;
     }
+    for (i = 0; i < sizeof expected_shell; ++i) {
+        if (image[shell_site + i] != expected_shell[i]) return -1;
+    }
     dll = image;
     create_original = (void *(*)(pe32_u32))AT(0x10032df0u);
     *(pe32_u32 *)(image + site + 2) =
         (pe32_u32)create_scenario - (pe32_u32)(image + site + 6);
+    *(pe32_u32 *)(image + shell_site + 3) =
+        (pe32_u32)create_shell - (pe32_u32)(image + shell_site + 7);
     return 0;
 }
 

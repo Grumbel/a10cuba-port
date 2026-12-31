@@ -291,7 +291,7 @@ HOST = ROOT / "build/a10-sdl-host"
                      "requires i386 runner, qemu-i386 and game files")
 class SceneTests(unittest.TestCase):
 
-    def messages(self, count, mission=5, inputs_at=None, panels=None):
+    def messages(self, count, mission=5, inputs_at=None, panels=None, files=GAME):
         """The first messages of a mission. INPUTS_AT are records to send after so many
         messages. PANELS gets (top, shake) of each frame with instruments."""
         read_fd, write_fd = os.pipe()
@@ -299,7 +299,7 @@ class SceneTests(unittest.TestCase):
         with (os.fdopen(read_fd, "rb") as frames, os.fdopen(write_fd, "wb") as output,
               os.fdopen(keys, "rb") as inputs, os.fdopen(send, "wb", buffering=0) as events,
               subprocess.Popen(
-                  ["qemu-i386", RUNNER, GAME / "A10Cuba.exe", GAME / "A10Sim.dll",
+                  ["qemu-i386", RUNNER, files / "A10Cuba.exe", files / "A10Sim.dll",
                    "--run-entry", "--auto-accept", "--mission", str(mission), "--screen", "640x480",
                    "--opengl", "--frame-fd", str(write_fd), "--input-fd", "0"],
                   pass_fds=(write_fd,), stdin=inputs,
@@ -355,6 +355,21 @@ class SceneTests(unittest.TestCase):
             ahead = sum(a * b for a, b in zip(camera[6:], place)) / 16384
             behind += words[at] >> 16 in (SOLID, BILLBOARD) and -30000 < ahead < -500
         self.assertGreater(behind, 20)
+
+    def test_shell_that_is_missing(self):
+        """The Mac missions have none for the view ahead, and still need our cockpit."""
+        with tempfile.TemporaryDirectory() as directory:
+            files = Path(directory, "game")
+            shutil.copytree(GAME, files)
+            models = files / "Missions/CubaModels.db"
+            data = models.read_bytes()
+            self.assertEqual(data.count(b"a10cpito14\0"), 1)
+            models.chmod(0o644)
+            models.write_bytes(data.replace(b"a10cpito14\0", b"a10cpito13\0"))
+            words = self.messages(12, files=files)[-1]
+        self.assertFalse(words[MARKS])
+        kinds = [word >> 16 for word in words[len(words) - 10 * words[12]::10]]
+        self.assertEqual(kinds.count(CANOPY), 1)
 
     def test_panel_in_a_stall(self):
         """The view shakes, the place of the panel in it does not."""
