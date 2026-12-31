@@ -34,6 +34,20 @@ struct vr_needle { short x, y, dx, dy, inner, length; };
 enum { SWITCH_HUD_MODE, SWITCH_RELEASE_MODE, SWITCH_FUEL_DOOR, SWITCH_GUN_RATE, SWITCH_MASTER_ARM,
        VR_SWITCHES = 6 };
 
+/* Lamps and lit buttons, and the labels of the 11 weapon stations: the place of
+ * one in the game's list, or -1. */
+enum { LAMP_GUN_READY, LAMP_STEERING, LAMP_CAUTION, LAMP_STALL, LAMP_R, LAMP_MALF,
+       LAMP_AUTOPILOT, LAMP_SAS, LAMP_ECM, LAMP_BRAKE, LAMP_RWR, LAMP_MFD = LAMP_RWR + 5,
+       LAMP_HUD = LAMP_MFD + 5, LAMP_STATIONS = LAMP_HUD + 5, VR_STATIONS = 11,
+       LAMP_FIRE = LAMP_STATIONS + 4 * VR_STATIONS,     /* left, APU, right */
+       LAMP_ATTACK = LAMP_FIRE + 3,     /* the signs for the angle of attack, from the top */
+       LAMP_GEAR_DOWN = LAMP_ATTACK + 3, LAMP_GEAR_MOVES = LAMP_GEAR_DOWN + 3,  /* nose, left, right */
+       VR_LAMPS = LAMP_GEAR_MOVES + 3 };
+struct vr_lamps {
+    unsigned lit[(VR_LAMPS + 31) / 32];
+    signed char labels[VR_STATIONS + 1];
+};
+
 /* Counters. The altitude, without its millions, and the fuel are in tenths. */
 enum { DRUM_ALTITUDE, DRUM_FUEL, DRUM_ROUNDS, DRUM_CHAFF, DRUM_FLARES, DRUM_RIPPLE,
        DRUM_INTERVAL, DRUM_RELEASE, VR_DRUMS };
@@ -66,6 +80,7 @@ struct vr_mailbox {
     short switches[VR_SWITCHES];
     int drums[VR_DRUMS];
     short controls[VR_CONTROLS];
+    struct vr_lamps lamps;
     short horizon[4];           /* whether known, pitch, roll (65536 for 360 degrees), 0 */
 };
 

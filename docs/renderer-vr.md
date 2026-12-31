@@ -440,7 +440,12 @@ static placements.
   bit to the world index, looks up the current palette and blends in
   the haze. VR applies the same blend directly to each eye's colours.
   The panel and overlays stay clear. Areas without geometry show the flat
-  background index. Flight snapshots capture the composited window
+  background index. `FUN_1001c510` only paints where the spans differ from
+  those of the last frame, and the art of the panel lasts because its mask
+  always has the same colour. At nightfall the game can run out of its 256
+  colours for a frame, though. Then it left out the mask (`0x7cf66`) or gave
+  it another index and painted over the instruments. `live_mask` keeps the
+  first index and draws the mask in any case. Flight snapshots capture the composited window
   including letterboxing.
 * The game still culls geometry and rejects faces before capture. The
   stream only covers the current view and can differ from the original
@@ -548,8 +553,25 @@ same things in its head and as objects:
   like the camera, so they would swing as the head turns. Ours each face the
   camera. They have the haze of the game (`FUN_10031110`, colour `+0x352`).
 
-Our own haze goes over hills and ground as over the rest of the world. The
-sky is brighter than the screen can show until the glass of the HUD darkens
+Our own haze goes over ground and world. It is reckoned for each pixel, from
+the way that the light has taken through the air:
+
+- 70% of it lies on the ground and gets thinner by e with each 1.2 km of
+  height, so from high up the land below is clearer than that ahead. Within
+  about 100 m there is next to none.
+- Blue light is scattered more than red. Things in the middle distance turn
+  dark blue, and only far away they take the colour of the horizon.
+- Around the sun, haze and sky are brighter, orange when it stands low.
+
+The colour of the horizon is the lowest of the game's sky colours, so that the
+ground fades into the sky without an edge. The sky goes smoothly from there to
+its highest colour instead of in three bands. At twilight and night the game
+has one colour, and ours is a little darker above and brighter below it.
+Inside a cloud (`SCENE_IN_CLOUDS`) all stays in the colour of the cloud. Hills
+keep a fixed haze, as they always are at the same distance and would vanish
+otherwise.
+
+The sky is brighter than the screen can show until the glass of the HUD darkens
 it, so the picture is kept in floating point. Alpha 0.75 marks colours that
 glow, as they have their own table for the glass.
 
@@ -897,14 +919,33 @@ the look of the game: brown frames, grey panels, white knobs.
   +0x226, chaff +0x22e, flares +0x230, ripple +0x21a and +0x21c, release +0x232.
   The total of the fuel, in tenths, is the third argument of the call at
   0xd698.
+* Lamps, the 15 lit buttons and the labels of the weapon stations are ours
+  (`add_lamps`), with letters made of strokes (`LETTERS`). `struct vr_lamps` has
+  a bit for each and a number for each label. The runner reads them from the
+  panel object: lamps are of class 0x9b7b8, too, with the state at +8
+  (`LAMPS`, `RWR_ROW`, `HUD_ROW`, `STATION_LAMPS` in `src/pe32_panel.c`), and
+  the 11 labels begin at +0x12b8, 0x16 bytes each. The buttons of the MFD follow
+  byte +0x4ca of the aircraft: 0 off, 1 TV, 2 damage, 3 test. The mesh is made
+  again only when one of them changes.
+* The lights of the gear (+0x88e) and of the angle of attack (+0x8c2) do not
+  keep their state. The runner takes it from the calls at 0xd519 (to 0x4bb30:
+  three bits each for nose, left and right: up, down, in motion or damaged) and
+  at 0xcf65 and 0xd534 (to 0x4bea0: a bit for each sign from the top). The fire
+  handles (+0x706, +0x722, +0x73e) get red stripes. READY, LATCH and DISCON
+  never change in the game.
 * White knobs that never move are in `GRIPS`.
 * `add_surroundings` joins the panel with the walls and the rails: a round lip
   along the glare shield without the steps of its pixels, boards at both sides
   in the colour of the panel, and a seam at its edge.
 * The back of the seat is left out in the game's own view to the rear.
-* Stick, pedals and throttles (`add_held`) stand as the game has them: signed
+* Stick, pedals and throttles (`add_held`, moved by the matrix `part`) stand as the game has them: signed
   bytes of the aircraft, roll +0x23c, pitch +0x23e, rudder +0x240, and one for
   each engine at +0x2c3 and +0x2d5. The autopilot moves some of them, too.
+* Frames, walls, seat and controls are made of a few round shapes: `bar` (a
+  profile with round corners along a line), `soft_box`, `turned_shape` and
+  `tube`. The bow of the windscreen and that of the canopy are two hoops with a
+  seal between them; the posts grow wider at both ends; the rail lies on a sill
+  with hooks. These have a soft shine from the sun.
 * Side consoles and seat are only to look at. The game has no instruments there.
 * An eye of 2160x2160 takes 0.6 ms more on a Radeon RX 6700.
 * Eyes are drawn with four samples per pixel (`vr-smooth-edges`), at no
@@ -995,8 +1036,8 @@ effects need more flight testing.
   renderer](#scene-renderer) draws the world from sky to ground, the
   canopy and the HUD. Still to do:
   - [x] Needles of our own.
-  - [ ] Cockpit instruments: lamps and labels of the weapon stations of our own.
+  - [x] Cockpit instruments: lamps and labels of the weapon stations of our own.
   - [x] Stick, pedals and throttles of the
     [cockpit in 3D](#the-cockpit-in-3d) that move.
-- [ ] Enhance atmospheric perspective with distance-dependent haze and
+- [x] Enhance atmospheric perspective with distance-dependent haze and
   colour.

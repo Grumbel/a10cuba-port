@@ -31,13 +31,16 @@ typedef struct {
 
 struct SceneGl {
     unsigned prog, colour_tex;
-    int u_model, u_haze, u_height, u_mark, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points;
+    int u_model, u_haze, u_height, u_mark, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points,
+        u_world, u_place, u_blue, u_sky_top, u_glow, u_day_sun;
     SceneMesh meshes[SCENE_SLOTS];
     SceneObject *objects, *before;      /* of the last two messages */
     int count, count_before;
     unsigned sky_vbo;
     int sky_verts, sun_verts, ground_verts;     /* one after the other */
-    Vec3 air, hill_air;         /* what distant things fade to */
+    Vec3 air, blue, hill_air;   /* what distant things fade to, and near ones */
+    Vec3 sky_top, sunshine;     /* the light around the sun */
+    bool smooth_sky;            /* it is not the inside of a cloud */
     float hill_haze;            /* and how much hills do */
     float camera[9], old_camera[9], sun[3];
     int32_t place[3];
@@ -64,6 +67,8 @@ static const char *SCENE_VS =
     "uniform vec3 focal, origin, scale, sun, gain, shift, glow_gain, glow_shift;\n"
     "uniform float points;\n"
     "uniform sampler2D colours;\n"
+    "uniform mat4 world;\n"          /* from the eye, only turned */
+    "out vec3 ray;\n"
     "flat out vec3 colour;\n"
     "flat out int both_sides;\n"
     "out vec3 eye, local;\n"
@@ -74,6 +79,7 @@ static const char *SCENE_VS =
     "  vec3 normal = mat3(model) * a_normal;\n"
     "  local = a_pos;\n"
     "  eye = (model * vec4(a_pos, 1.0)).xyz;\n"
+    "  ray = mat3(world) * eye;\n"
     "  side = dot(normal, eye);\n"
     "  both_sides = (flags & 2) | (flags >> 2 & 3);\n"
     "  above = (flags & 16) != 0 ? 0.998 : 1.0;\n"
@@ -90,24 +96,54 @@ static const char *SCENE_VS =
     "  gl_PointSize = max(size * points, 1.0);\n"
     "}\n";
 
+/* Haze lies on the ground: a part of it gets thinner by e each 1.2 km. Less
+ * blue than red comes through, but the light it adds is blue, and only over a
+ * long way that of the horizon. HAZE below 0 stands for a way through the air:
+ * -1 as far as the surface, -2 out of it. */
 static const char *SCENE_FS =
     "#version 330 core\n"
     "flat in vec3 colour;\n"
     "flat in int both_sides;\n"
-    "in vec3 eye, local;\n"
+    "in vec3 eye, local, ray;\n"
     "flat in float glow, above;\n"
     "in float side;\n"
-    "uniform vec3 air;\n"
-    "uniform float bias, haze;\n"     /* negative: by the distance */
+    "uniform vec3 air, blue, sky_top, sunshine, day_sun;\n"
+    "uniform float bias, haze, place;\n" /* PLACE: height of the eye */
     "uniform float height;\n"         /* over the ground, for its bands */
     "uniform float mark;\n"           /* taken from the alpha of glowing colours */
     "out vec4 frag_color;\n"
+    "vec3 around_sun(vec3 c, vec3 way, float much) {\n"
+    "  float near = max(dot(way, day_sun), 0.0);\n"
+    "  much *= sunshine.r * (0.30 * pow(near, 6.0) + 0.45 * pow(near, 60.0));\n"
+    "  return mix(c, max(c, 1.1 * sunshine), much);\n"
+    "}\n"
+    "float thickness(float range, float low, float high) {\n"
+    "  const float scale = 40000.0;\n"
+    "  float a = max(low, 0.0) / scale, b = max(high, 0.0) / scale, d = b - a;\n"
+    "  float mean = abs(d) < 1e-3 ? exp(-0.5 * (a + b)) : (exp(-a) - exp(-b)) / d;\n"
+    "  range *= range / (range + 12000.0);\n"      /* none in front of the nose */
+    "  return 2.6e-6 * range * (0.3 + 0.7 * mean);\n"
+    "}\n"
+    "vec3 through_air(vec3 c, float range, vec3 way) {\n"
+    "  float thick = thickness(range, place, place + way.y * range);\n"
+    "  vec3 clear = exp(-thick * vec3(0.85, 1.0, 1.2));\n"
+    "  vec3 light = around_sun(mix(blue, air, 1.0 - exp(-0.7 * thick)), way, 1.0);\n"
+    "  return c * clear + light * (1.0 - clear);\n"
+    "}\n"
+    "vec3 sky(vec3 way) {\n"
+    "  float up = max(way.y, 0.0), low = exp(-up / 0.045);\n"
+    "  vec3 c = mix(sky_top * mix(vec3(1.0), vec3(0.86, 0.92, 0.98), up), air, low);\n"
+    /* Less than a step of the screen, against rings in the gradient. */
+    "  float grain = fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(0.06711, 0.00584)))) - 0.5;\n"
+    "  return around_sun(c, way, 0.6 + 0.4 * low) + grain / 255.0;\n"
+    "}\n"
     "void main() {\n"
     "  if (both_sides == 0 && side >= 0.0) discard;\n"
-    "  float range = height > 0.0 ? height * length(local) / max(-local.y, 1e-6) : length(eye);\n"
-    "  range = max(range - 12000.0, 0.0);\n"
-    "  float far = 0.78 * (1.0 - exp2(-range / 190000.0));\n"
-    "  frag_color = vec4(mix(colour, air, haze < 0.0 ? far : haze), 1.0 - mark * glow);\n"
+    "  vec3 way = normalize(ray), c = colour;\n"
+    "  if (haze < -1.5) c = sky(way);\n"
+    "  else if (haze >= 0.0) c = mix(c, air, haze);\n"
+    "  else c = through_air(c, height > 0.0 ? height / max(-way.y, 1e-6) : length(ray), way);\n"
+    "  frag_color = vec4(c, 1.0 - mark * glow);\n"
     "  gl_FragDepth = log2(1.0 + eye.z * bias * above) / 24.0;\n"
     "}\n";
 
@@ -132,6 +168,12 @@ int scene_gl_open(GlView *v)
     s->u_glow_gain = gl_uniform(v, s->prog, "glow_gain");
     s->u_glow_shift = gl_uniform(v, s->prog, "glow_shift");
     s->u_air = gl_uniform(v, s->prog, "air");
+    s->u_world = gl_uniform(v, s->prog, "world");
+    s->u_place = gl_uniform(v, s->prog, "place");
+    s->u_blue = gl_uniform(v, s->prog, "blue");
+    s->u_sky_top = gl_uniform(v, s->prog, "sky_top");
+    s->u_glow = gl_uniform(v, s->prog, "sunshine");
+    s->u_day_sun = gl_uniform(v, s->prog, "day_sun");
     s->u_bias = gl_uniform(v, s->prog, "bias");
     s->u_points = gl_uniform(v, s->prog, "points");
     v->gl.GenTextures(1, &s->colour_tex);
@@ -321,11 +363,23 @@ static int make_band(SceneVert *out, float top, float bottom, unsigned colour)
     return n;
 }
 
+/* As the tint makes it. Leaves TO as it is if there is no such colour. */
+static void band_colour(const struct SceneGl *s, const uint32_t *words, unsigned colour, Vec3 *to)
+{
+    if (colour >= words[SCENE_COLOURS]) return;
+    uint32_t rgb = words[SCENE_HEAD + colour];
+    int t = rgb & SCENE_GLOW ? 2 : 0;
+    *to = (Vec3){(rgb & 255) / 255.0f * s->gain[t].x + s->shift[t].x,
+                 (rgb >> 8 & 255) / 255.0f * s->gain[t].y + s->shift[t].y,
+                 (rgb >> 16 & 255) / 255.0f * s->gain[t].z + s->shift[t].z};
+}
+
 static bool read_sky(GlView *v, const uint32_t *words)
 {
     struct SceneGl *s = v->scene;
     static SceneVert made[(SCENE_BAND_LIMIT + 1) * 6 * 64 + 72];
-    int sky = words[SCENE_BANDS] & 0xffff, ground = words[SCENE_BANDS] >> 16, n = 0;
+    int sky = words[SCENE_BANDS] & 0xffff, n = 0;
+    int ground = (words[SCENE_BANDS] & ~SCENE_IN_CLOUDS) >> 16;
     if (sky + ground > SCENE_BAND_LIMIT) return bad("bands");
     const uint32_t *band = words + SCENE_BAND;
     for (int i = 0; i < sky + ground; ++i) {
@@ -360,21 +414,29 @@ static bool read_sky(GlView *v, const uint32_t *words)
     s->hill_air = (Vec3){(haze & 255) / 255.0f * s->gain[0].x + s->shift[0].x,
                          (haze >> 8 & 255) / 255.0f * s->gain[0].y + s->shift[0].y,
                          (haze >> 16 & 255) / 255.0f * s->gain[0].z + s->shift[0].z};
-    s->air = (Vec3){0.50f * day, 0.70f * day, 0.92f * day};
-    unsigned colour = band[0] & 0xffff;
-    if (sky == 1 && colour < words[SCENE_COLOURS]) {
-        uint32_t rgb = words[SCENE_HEAD + colour];
-        int t = rgb & SCENE_GLOW ? 2 : 0;
-        s->air = (Vec3){(rgb & 255) / 255.0f * s->gain[t].x + s->shift[t].x,
-                        (rgb >> 8 & 255) / 255.0f * s->gain[t].y + s->shift[t].y,
-                        (rgb >> 16 & 255) / 255.0f * s->gain[t].z + s->shift[t].z};
+    /* From the lowest colour of the sky and the highest. */
+    s->air = (Vec3){0.86f * day, 1.0f * day, 1.07f * day};
+    if (sky) band_colour(s, words, band[sky - 1] & 0xffff, &s->air);
+    s->sky_top = s->air;
+    if (sky) band_colour(s, words, band[0] & 0xffff, &s->sky_top);
+    s->smooth_sky = !(words[SCENE_BANDS] & SCENE_IN_CLOUDS);
+    if (s->smooth_sky && sky == 1) {
+        /* The game has one colour for twilight and night. */
+        s->sky_top = (Vec3){0.84f * s->air.x, 0.86f * s->air.y, 0.90f * s->air.z};
+        s->air = (Vec3){1.15f * s->air.x, 1.13f * s->air.y, 1.10f * s->air.z};
     }
-    /* Our own haze goes over that of the game, all of it so far away. */
-    float ours = 0.78f, clear = (1 - s->hill_haze) * (1 - ours), theirs = s->hill_haze * (1 - ours);
+    s->blue = !s->smooth_sky ? s->air : (Vec3){0.58f * s->air.x, 0.70f * s->air.y, 0.86f * s->air.z};
+    float low = SDL_clamp((0.45f - s->sun[1]) / 0.4f, 0.0f, 1.0f);
+    float shine = words[SCENE_SUN_COLOUR] == SCENE_NO_SUN ? 0 : day;
+    s->sunshine = (Vec3){shine, (0.92f - 0.30f * low) * shine, (0.75f - 0.50f * low) * shine};
+    /* Our own haze goes over that of the game. They are so far away that no more
+     * than a trace would be left of them. */
+    float ours = 0.70f, clear = (1 - s->hill_haze) * (1 - ours), theirs = s->hill_haze * (1 - ours);
     s->hill_haze = 1 - clear;
-    s->hill_air = (Vec3){(s->hill_air.x * theirs + s->air.x * ours) / (1 - clear),
-                         (s->hill_air.y * theirs + s->air.y * ours) / (1 - clear),
-                         (s->hill_air.z * theirs + s->air.z * ours) / (1 - clear)};
+    Vec3 far = {(s->blue.x + s->air.x) / 2, (s->blue.y + s->air.y) / 2, (s->blue.z + s->air.z) / 2};
+    s->hill_air = (Vec3){(s->hill_air.x * theirs + far.x * ours) / (1 - clear),
+                         (s->hill_air.y * theirs + far.y * ours) / (1 - clear),
+                         (s->hill_air.z * theirs + far.z * ours) / (1 - clear)};
     return true;
 }
 
@@ -631,8 +693,9 @@ static void draw_sky(GlView *v)
     const struct SceneGl *s = v->scene;
     v->gl.Disable(GL_DEPTH_TEST);
     v->gl.Uniform1f(s->u_bias, 1);
-    v->gl.Uniform1f(s->u_haze, 0);
+    v->gl.Uniform1f(s->u_haze, s->smooth_sky ? -2 : 0);
     draw_sky_part(v, 0, s->sky_verts);
+    v->gl.Uniform1f(s->u_haze, 0);
     draw_kinds(v, 1u << SCENE_STARS, 1);
     draw_sky_part(v, s->sky_verts, s->sun_verts);
     v->gl.Uniform1f(s->u_haze, s->hill_haze);
@@ -643,6 +706,25 @@ static void draw_sky(GlView *v)
     v->gl.Uniform1f(s->u_height, fmaxf(s->place[1] + s->eye_moved[1], 1));
     draw_sky_part(v, s->sky_verts + s->sun_verts, s->ground_verts);
     v->gl.Uniform1f(s->u_height, 0);
+}
+
+/* The place and the light of the air. */
+static void use_air(GlView *v)
+{
+    const struct SceneGl *s = v->scene;
+    static const float same[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const float *head = s->eye ? s->eye->axes : same;
+    float world[16] = {0};
+    for (int row = 0; row < 3; ++row) for (int col = 0; col < 3; ++col)
+        for (int k = 0; k < 3; ++k) world[4 * row + col] += head[3 * row + k] * s->eye_camera[3 * k + col];
+    world[15] = 1;
+    v->gl.UniformMatrix4fv(s->u_world, 1, 0, world);
+    v->gl.Uniform1f(s->u_place, fmaxf(s->place[1] + s->eye_moved[1], 1));
+    v->gl.Uniform3f(s->u_air, s->air.x, s->air.y, s->air.z);
+    v->gl.Uniform3f(s->u_blue, s->blue.x, s->blue.y, s->blue.z);
+    v->gl.Uniform3f(s->u_sky_top, s->sky_top.x, s->sky_top.y, s->sky_top.z);
+    v->gl.Uniform3f(s->u_glow, s->sunshine.x, s->sunshine.y, s->sunshine.z);
+    v->gl.Uniform3f(s->u_day_sun, s->sun[0], s->sun[1], s->sun[2]);
 }
 
 /* The colours for what use_view has set up. */
@@ -660,6 +742,7 @@ static void draw_scene(GlView *v, float points)
     for (unsigned i = 0; i < 6; ++i)
         (i < 3 ? v->gl.EnableVertexAttribArray : v->gl.DisableVertexAttribArray)(i);
     v->gl.Enable(GL_PROGRAM_POINT_SIZE);
+    use_air(v);
     draw_sky(v);
     v->gl.Enable(GL_DEPTH_TEST);
 

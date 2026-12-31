@@ -49,9 +49,9 @@ def line(kind, x0, y0, x1, y1):
     return struct.pack("<I", kind) + shorts(*(16 * v + 8 for v in (x0, y0, x1, y1)))
 
 
-def scene(meshes, objects, marks=()):
-    # One colour for the sky. The ground begins 0.6 below the horizon.
-    sky = (struct.pack("<I", 1 | 1 << 16) + shorts(3, 0x7fff, 4, -3600) + bytes(4 * 6) +
+def scene(meshes, objects, marks=(), clouds=1):
+    # One colour for the sky, as in a cloud. The ground begins 0.6 below the horizon.
+    sky = (struct.pack("<I", 1 | 1 << 16 | clouds << 31) + shorts(3, 0x7fff, 4, -3600) + bytes(4 * 6) +
            struct.pack("<3I", 0xffffffff, 200, 128 | 256 << 16))
     # The display begins at (110, 20), in the third colour of the frame.
     hud = struct.pack("<I", len(marks)) + shorts(-50, 20, 100, 60, 160, 120) + struct.pack("<I", 3)
@@ -124,6 +124,13 @@ def send_frames():
     elif bad == "slot":
         at = second.index(thing(8, SHADOW, 0, 700, 1000))
         second = second[:at] + struct.pack("<I", 5000) + second[at + 4:]
+    elif bad == "clear":
+        # From up high, over a ground that reaches to the horizon.
+        second = scene([], [], clouds=0)
+        at = 12 + 4 * 8
+        second = second[:at] + struct.pack("<i", 40000) + second[at + 4:]
+        at = 12 + 4 * (BANDS + 2)
+        second = second[:at] + shorts(4, 0) + second[at + 4:]
     elif bad == "mark":
         second = second[:-12] + struct.pack("<I", 7) + second[-8:]
     with os.fdopen(fd, "wb") as pipe:
@@ -169,7 +176,22 @@ def check(host):
             broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE=bad),
                                     capture_output=True, timeout=15)
             assert broken.returncode > 0 and b"bad scene" in broken.stderr, (bad, broken)
+        clear = Path(tmp, "clear.bmp")
+        subprocess.run([*args[:-1], clear], env=dict(env, A10_TEST_SCENE="clear"),
+                       capture_output=True, timeout=15, check=True)
+        _, outside = picture(clear)
     assert size == (640, 480), size
+    # Down from the top the sky gets brighter, then the ground gets its colour.
+    column = [outside(20, y) for y in range(30, 440)]
+    greens = [c[1] for c in column]
+    horizon = max(range(len(column)), key=greens.__getitem__)
+    assert 200 <= horizon + 30 <= 242, horizon
+    assert greens[0] < greens[horizon] - 25, greens
+    for here, there in zip(greens[212:], greens[213:]):
+        assert there <= here + 1, greens
+    # No edge where they meet, but clear ground below.
+    assert all(abs(a - b) < 40 for a, b in zip(column[208], column[213])), column[205:216]
+    assert greens[-1] < 90, greens
 
     def expect(x, y, colour):
         actual = pixel(2 * x, 2 * y)
@@ -183,8 +205,8 @@ def check(host):
     expect(160, 5, shade)       # but ours over a shadow
     expect(160, 14, plain)
     expect(160, 230, blue)      # the ground
-    # A ninth of itself and of the game's haze, the rest is the sky.
-    expect(64, 168, (47, 213, 43))
+    # A little of itself and of the game's haze, the rest is the sky.
+    expect(64, 168, (55, 198, 49))
     expect(125, 120, lit)
     expect(115, 120, plain)     # the marking on it
     expect(160, 120, green)     # culled
@@ -394,6 +416,38 @@ class SceneTests(unittest.TestCase):
         self.assertLess(front[2], 10, front)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_lamps_in_the_window(self):
+        """Autopilot, gear and the pages of the small screen follow their keys."""
+        def lit(path, x, y, w, h):
+            """The mean colour of a lamp. Places are those of the largest art."""
+            _, get = picture(path)
+            at = [get(196 + i, j) for i in range(x, x + w) for j in range(y, y + h)]
+            return [sum(p[k] for p in at) / len(at) for k in range(3)]
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(2)]
+            script = Path(directory, "script")
+            keys = "".join(f"keydown {k}\nwait 2\nkeyup {k}\nwait 4\n" for k in ("a", "Keypad -", "g"))
+            script.write_text(f"wait 14\nsnapshot {paths[0]}\n{keys}snapshot {paths[1]}\nquit\n")
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                 "--cockpit-3d", "--screen", "1544x870", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            autopilot = [lit(path, 930, 532, 62, 4) for path in paths]
+            damage = [lit(path, 586, 590, 12, 2) for path in paths]
+            gear = [lit(path, 46, 746, 4, 10) for path in paths]
+            television = [lit(path, 628, 590, 12, 2) for path in paths]
+        self.assertLess(gear[0][0], 90, gear)
+        self.assertGreater(gear[1][0], 180, gear)   # red while it moves
+        self.assertGreater(autopilot[0][1], 180, autopilot)
+        self.assertLess(autopilot[1][1], 80, autopilot)
+        self.assertLess(damage[0][0], 90, damage)
+        self.assertGreater(damage[1][0], 180, damage)
+        self.assertGreater(television[0][0], 180, television)
+        self.assertLess(television[1][0], 90, television)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_levers_in_the_window(self):
         """The 3D levers follow the master arm and the gun rate."""
         with tempfile.TemporaryDirectory() as directory:
@@ -429,6 +483,34 @@ class SceneTests(unittest.TestCase):
         self.assertLess(changed(0, rate), 5)
         self.assertGreater(changed(1, rate), 60)
         self.assertLess(changed(1, master), 5)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_instruments_at_night(self):
+        """They stay as they are while the game gives its colours other numbers."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(2)]
+            script = Path(directory, "script")
+            script.write_text("wait 12\n" + "".join(
+                "keydown n\nwait 1\nkeyup n\nwait 1\n" * keys + f"wait 4\nsnapshot {path}\n"
+                for keys, path in zip((0, 28), paths)) + "quit\n")
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "9", "--new-renderer",
+                 "--vr-sim", "0,-15,0,900x900", "--screen", "1800x900", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            pictures = [picture(path)[1] for path in paths]
+        light = []
+        for get in pictures:
+            # The climb indicator has light marks on a dark face.
+            dial = [sum(get(x, y)) / 3 for x in range(515, 570, 2) for y in range(435, 490, 2)]
+            mean = sum(dial) / len(dial)
+            light.append(mean)
+            self.assertGreater(sum(v > 1.25 * mean for v in dial), 20, dial)
+        self.assertLess(light[1], light[0] / 2)
+        # A post of the display is grey in the dark, not red or yellow.
+        post = [pictures[1](x, y) for x in range(392, 400) for y in range(290, 380, 5)]
+        self.assertLess(max(max(p) - min(p) for p in post), 25, post)
 
 
 if __name__ == "__main__":

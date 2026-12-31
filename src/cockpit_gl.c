@@ -24,10 +24,14 @@ typedef struct {
     bool full;
 } Verts;
 
+/* What the pilot moves. */
+enum { PART_THROTTLES, PART_PEDALS = PART_THROTTLES + 2, PART_STICK = PART_PEDALS + 2, PARTS_HELD };
+
 struct CockpitGl {
     unsigned prog, shape_vbo, panel_vbo, texture;
-    int u_matrix, u_eye, u_sun, u_gain, u_shift, u_alpha;
+    int u_matrix, u_part, u_eye, u_sun, u_gain, u_shift, u_alpha;
     int back_verts;             /* of the shape, the last ones */
+    int part_verts[PARTS_HELD + 1];             /* where what moves begins, behind the shape */
     int shape_verts, panel_verts, glass_verts;
     int width, height, top, focal;
     float lean;
@@ -48,6 +52,11 @@ struct CockpitGl {
     bool horizon;
     float pitch, roll, pitch_by, roll_by;
     Vec3 sky, ground;
+    /* Lamps, buttons and labels: made again when one of them changes. */
+    unsigned lamp_vbo;
+    int lamp_verts;
+    struct vr_lamps lamps;
+    bool with_lamps;
     bool counted;
     float drums[VR_DRUMS], drums_by[VR_DRUMS];
     float held[VR_CONTROLS], held_by[VR_CONTROLS];      /* -1 to 1 */
@@ -59,15 +68,15 @@ static const char *COCKPIT_VS =
     "layout(location=1) in vec3 a_normal;\n"
     "layout(location=2) in vec2 a_uv;\n"
     "layout(location=3) in vec3 a_colour;\n"
-    "uniform mat4 matrix;\n"
+    "uniform mat4 matrix, part;\n"
     "out vec3 pos, normal, colour;\n"
     "out vec2 uv;\n"
     "void main() {\n"
-    "  pos = a_pos;\n"
-    "  normal = a_normal;\n"
+    "  pos = (part * vec4(a_pos, 1.0)).xyz;\n"
+    "  normal = mat3(part) * a_normal;\n"
     "  uv = a_uv;\n"
     "  colour = a_colour;\n"
-    "  gl_Position = matrix * vec4(a_pos, 1.0);\n"
+    "  gl_Position = matrix * vec4(pos, 1.0);\n"
     "}\n";
 
 /* The picture has the light of the game, so only a little is added there. */
@@ -86,7 +95,12 @@ static const char *COCKPIT_FS =
     "  vec3 c;\n"
     "  if (uv.x < -1.5) c = colour * (0.95 + 0.2 * lit);\n"
     "  else if (uv.x >= 0.0) c = texture(panel, uv).rgb * colour * (0.96 + 0.1 * lit);\n"
-    "  else c = colour * (0.62 + 0.16 * n.y - 0.08 * n.z + 0.5 * lit) * gain + shift;\n"
+    "  else {\n"
+    "    vec3 to_eye = normalize(eye - pos);\n"
+    "    float shine = 0.10 * pow(max(dot(n, normalize(sun + to_eye)), 0.0), 20.0);\n"
+    "    float edge = 0.05 * pow(1.0 - max(dot(n, to_eye), 0.0), 3.0) * (0.6 + 0.4 * n.y);\n"
+    "    c = (colour * (0.62 + 0.16 * n.y - 0.08 * n.z + 0.5 * lit) + shine + edge) * gain + shift;\n"
+    "  }\n"
     "  frag_color = vec4(c * alpha, alpha);\n"
     "}\n";
 
@@ -187,27 +201,160 @@ static void cone(Verts *to, Vec3 a, Vec3 b, float ra, float rb, int sides, Vec3 
     }
 }
 
-/* A beam along a line of points. WIDE and THICK are half of its size, UP is
- * where its thickness goes. */
-static void beam(Verts *to, const Vec3 *points, int count, Vec3 up, float wide, float thick,
-                 Vec3 colour)
+/* Four corners in turn, the last two in the colour LOW. */
+static void shade(Verts *to, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 high, Vec3 low)
 {
-    Vec3 before[4];
-    for (int i = 0; i < count; ++i) {
-        Vec3 along = unit(plus(points[i < count - 1 ? i + 1 : i], points[i ? i - 1 : i], -1));
-        Vec3 side = unit(cross(along, up)), high = cross(side, along);
-        Vec3 now[4];
-        for (int k = 0; k < 4; ++k)
-            now[k] = plus(plus(points[i], side, k == 0 || k == 3 ? -wide : wide),
-                          high, k < 2 ? -thick : thick);
-        if (i) block(to, before, now, colour);
-        memcpy(before, now, sizeof before);
+    int first = to->count;
+    flat(to, a, b, c, d, high);
+    if (to->full) return;
+    to->data[first + 2].colour = to->data[first + 4].colour = to->data[first + 5].colour = low;
+}
+
+/* Around a rectangle with round corners. */
+enum { ROUND = 3, AROUND = 4 * (ROUND + 1) };
+
+static void corner(int i, float wide, float high, float r, float at[2], float normal[2])
+{
+    int k = i / (ROUND + 1) % 4;
+    float t = ((float)k + (float)(i % (ROUND + 1)) / ROUND) * SDL_PI_F / 2;
+    normal[0] = cosf(t), normal[1] = sinf(t);
+    at[0] = (k == 0 || k == 3 ? 1.0f : -1.0f) * (wide - r) + r * normal[0];
+    at[1] = (k < 2 ? 1.0f : -1.0f) * (high - r) + r * normal[1];
+}
+
+static void lid(Verts *to, const Vert ring[AROUND], Vec3 normal)
+{
+    for (int i = 1; i < AROUND - 1; ++i) {
+        Vert v[3] = {ring[0], ring[i], ring[i + 1]};
+        for (int k = 0; k < 3; ++k) v[k].normal = normal, put(to, v[k]);
     }
+}
+
+/* A place on the way of a bar. WIDE and HIGH are half of its size there, UP is
+ * where its height goes. */
+typedef struct { Vec3 at, up; float wide, high; } Knot;
+
+static void bar(Verts *to, const Knot *knots, int count, float round, Vec3 colour)
+{
+    Vert last[AROUND];
+    for (int i = 0; i < count; ++i) {
+        const Knot *k = &knots[i];
+        Vec3 along = unit(plus(knots[i < count - 1 ? i + 1 : i].at, knots[i ? i - 1 : i].at, -1));
+        Vec3 side = unit(cross(along, k->up)), up = cross(side, along);
+        Vert now[AROUND];
+        for (int j = 0; j < AROUND; ++j) {
+            float at[2], n[2];
+            corner(j, k->wide, k->high, fminf(round, fminf(k->wide, k->high)), at, n);
+            now[j] = (Vert){plus(plus(k->at, side, at[0]), up, at[1]),
+                            plus(plus(vec(0, 0, 0), side, n[0]), up, n[1]), -1, 0, colour};
+        }
+        for (int j = 0; i && j < AROUND; ++j) {
+            int next = (j + 1) % AROUND;
+            put_quad(to, last[j], last[next], now[next], now[j]);
+        }
+        if (i == 0) lid(to, now, plus(vec(0, 0, 0), along, -1));
+        if (i == count - 1) lid(to, now, along);
+        memcpy(last, now, sizeof last);
+    }
+}
+
+/* A box with round edges. */
+static void soft_box(Verts *to, float x0, float y0, float z0, float x1, float y1, float z1, float r,
+                     Vec3 colour)
+{
+    float wide = fabsf(x1 - x0) / 2, high = fabsf(y1 - y0) / 2, deep = fabsf(z1 - z0) / 2;
+    Vec3 middle = {(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2};
+    Vert last[AROUND];
+    r = fminf(r, fminf(wide, fminf(high, deep)));
+    for (int i = 0; i < 2 * (ROUND + 1); ++i) {
+        bool front = i > ROUND;
+        float t = ((float)(i % (ROUND + 1)) / ROUND - (front ? 0 : 1)) * SDL_PI_F / 2;
+        float less = r * (1 - cosf(t)), z = (front ? 1.0f : -1.0f) * (deep - r) + r * sinf(t);
+        Vert now[AROUND];
+        for (int j = 0; j < AROUND; ++j) {
+            float at[2], n[2];
+            corner(j, wide - less, high - less, r - less, at, n);
+            now[j] = (Vert){plus(middle, vec(at[0], at[1], z), 1),
+                            vec(n[0] * cosf(t), n[1] * cosf(t), sinf(t)), -1, 0, colour};
+        }
+        for (int j = 0; i && j < AROUND; ++j) {
+            int next = (j + 1) % AROUND;
+            put_quad(to, last[j], last[next], now[next], now[j]);
+        }
+        if (i == 0) lid(to, now, vec(0, 0, -1));
+        if (i == 2 * ROUND + 1) lid(to, now, vec(0, 0, 1));
+        memcpy(last, now, sizeof last);
+    }
+}
+
+/* Turned on a lathe: how far along the axis, and the radius there. Edges of
+ * more than 40 degrees stay sharp. */
+static void turned_shape(Verts *to, Vec3 from, Vec3 axis, const float (*shape)[2], int count, int sides,
+                         Vec3 colour)
+{
+    float n[32][2];
+    axis = unit(axis);
+    Vec3 right = unit(cross(fabsf(axis.y) < 0.9f ? vec(0, 1, 0) : vec(1, 0, 0), axis));
+    Vec3 up = cross(axis, right);
+    count = SDL_min(count, 32);
+    for (int i = 0; i < count - 1; ++i) {
+        float along = shape[i + 1][0] - shape[i][0], out = shape[i + 1][1] - shape[i][1];
+        float far = fmaxf(hypotf(along, out), 1e-9f);
+        n[i][0] = -out / far, n[i][1] = along / far;
+    }
+    for (int i = 0; i < count - 1; ++i) {
+        float end[2][2];
+        for (int e = 0; e < 2; ++e) {
+            int k = SDL_clamp(i + (e ? 1 : -1), 0, count - 2);
+            bool smooth = n[i][0] * n[k][0] + n[i][1] * n[k][1] > 0.766f;
+            for (int d = 0; d < 2; ++d) end[e][d] = n[i][d] + (smooth ? n[k][d] : 0);
+        }
+        Vert last[2];
+        for (int j = 0; j <= sides; ++j) {
+            float t = 2 * SDL_PI_F * (float)j / (float)sides;
+            Vec3 out = plus(plus(vec(0, 0, 0), right, cosf(t)), up, sinf(t));
+            Vert now[2];
+            for (int e = 0; e < 2; ++e)
+                now[e] = (Vert){plus(plus(from, axis, shape[i + e][0]), out, shape[i + e][1]),
+                                unit(plus(plus(vec(0, 0, 0), axis, end[e][0]), out, end[e][1])), -1, 0, colour};
+            if (j) put_quad(to, last[0], now[0], now[1], last[1]);
+            memcpy(last, now, sizeof last);
+        }
+    }
+}
+
+static void bolt(Verts *to, Vec3 at, Vec3 out, float r, Vec3 colour)
+{
+    const float shape[][2] = {{-0.002f, r}, {r * 0.25f, r}, {r * 0.5f, r * 0.75f}, {r * 0.55f, 0}};
+    turned_shape(to, at, out, shape, 4, 8, colour);
+}
+
+/* STEPS places from each point to the next, on a smooth line. */
+static Vec3 on_curve(const Vec3 *p, int count, int steps, int i)
+{
+    int k = SDL_min(i / steps, count - 2);
+    float t = (float)(i - k * steps) / (float)steps, t2 = t * t, t3 = t2 * t;
+    const float w[4] = {(-t3 + 2 * t2 - t) / 2, (3 * t3 - 5 * t2 + 2) / 2, (-3 * t3 + 4 * t2 + t) / 2,
+                        (t3 - t2) / 2};
+    Vec3 at = {0, 0, 0};
+    for (int j = 0; j < 4; ++j) at = plus(at, p[SDL_clamp(k + j - 1, 0, count - 1)], w[j]);
+    return at;
+}
+
+/* A round tube on a smooth line. */
+static void tube(Verts *to, const Vec3 *p, int count, float r, Vec3 colour)
+{
+    enum { STEPS = 6 };
+    Knot knots[64];
+    int all = SDL_min((count - 1) * STEPS + 1, 64);
+    for (int i = 0; i < all; ++i) knots[i] = (Knot){on_curve(p, count, STEPS, i), {0.02f, 1, 0.03f}, r, r};
+    bar(to, knots, all, r, colour);
 }
 
 /* ---- The cockpit without instruments --------------------------------------- */
 
-static const Vec3 FRAME = {0.25f, 0.21f, 0.185f}, DARK = {0.13f, 0.13f, 0.135f};
+static const Vec3 FRAME = {0.25f, 0.21f, 0.185f}, DARK = {0.13f, 0.13f, 0.135f},
+                  SEAL = {0.055f, 0.055f, 0.058f}, BOLT = {0.33f, 0.29f, 0.26f};
 static const float SILL = -0.27f, HALF = 0.42f, CONSOLE = -0.50f, INNER = 0.25f, END = 0.57f,
                    FLOOR = -1.02f;
 
@@ -217,53 +364,141 @@ static Vec3 arch(float angle, float z, float lean, float high)
     return vec(HALF * cosf(angle), SILL + high * sinf(angle), z - lean * sinf(angle));
 }
 
-static void add_arch(Verts *to, float z, float lean, float high, float wide)
+static Vec3 arch_out(float angle, float high)
 {
-    enum { PARTS = 28 };
-    Vec3 before[4];
+    return unit(vec(cosf(angle) / HALF, sinf(angle) / high, 0));
+}
+
+/* A hoop of the frame. OUT is how far its middle is from the arch. */
+static void add_arch(Verts *to, float z, float lean, float high, float out, float wide, float thick,
+                     float round, Vec3 colour)
+{
+    enum { PARTS = 72 };
+    Knot knots[PARTS + 1];
     for (int i = 0; i <= PARTS; ++i) {
-        float a = SDL_PI_F * (float)i / PARTS;
-        Vec3 p = arch(a, z, lean, high), out = unit(vec(cosf(a), sinf(a), 0));
-        Vec3 along = unit(vec(0, -lean * sinf(a), 1)), now[4];
-        for (int k = 0; k < 4; ++k)
-            now[k] = plus(plus(p, along, k == 0 || k == 3 ? -wide : wide), out, k < 2 ? 0 : 0.035f);
-        if (i) block(to, before, now, FRAME);
-        memcpy(before, now, sizeof before);
+        float a = -0.04f + (SDL_PI_F + 0.08f) * (float)i / PARTS;
+        Vec3 up = arch_out(a, high);
+        knots[i] = (Knot){plus(arch(a, z, lean, high), up, out), up, wide, thick};
     }
+    bar(to, knots, PARTS + 1, round, colour);
+}
+
+/* The frame of the canopy, or of the glass in front of it, with its bolts. */
+static void add_hoop(Verts *to, float z, float lean, float high, float wide)
+{
+    add_arch(to, z, lean, high, 0.013f, wide, 0.013f, 0.007f, FRAME);
+    for (int i = 0; i < 21; ++i) {
+        float a = SDL_PI_F * (0.045f + 0.91f * (float)i / 20);
+        Vec3 out = arch_out(a, high);
+        bolt(to, arch(a, z, lean, high), plus(vec(0, 0, 0), out, -1), 0.0036f, BOLT);
+    }
+}
+
+static const Vec3 RAIL[] = {{0.42f, -0.27f, -0.92f}, {0.42f, -0.27f, -0.42f}, {0.42f, -0.27f, 0.08f},
+                            {0.419f, -0.27f, 0.55f}, {0.388f, -0.264f, 0.97f}, {0.225f, -0.22f, 1.45f}};
+
+/* Along the edge of the cockpit, moved by IN and DOWN. */
+static void add_side_rail(Verts *to, float side, float in, float down, float wide, float high, float round,
+                          Vec3 colour)
+{
+    enum { STEPS = 8, COUNT = 5 * STEPS + 1 };
+    Knot knots[COUNT];
+    for (int i = 0; i < COUNT; ++i) {
+        Vec3 at = on_curve(RAIL, 6, STEPS, i);
+        knots[i] = (Knot){{side * (at.x - in), at.y - down, at.z}, {0, 1, 0}, wide, high};
+    }
+    bar(to, knots, COUNT, round, colour);
 }
 
 static void add_canopy(Verts *to)
 {
-    const Vec3 up = {0, 1, 0};
-    add_arch(to, 0.62f, 0.20f, 0.60f, 0.022f);
-    add_arch(to, -0.85f, -0.10f, 0.62f, 0.04f);
+    enum { POST = 24 };
+    const float BOW = 0.62f, LEAN_BACK = 0.20f, HIGH = 0.60f;
+    /* The canopy closes behind the bow of the windscreen, with a seal between
+     * them. */
+    add_hoop(to, BOW, LEAN_BACK, HIGH, 0.017f);
+    add_arch(to, BOW - 0.021f, LEAN_BACK, HIGH, 0.018f, 0.008f, 0.013f, 0.003f, SEAL);
+    add_hoop(to, BOW - 0.042f, LEAN_BACK, HIGH, 0.014f);
+    add_arch(to, BOW + 0.006f, LEAN_BACK, HIGH, 0.036f, 0.026f, 0.006f, 0.003f, SEAL);
+    add_hoop(to, -0.85f, -0.10f, 0.62f, 0.036f);
+    add_arch(to, -0.81f, -0.10f, 0.62f, 0.022f, 0.008f, 0.013f, 0.003f, SEAL);
     for (int s = -1; s <= 1; s += 2) {
         float x = (float)s;
-        /* Posts of the flat pane in front, and the rails of the canopy. */
-        const Vec3 post[2] = {{x*0.17f, 0.285f, 0.440f}, {x*0.215f, -0.215f, 1.42f}};
-        const Vec3 rail[4] = {{x*HALF, SILL, -0.86f}, {x*HALF, SILL, 0.62f},
-                              {x*0.40f, SILL + 0.005f, 0.95f}, {x*0.225f, -0.22f, 1.44f}};
-        beam(to, post, 2, up, 0.016f, 0.02f, FRAME);
-        beam(to, rail, 4, up, 0.026f, 0.017f, FRAME);
+        /* Posts of the flat pane in front. They grow wider where they meet
+         * the bow and the nose. */
+        const Vec3 high = {x*0.1685f, 0.306f, 0.405f}, low = {x*0.215f, -0.225f, 1.43f};
+        const Vec3 up = unit(vec(x*0.35f, 1, 0.45f));
+        Knot post[POST + 1], seal[POST + 1];
+        for (int i = 0; i <= POST; ++i) {
+            float t = (float)i / POST, near = expf(-t * 11) + 0.7f * expf(-(1 - t) * 9);
+            Vec3 at = plus(plus(vec(0, 0, 0), high, 1 - t), low, t);
+            post[i] = (Knot){at, up, 0.0125f + 0.013f * near, 0.015f};
+            seal[i] = (Knot){plus(plus(at, up, 0.012f), plus(low, high, -1), 0.045f * (1 - t)), up,
+                             0.0170f + 0.012f * near, 0.005f};
+        }
+        bar(to, post, POST + 1, 0.007f, FRAME);
+        bar(to, seal, POST + 1, 0.003f, SEAL);
+        for (int i = 1; i < 9; ++i) {
+            float t = (float)i / 9;
+            Vec3 side = unit(cross(plus(low, high, -1), up)), down = unit(cross(plus(low, high, -1), side));
+            if (down.y > 0) down = plus(vec(0, 0, 0), down, -1);
+            bolt(to, plus(plus(plus(vec(0, 0, 0), high, 1 - t), low, t), down, 0.0158f), down, 0.0032f, BOLT);
+        }
+        /* The rail of the canopy, its seal, and the sill with the hooks. */
+        add_side_rail(to, x, 0, 0, 0.025f, 0.017f, 0.009f, FRAME);
+        add_side_rail(to, x, -0.003f, 0.021f, 0.021f, 0.006f, 0.003f, SEAL);
+        add_side_rail(to, x, -0.004f, 0.036f, 0.030f, 0.011f, 0.007f, grey(0.30f));
+        for (int i = 0; i < 4; ++i) {
+            float z = -0.62f + 0.33f * (float)i;
+            soft_box(to, x*0.386f, SILL - 0.052f, z - 0.021f, x*0.41f, SILL - 0.022f, z + 0.021f, 0.004f, grey(0.36f));
+            soft_box(to, x*0.383f, SILL - 0.040f, z - 0.008f, x*0.40f, SILL - 0.004f, z + 0.008f, 0.003f, grey(0.48f));
+        }
+        for (int i = 0; i < 14; ++i)
+            bolt(to, vec(x*0.395f, SILL, -0.72f + 0.095f * (float)i), vec(-x, 0, 0), 0.0032f, BOLT);
+        /* Feet of the bow. */
+        soft_box(to, x*0.394f, SILL - 0.012f, BOW - 0.075f, x*0.446f, SILL + 0.030f, BOW + 0.030f, 0.009f, FRAME);
+        for (int k = 0; k < 2; ++k)
+            bolt(to, vec(x*0.394f, SILL + 0.013f, BOW - 0.055f + 0.065f * (float)k), vec(-x, 0, 0), 0.005f, BOLT);
         /* Handles on the bow. */
-        cone(to, vec(x*0.405f, -0.17f, 0.565f), vec(x*0.385f, -0.05f, 0.53f), 0.008f, 0.008f, 8, DARK);
-        /* Walls. */
-        flat(to, vec(x*HALF, SILL, -0.86f), vec(x*HALF, SILL, 0.95f),
-             vec(x*0.44f, CONSOLE - 0.02f, 0.95f), vec(x*0.44f, CONSOLE - 0.02f, -0.86f), grey(0.27f));
-        flat(to, vec(x*0.44f, CONSOLE, 0.40f), vec(x*0.44f, CONSOLE, 0.95f),
-             vec(x*0.44f, FLOOR, 0.95f), vec(x*0.44f, FLOOR, 0.40f), grey(0.20f));
-        flat(to, vec(x*HALF, SILL, 0.95f), vec(x*0.225f, -0.22f, 1.44f),
-             vec(x*0.225f, FLOOR, 1.44f), vec(x*0.44f, FLOOR, 0.95f), grey(0.16f));
+        Vec3 grip[7];
+        for (int i = 0; i < 7; ++i) {
+            static const float in[7] = {-0.004f, 0.016f, 0.023f, 0.024f, 0.023f, 0.016f, -0.004f};
+            float a = 0.17f + 0.045f * (float)i;
+            Vec3 at = plus(arch(a, BOW - 0.042f, LEAN_BACK, HIGH), arch_out(a, HIGH), -in[i]);
+            grip[i] = vec(at.x * x, at.y, at.z);
+        }
+        tube(to, grip, 7, 0.0065f, DARK);
+        /* Walls, darker to the floor. */
+        shade(to, vec(x*0.425f, SILL - 0.04f, -0.88f), vec(x*0.425f, SILL - 0.04f, 0.95f),
+              vec(x*0.44f, CONSOLE - 0.02f, 0.95f), vec(x*0.44f, CONSOLE - 0.02f, -0.88f),
+              grey(0.28f), grey(0.19f));
+        shade(to, vec(x*0.44f, CONSOLE, 0.40f), vec(x*0.44f, CONSOLE, 0.95f),
+              vec(x*0.44f, FLOOR, 0.95f), vec(x*0.44f, FLOOR, 0.40f), grey(0.19f), grey(0.10f));
+        shade(to, vec(x*0.425f, SILL - 0.02f, 0.93f), vec(x*0.225f, -0.23f, 1.44f),
+              vec(x*0.225f, FLOOR, 1.44f), vec(x*0.44f, FLOOR, 0.95f), grey(0.16f), grey(0.09f));
         for (int i = 0; i < 5; ++i) {
             float z = -0.60f + 0.30f * (float)i;
-            box(to, x*0.425f, SILL - 0.01f, z - 0.01f, x*0.442f, CONSOLE, z + 0.01f, grey(0.31f));
+            soft_box(to, x*0.416f, CONSOLE - 0.01f, z - 0.011f, x*0.45f, SILL - 0.035f, z + 0.011f, 0.004f, grey(0.30f));
+            for (int k = 0; k < 2; ++k)
+                bolt(to, vec(x*0.416f, CONSOLE + 0.03f + 0.13f * (float)k, z), vec(-x, 0, 0), 0.003f, grey(0.42f));
+            /* Clamps of the cables. */
+            soft_box(to, x*0.396f, -0.376f, z - 0.006f, x*0.420f, -0.332f, z + 0.006f, 0.004f, grey(0.38f));
         }
-        cone(to, vec(x*0.405f, -0.33f, -0.80f), vec(x*0.405f, -0.33f, 0.72f), 0.008f, 0.008f, 8,
-             grey(0.18f));
+        /* Cables sag between the clamps. */
+        for (int k = 0; k < 2; ++k) {
+            Vec3 cable[10];
+            for (int i = 0; i < 10; ++i)
+                cable[i] = vec(x*0.407f, (k ? -0.364f : -0.345f) - (i & 1 ? 0 : 0.004f + 0.003f * (float)k),
+                               -0.75f + 0.15f * (float)i);
+            tube(to, cable, 10, k ? 0.006f : 0.0085f, grey(k ? 0.10f : 0.15f));
+        }
     }
-    /* The deck below the windscreen. */
+    /* The deck below the windscreen, and the lower frame of its flat pane. */
     flat(to, vec(-0.26f, -0.24f, 0.93f), vec(0.26f, -0.24f, 0.93f),
          vec(0.225f, -0.23f, 1.44f), vec(-0.225f, -0.23f, 1.44f), DARK);
+    const Knot nose[2] = {{{-0.23f, -0.222f, 1.44f}, {0, 1, 0}, 0.018f, 0.014f},
+                          {{0.23f, -0.222f, 1.44f}, {0, 1, 0}, 0.018f, 0.014f}};
+    bar(to, nose, 2, 0.008f, FRAME);
 }
 
 static void knob(Verts *to, float x, float y, float z, float r)
@@ -293,33 +528,36 @@ static void add_consoles(Verts *to)
         float x = (float)s;
         flat(to, vec(x*INNER, CONSOLE, -0.45f), vec(x*0.44f, CONSOLE, -0.45f),
              vec(x*0.44f, CONSOLE, END), vec(x*INNER, CONSOLE, END), grey(0.36f));
-        flat(to, vec(x*INNER, CONSOLE, -0.45f), vec(x*INNER, CONSOLE, END),
-             vec(x*INNER, FLOOR, END), vec(x*INNER, FLOOR, -0.45f), grey(0.25f));
-        /* Under the panel, below what the pilot sees of it. */
-        flat(to, vec(x*INNER, CONSOLE, END), vec(x*0.44f, CONSOLE, END),
-             vec(x*0.44f, -0.70f, 0.72f), vec(x*INNER, -0.70f, 0.72f), grey(0.30f));
-        beam(to, (const Vec3[2]){{x*INNER, CONSOLE, -0.45f}, {x*INNER, CONSOLE, END}}, 2,
-             vec(0, 1, 0), 0.006f, 0.005f, grey(0.46f));
+        shade(to, vec(x*INNER, CONSOLE, -0.45f), vec(x*INNER, CONSOLE, END),
+              vec(x*INNER, FLOOR, END), vec(x*INNER, FLOOR, -0.45f), grey(0.25f), grey(0.12f));
+        /* The end in front, below the panel. */
+        shade(to, vec(x*INNER, CONSOLE, END), vec(x*0.44f, CONSOLE, END),
+              vec(x*0.44f, FLOOR, END), vec(x*INNER, FLOOR, END), grey(0.20f), grey(0.10f));
+        const Knot edge[5] = {{{x*INNER, CONSOLE, -0.45f}, {0, 1, 0}, 0.007f, 0.006f},
+                              {{x*INNER, CONSOLE, END - 0.012f}, {0, 1, 0}, 0.007f, 0.006f},
+                              {{x*(INNER + 0.004f), CONSOLE, END - 0.003f}, {0, 1, 0}, 0.007f, 0.006f},
+                              {{x*(INNER + 0.013f), CONSOLE, END}, {0, 1, 0}, 0.007f, 0.006f},
+                              {{x*0.44f, CONSOLE, END}, {0, 1, 0}, 0.007f, 0.006f}};
+        bar(to, edge, 5, 0.005f, grey(0.42f));
     }
     for (size_t i = 0; i < SDL_arraysize(plates); ++i) {
         float x0 = 0.268f, x1 = 0.418f, side = plates[i].side;
         float z0 = plates[i].z0, z1 = plates[i].z1, top = CONSOLE + 0.006f;
-        box(to, side * x0, CONSOLE, z0, side * x1, top, z1, grey(0.23f));
+        soft_box(to, side * x0, CONSOLE - 0.002f, z0, side * x1, top, z1, 0.0025f, grey(0.23f));
         for (int k = 0; k < 4; ++k)
-            cone(to, vec(side * (k & 1 ? x0 + 0.007f : x1 - 0.007f), top, k & 2 ? z0 + 0.007f : z1 - 0.007f),
-                 vec(side * (k & 1 ? x0 + 0.007f : x1 - 0.007f), top + 0.0015f,
-                     k & 2 ? z0 + 0.007f : z1 - 0.007f), 0.0035f, 0.003f, 8, grey(0.5f));
+            bolt(to, vec(side * (k & 1 ? x0 + 0.007f : x1 - 0.007f), top, k & 2 ? z0 + 0.007f : z1 - 0.007f),
+                 vec(0, 1, 0), 0.0035f, grey(0.5f));
         for (int k = 0; k < 12; ++k) {
             float x = side * (x0 + (x1 - x0) * (0.16f + 0.227f * (float)(k % 4)));
             float z = z1 - (z1 - z0) * (0.2f + 0.3f * (float)(k / 4));
             if (plates[i].what[k] == 'k') knob(to, x, top, z, 0.0085f);
             else if (plates[i].what[k] == 't') toggle(to, x, top, z, (k * 7 + (int)i) % 3 != 0);
-            else box(to, x - 0.011f, top, z - 0.007f, x + 0.011f, top + 0.004f, z + 0.007f,
-                     (k + i) % 3 ? grey(0.12f) : vec(0.32f, 0.10f, 0.09f));
+            else soft_box(to, x - 0.011f, top - 0.001f, z - 0.007f, x + 0.011f, top + 0.004f, z + 0.007f, 0.0015f,
+                          (k + i) % 3 ? grey(0.12f) : vec(0.32f, 0.10f, 0.09f));
         }
     }
     /* Throttles. */
-    box(to, -0.418f, CONSOLE, 0.13f, -0.268f, CONSOLE + 0.03f, 0.42f, grey(0.20f));
+    soft_box(to, -0.418f, CONSOLE - 0.01f, 0.13f, -0.268f, CONSOLE + 0.03f, 0.42f, 0.008f, grey(0.20f));
     for (int k = 0; k < 2; ++k) {
         float x = -0.325f - 0.034f * (float)k;
         box(to, x - 0.004f, CONSOLE + 0.03f, 0.15f, x + 0.004f, CONSOLE + 0.031f, 0.40f, grey(0.05f));
@@ -332,21 +570,35 @@ static void add_stick_and_seat(Verts *to)
 {
     flat(to, vec(-0.44f, FLOOR, -0.9f), vec(0.44f, FLOOR, -0.9f), vec(0.44f, FLOOR, 1.44f),
          vec(-0.44f, FLOOR, 1.44f), grey(0.17f));
-    flat(to, vec(-0.45f, FLOOR, 1.42f), vec(0.45f, FLOOR, 1.42f), vec(0.45f, -0.23f, 1.42f),
-         vec(-0.45f, -0.23f, 1.42f), grey(0.10f));
+    flat(to, vec(-0.45f, FLOOR, 1.42f), vec(0.45f, FLOOR, 1.42f), vec(0.45f, -0.32f, 1.42f),
+         vec(-0.45f, -0.32f, 1.42f), grey(0.09f));
+    flat(to, vec(-0.225f, -0.32f, 1.42f), vec(0.225f, -0.32f, 1.42f), vec(0.225f, -0.23f, 1.42f),
+         vec(-0.225f, -0.23f, 1.42f), grey(0.09f));
     for (int s = -1; s <= 1; s += 2)
         flat(to, vec((float)s * 0.45f, FLOOR, 0.68f), vec((float)s * 0.45f, FLOOR, 1.44f),
-             vec((float)s * 0.45f, -0.23f, 1.44f), vec((float)s * 0.45f, -0.23f, 0.68f), grey(0.13f));
+             vec((float)s * 0.45f, -0.32f, 1.44f), vec((float)s * 0.45f, -0.32f, 0.68f), grey(0.13f));
     /* Behind the seat. */
-    box(to, -0.44f, FLOOR, -0.87f, 0.44f, SILL - 0.05f, -0.46f, grey(0.20f));
+    soft_box(to, -0.44f, FLOOR, -0.87f, 0.44f, SILL - 0.05f, -0.46f, 0.02f, grey(0.20f));
     for (int s = -1; s <= 1; s += 2) {
         float x = (float)s;
         /* Sides of the seat with their handles. */
-        box(to, x*0.205f, -0.80f, -0.34f, x*0.235f, -0.585f, 0.16f, grey(0.24f));
-        cone(to, vec(x*0.22f, -0.59f, 0.10f), vec(x*0.22f, -0.54f, 0.155f), 0.009f, 0.009f, 10,
-             vec(0.75f, 0.62f, 0.08f));
+        soft_box(to, x*0.205f, -0.82f, -0.34f, x*0.235f, -0.585f, 0.16f, 0.010f, grey(0.24f));
+        const Vec3 handle[4] = {{x*0.22f, -0.60f, 0.085f}, {x*0.22f, -0.565f, 0.105f},
+                                {x*0.22f, -0.545f, 0.135f}, {x*0.22f, -0.585f, 0.150f}};
+        tube(to, handle, 4, 0.007f, vec(0.75f, 0.62f, 0.08f));
+        /* Belts over the edge of the cushion. */
+        const Knot belt[5] = {{{x*0.19f, -0.66f, -0.22f}, {0, 1, 0}, 0.021f, 0.003f},
+                              {{x*0.165f, -0.652f, -0.12f}, {0, 1, 0}, 0.021f, 0.003f},
+                              {{x*0.13f, -0.644f, -0.02f}, {0, 1, 0}, 0.021f, 0.003f},
+                              {{x*0.10f, -0.646f, 0.06f}, {0, 1, 0}, 0.021f, 0.003f},
+                              {{x*0.09f, -0.656f, 0.10f}, {0, 1, 0}, 0.021f, 0.003f}};
+        bar(to, belt, 5, 0.002f, grey(0.30f));
+        soft_box(to, x*0.065f, -0.66f, 0.085f, x*0.115f, -0.642f, 0.125f, 0.004f, grey(0.50f));
     }
-    box(to, -0.205f, -0.78f, -0.30f, 0.205f, -0.66f, 0.17f, SEAT);
+    /* The cushion has a seam in the middle. */
+    soft_box(to, -0.205f, -0.78f, -0.30f, -0.001f, -0.65f, 0.17f, 0.022f, SEAT);
+    soft_box(to, 0.001f, -0.78f, -0.30f, 0.205f, -0.65f, 0.17f, 0.022f, SEAT);
+    soft_box(to, -0.20f, -0.79f, -0.30f, 0.20f, -0.675f, 0.155f, 0.02f, plus(vec(0, 0, 0), SEAT, 0.7f));
 }
 
 /* Turned to the left and back, in radians. */
@@ -358,43 +610,68 @@ static Vec3 lean(Vec3 a, float side, float back)
     return vec(a.x * c - a.y * s, a.y * c + a.x * s, a.z);
 }
 
-/* What the pilot moves: throttles, pedals and the stick. Each from -1 to 1. */
-static void add_held(Verts *to, const float held[VR_CONTROLS])
+static const Vec3 PIVOT = {0, -1.00f, 0.47f};           /* of the stick, on the floor */
+
+/* What the pilot moves, one after the other, as it stands at 0. BEGIN gets the
+ * first vertex of each, and the end. */
+static void add_held(Verts *to, int begin[PARTS_HELD + 1])
 {
     for (int k = 0; k < 2; ++k) {
         /* The outer one is the left one. */
-        float x = -0.325f - 0.034f * (float)(1 - k), z = 0.27f + 0.082f * held[CONTROL_THROTTLE_LEFT + k];
-        cone(to, vec(x, CONSOLE + 0.02f, z), vec(x, CONSOLE + 0.10f, z + 0.02f), 0.005f, 0.005f, 8, grey(0.5f));
-        const Vec3 low[4] = {{x-0.014f, CONSOLE+0.095f, z-0.008f}, {x+0.014f, CONSOLE+0.095f, z-0.008f},
-                             {x+0.014f, CONSOLE+0.095f, z+0.048f}, {x-0.014f, CONSOLE+0.095f, z+0.048f}};
-        const Vec3 high[4] = {{x-0.012f, CONSOLE+0.150f, z+0.010f}, {x+0.012f, CONSOLE+0.150f, z+0.010f},
-                              {x+0.012f, CONSOLE+0.142f, z+0.055f}, {x-0.012f, CONSOLE+0.142f, z+0.055f}};
-        block(to, low, high, grey(0.15f));
+        const float x = -0.325f - 0.034f * (float)(1 - k), z = 0.27f;
+        begin[PART_THROTTLES + k] = to->count;
+        const Vec3 arm[3] = {{x, CONSOLE + 0.015f, z}, {x, CONSOLE + 0.06f, z + 0.010f}, {x, CONSOLE + 0.105f, z + 0.024f}};
+        tube(to, arm, 3, 0.0052f, grey(0.5f));
+        int first = to->count;
+        soft_box(to, x - 0.0145f, -0.028f, -0.026f, x + 0.0145f, 0.030f, 0.026f, 0.010f, grey(0.15f));
+        soft_box(to, x - 0.0125f, -0.030f, -0.018f, x + 0.0125f, 0.039f, 0.012f, 0.009f, grey(0.17f));
+        for (int i = 0; i < 2; ++i)
+            bolt(to, vec(x - 0.0145f, 0.012f - 0.022f * (float)i, 0.002f), vec(-1, 0, 0), 0.0055f, grey(0.32f));
+        for (int i = first; i < to->count && !to->full; ++i) {
+            to->data[i].at = plus(vec(0, CONSOLE + 0.122f, z + 0.030f), lean(to->data[i].at, 0, -0.25f), 1);
+            to->data[i].normal = lean(to->data[i].normal, 0, -0.25f);
+        }
     }
-    for (int s = -1; s <= 1; s += 2) {
-        float x = (float)s, z = -0.05f * held[CONTROL_RUDDER] * x;
-        box(to, x*0.07f, -0.90f, 1.02f + z, x*0.17f, -0.76f, 1.04f + z, grey(0.22f));
-        cone(to, vec(x*0.12f, -0.83f, 1.03f + z), vec(x*0.12f, -0.70f, 1.35f), 0.01f, 0.01f, 8, grey(0.25f));
+    for (int k = 0; k < 2; ++k) {
+        const float x = k ? 1 : -1, z = 1.03f;
+        begin[PART_PEDALS + k] = to->count;
+        soft_box(to, x*0.07f, -0.92f, z - 0.01f, x*0.17f, -0.77f, z + 0.015f, 0.010f, grey(0.17f));
+        for (int i = 0; i < 4; ++i)
+            soft_box(to, x*0.08f, -0.905f + 0.034f * (float)i, z - 0.017f, x*0.16f, -0.891f + 0.034f * (float)i,
+                     z, 0.004f, grey(0.12f));
+        cone(to, vec(x*0.12f, -0.83f, z), vec(x*0.12f, -0.70f, 1.35f), 0.01f, 0.01f, 10, grey(0.20f));
     }
-    /* Stick: the column and the grip, which leans forward, turn on the floor. */
-    int first = to->count;
-    cone(to, vec(0, FLOOR + 0.10f, 0.47f), vec(0, -0.60f, 0.40f), 0.016f, 0.014f, 14, grey(0.33f));
-    cone(to, vec(0, -0.605f, 0.40f), vec(0, -0.590f, 0.40f), 0.028f, 0.024f, 16, grey(0.12f));
-    cone(to, vec(0, -0.590f, 0.40f), vec(0, -0.490f, 0.415f), 0.017f, 0.020f, 16, grey(0.14f));
-    cone(to, vec(0, -0.495f, 0.413f), vec(0, -0.465f, 0.405f), 0.024f, 0.021f, 16, grey(0.17f));
+    begin[PART_STICK] = to->count;
+    static const float column[][2] = {{0, 0.017f}, {0.28f, 0.0145f}, {0.31f, 0.0145f}, {0.31f, 0.020f}, {0.322f, 0.022f},
+                                      {0.334f, 0.020f}, {0.334f, 0}};
+    static const float hand[][2] = {{0, 0.024f}, {0.006f, 0.029f}, {0.013f, 0.028f}, {0.020f, 0.0185f}, {0.045f, 0.0175f},
+                                    {0.070f, 0.0195f}, {0.090f, 0.0190f}, {0.104f, 0.0200f}, {0.116f, 0.0235f},
+                                    {0.128f, 0.0245f}, {0.136f, 0.0225f}, {0.141f, 0.017f}, {0.142f, 0}};
+    turned_shape(to, vec(0, FLOOR + 0.10f, 0.47f), vec(0, 0.32f, -0.07f), column, 7, 24, grey(0.33f));
+    turned_shape(to, vec(0, -0.607f, 0.40f), vec(0, 1, 0.10f), hand, 13, 32, grey(0.14f));
+    /* Trigger and buttons. */
+    soft_box(to, -0.005f, -0.515f, 0.425f, 0.005f, -0.488f, 0.442f, 0.004f, grey(0.30f));
+    bolt(to, vec(-0.021f, -0.495f, 0.408f), vec(-1, 0.2f, -0.3f), 0.005f, grey(0.45f));
     cone(to, vec(0.008f, -0.466f, 0.402f), vec(0.008f, -0.458f, 0.399f), 0.005f, 0.006f, 10,
          vec(0.62f, 0.10f, 0.08f));
     cone(to, vec(-0.009f, -0.466f, 0.402f), vec(-0.009f, -0.459f, 0.399f), 0.006f, 0.005f, 10,
          grey(0.6f));
-    const Vec3 pivot = {0, FLOOR + 0.02f, 0.47f};
-    const float side = 0.20f * held[CONTROL_ROLL], back = 0.17f * held[CONTROL_PITCH];
-    for (int i = first; i < to->count && !to->full; ++i) {
-        to->data[i].at = plus(pivot, lean(plus(to->data[i].at, pivot, -1), side, back), 1);
-        to->data[i].normal = lean(to->data[i].normal, side, back);
+    begin[PARTS_HELD] = to->count;
+}
+
+/* The boot goes from the floor to the stick. */
+static void add_boot(Verts *to, float side, float back)
+{
+    enum { FOLDS = 12 };
+    const Vec3 foot = {0, FLOOR, 0.47f};
+    Vec3 way = plus(plus(PIVOT, lean(vec(0, 0.10f, 0), side, back), 1), foot, -1);
+    float folds[FOLDS][2], tall = sqrtf(way.x * way.x + way.y * way.y + way.z * way.z);
+    for (int i = 0; i < FOLDS; ++i) {
+        float t = (float)i / (FOLDS - 1);
+        folds[i][0] = tall * t;
+        folds[i][1] = 0.078f - 0.052f * t + (i & 1 ? 0.0045f : -0.002f);
     }
-    /* Its boot stays on the floor. */
-    Vec3 top = plus(pivot, lean(vec(0, 0.10f, 0), side, back), 1);
-    cone(to, vec(0, FLOOR, 0.47f), top, 0.075f, 0.03f, 20, DARK);
+    turned_shape(to, foot, way, folds, FOLDS, 20, DARK);
 }
 
 /* The back of the seat. The game's view to the rear leaves it out, as it would
@@ -403,11 +680,24 @@ static void add_seat_back(Verts *to)
 {
     for (int s = -1; s <= 1; s += 2) {
         float x = (float)s;
-        box(to, x*0.15f, -0.55f, -0.40f, x*0.20f, 0.10f, -0.33f, grey(0.24f));
+        /* Rails, wings of the head rest and the belts for the shoulders. */
+        soft_box(to, x*0.175f, -0.80f, -0.455f, x*0.225f, 0.17f, -0.40f, 0.008f, grey(0.24f));
+        for (int i = 0; i < 9; ++i)
+            bolt(to, vec(x*0.20f, -0.52f + 0.08f * (float)i, -0.40f), vec(0, 0, 1), 0.005f, grey(0.40f));
+        soft_box(to, x*0.115f, -0.05f, -0.40f, x*0.165f, 0.15f, -0.27f, 0.016f, grey(0.20f));
+        const Knot belt[5] = {{{x*0.07f, -0.03f, -0.255f}, {0, 0.3f, 1}, 0.021f, 0.003f},
+                              {{x*0.075f, -0.10f, -0.262f}, {0, 0, 1}, 0.021f, 0.003f},
+                              {{x*0.09f, -0.25f, -0.265f}, {0, 0, 1}, 0.021f, 0.003f},
+                              {{x*0.115f, -0.42f, -0.268f}, {0, 0, 1}, 0.021f, 0.003f},
+                              {{x*0.14f, -0.60f, -0.272f}, {0, 0, 1}, 0.021f, 0.003f}};
+        bar(to, belt, 5, 0.002f, grey(0.32f));
+        soft_box(to, x*0.063f, -0.29f, -0.27f, x*0.117f, -0.25f, -0.255f, 0.004f, grey(0.52f));
     }
-    box(to, -0.205f, -0.70f, -0.38f, 0.205f, -0.08f, -0.30f, SEAT);
-    box(to, -0.12f, -0.09f, -0.37f, 0.12f, 0.16f, -0.24f, DARK);
-    box(to, -0.24f, -0.80f, -0.46f, 0.24f, 0.24f, -0.38f, grey(0.24f));
+    soft_box(to, -0.19f, -0.72f, -0.40f, 0.19f, -0.42f, -0.27f, 0.035f, SEAT);
+    soft_box(to, -0.185f, -0.43f, -0.40f, 0.185f, -0.11f, -0.27f, 0.035f, SEAT);
+    soft_box(to, -0.105f, -0.075f, -0.38f, 0.105f, 0.135f, -0.255f, 0.030f, DARK);
+    soft_box(to, -0.16f, -0.80f, -0.45f, 0.16f, 0.20f, -0.37f, 0.014f, grey(0.21f));
+    soft_box(to, -0.13f, 0.16f, -0.47f, 0.13f, 0.225f, -0.36f, 0.020f, grey(0.26f));
 }
 
 /* ---- The instrument panel -------------------------------------------------- */
@@ -423,23 +713,8 @@ static const struct { float x, y, w, h, depth; } parts[] = {
     {778, 932, 52, 0, 7}, {883, 932, 52, 0, 7}, {991.5f, 932, 52, 0, 7}, {1096.5f, 932, 52, 0, 7},
     {778, 1037, 52, 0, 7}, {883, 1037, 52, 0, 7}, {778, 1141.5f, 52, 0, 7}, {883, 1141.5f, 52, 0, 7},
     /* Knobs and round buttons. */
-    {265.5f, 425, 22, 0, -9}, {98, 582, 17, 0, -4}, {551.5f, 1106, 22, 0, -8},
+    {265.5f, 425, 22, 0, -9}, {551.5f, 1106, 22, 0, -8},
     {369.5f, 937.5f, 8.5f, 12, -3},
-    /* Handles, buttons and lamps. */
-    {401.3f, 419, 67.5f, 28, -12}, {581.5f, 419, 68, 28, -12}, {764, 416.5f, 67.5f, 28, -12},
-    {47, 667, 19.5f, 20, -4}, {93, 667, 19.5f, 20, -4}, {139, 667, 19.5f, 20, -4},
-    {185, 667, 19.5f, 20, -4}, {231, 667, 19.5f, 20, -4},
-    {510, 529, 19.5f, 19.5f, -4}, {551, 529, 19.5f, 19.5f, -4}, {592, 529, 19.5f, 19.5f, -4},
-    {633, 529, 19.5f, 19.5f, -4}, {674, 529, 19.5f, 19.5f, -4},
-    {510, 582.5f, 19.5f, 19.5f, -4}, {551, 582.5f, 19.5f, 19.5f, -4}, {592, 582.5f, 19.5f, 19.5f, -4},
-    {633, 582.5f, 19.5f, 19.5f, -4}, {674, 582.5f, 19.5f, 19.5f, -4},
-    {373.3f, 463, 38.5f, 15.5f, -3}, {457.3f, 463, 38.5f, 15.5f, -3},
-    {713.3f, 463.3f, 38, 15.5f, -3}, {797, 463.3f, 38, 15.5f, -3}, {261, 490.5f, 13, 15, -3},
-    {960.3f, 541, 39, 16.5f, -3}, {1044.3f, 541, 38.5f, 16.5f, -3},
-    {960.3f, 584.5f, 39, 16.5f, -3}, {1044.3f, 584.5f, 38.5f, 16.5f, -3},
-    {180, 955, 25, 25.5f, -3}, {237, 955, 25, 25.5f, -3}, {294, 955, 25, 25.5f, -3},
-    {46, 1058, 26, 26, -3}, {102, 1058, 26, 26, -3}, {158, 1058, 26, 26, -3}, {214, 1058, 26, 26, -3},
-    {270, 1058, 26, 26, -3}, {326, 1058, 26, 26, -3}, {382, 1058, 26, 26, -3}, {438, 1058, 26, 26, -3},
 };
 /* Ribbed wheels: middle, and half of the height. */
 static const float WHEELS[][3] = {
@@ -1346,6 +1621,377 @@ static void add_counters(Verts *to, const Panel *p, const struct CockpitGl *c)
     }
 }
 
+/* ---- Lamps, buttons and labels --------------------------------------------- */
+
+/* As the digits. */
+static const signed char LETTERS[][36] = {
+#define END 99, 99
+#define UP 98, 98
+    ['A' - 'A'] = {-4,6, -4,-2, -2,-6, 2,-6, 4,-2, 4,6, UP, -4,1, 4,1, END},
+    ['B' - 'A'] = {-4,0, 3,0, 4,2, 4,4, 3,6, -4,6, -4,-6, 3,-6, 4,-4, 4,-2, 3,0, END},
+    ['C' - 'A'] = {4,-4, 3,-6, -3,-6, -4,-4, -4,4, -3,6, 3,6, 4,4, END},
+    ['D' - 'A'] = {-4,-6, 2,-6, 4,-4, 4,4, 2,6, -4,6, -4,-6, END},
+    ['E' - 'A'] = {4,-6, -4,-6, -4,6, 4,6, UP, -4,0, 2,0, END},
+    ['F' - 'A'] = {4,-6, -4,-6, -4,6, UP, -4,0, 2,0, END},
+    ['G' - 'A'] = {4,-4, 3,-6, -3,-6, -4,-4, -4,4, -3,6, 3,6, 4,4, 4,1, 1,1, END},
+    ['H' - 'A'] = {-4,-6, -4,6, UP, 4,-6, 4,6, UP, -4,0, 4,0, END},
+    ['I' - 'A'] = {0,-6, 0,6, UP, -2,-6, 2,-6, UP, -2,6, 2,6, END},
+    ['K' - 'A'] = {-4,-6, -4,6, UP, 4,-6, -4,1, UP, -1,-1, 4,6, END},
+    ['L' - 'A'] = {-4,-6, -4,6, 4,6, END},
+    ['M' - 'A'] = {-4,6, -4,-6, 0,0, 4,-6, 4,6, END},
+    ['N' - 'A'] = {-4,6, -4,-6, 4,6, 4,-6, END},
+    ['O' - 'A'] = {-3,-6, 3,-6, 4,-4, 4,4, 3,6, -3,6, -4,4, -4,-4, -3,-6, END},
+    ['P' - 'A'] = {-4,6, -4,-6, 3,-6, 4,-4, 4,-1, 3,1, -4,1, END},
+    ['R' - 'A'] = {-4,6, -4,-6, 3,-6, 4,-4, 4,-2, 3,0, -4,0, UP, 0,0, 4,6, END},
+    ['S' - 'A'] = {4,-4, 3,-6, -3,-6, -4,-4, -4,-2, -3,0, 3,0, 4,2, 4,4, 3,6, -3,6, -4,4, END},
+    ['T' - 'A'] = {-4,-6, 4,-6, UP, 0,-6, 0,6, END},
+    ['U' - 'A'] = {-4,-6, -4,4, -3,6, 3,6, 4,4, 4,-6, END},
+    ['V' - 'A'] = {-4,-6, 0,6, 4,-6, END},
+    ['W' - 'A'] = {-4,-6, -2,6, 0,-1, 2,6, 4,-6, END},
+    ['Y' - 'A'] = {-4,-6, 0,0, 4,-6, UP, 0,0, 0,6, END},
+    ['J' - 'A'] = {END}, ['Q' - 'A'] = {END}, ['X' - 'A'] = {END}, ['Z' - 'A'] = {END},
+#undef END
+#undef UP
+};
+static const signed char SMALL_K[] = {-3,-6, -3,6, 98,98, 2,-2, -3,2, 98,98, -1,1, 3,6, 99,99};
+
+static const signed char BRACKETS[2][12] = {{2,-7, 0,-4, -1,0, 0,4, 2,7, 99,99}, {-2,-7, 0,-4, 1,0, 0,4, -2,7, 99,99}};
+
+/* The game's list. */
+static const char *const LABELS[] = {
+    "", "LAS", "EO", "IR", "HELL", "HVR", "M84L", "M83L", "M82L", "Mk84", "Mk83", "Mk82", "M82H", "AIM9L",
+    "HARM", "DUR", "ECM", "FUEL", "ROCK",
+};
+
+enum { GREEN, RED, BLUE };
+/* Off and on, and the text in each. */
+static const Vec3 LENS[3][2] = {{{0.098f, 0.165f, 0.098f}, {0.098f, 1, 0.098f}},
+                                {{0.231f, 0.098f, 0.098f}, {1, 0.098f, 0.098f}},
+                                {{0.192f, 0.192f, 0.192f}, {0.176f, 0.529f, 1}}};
+static const Vec3 WRITING[3][2] = {{{0.32f, 0.32f, 0.32f}, {0.05f, 0.05f, 0.05f}},
+                                   {{0.36f, 0.32f, 0.32f}, {1, 1, 1}},
+                                   {{0.36f, 0.36f, 0.36f}, {0.05f, 0.05f, 0.05f}}};
+
+/* Lamps in the order of vr_protocol.h up to the buttons: middle and half of the
+ * size with the frame, the frame and its brightness, one or two lines. */
+static const struct { float x, y, w, h, frame, level; int colour; const char *text[2]; float wide, high; } PANES[] = {
+    {373.3f, 463, 38.5f, 15.5f, 4, 0.30f, GREEN, {"GUN", "READY"}, 7.6f, 8},
+    {457.3f, 463, 38.5f, 15.5f, 4, 0.30f, GREEN, {"STEERING", "ENGAGED"}, 7.4f, 8},
+    {713.3f, 463.3f, 38, 15.5f, 4, 0.30f, RED, {"CAUTION", NULL}, 9.4f, 13},
+    {797, 463.3f, 38, 15.5f, 4, 0.30f, RED, {"STALL", NULL}, 11, 13},
+    {261, 490.5f, 13, 15, 3, 0.30f, RED, {"R", NULL}, 12, 14},
+    {97.5f, 582.5f, 18.5f, 0, 3, 0.60f, RED, {"MALF", NULL}, 6.8f, 10},
+    {960.3f, 541, 39, 16.5f, 4.5f, 0.80f, GREEN, {"AUTOPILOT", NULL}, 7.1f, 10},
+    {1044.3f, 541, 38.5f, 16.5f, 4.5f, 0.80f, GREEN, {"SAS", NULL}, 9.4f, 12},
+    {960.3f, 584.5f, 39, 16.5f, 4.5f, 0.80f, GREEN, {"ECM", NULL}, 9.4f, 12},
+    {1044.3f, 584.5f, 38.5f, 16.5f, 4.5f, 0.80f, GREEN, {"BRAKE", NULL}, 9, 12},
+};
+/* The middle of the first of five buttons, the next ones are STEP to the right. */
+static const struct { float x, y, step; int first, colour; const char *text[5]; } BUTTONS[] = {
+    {510, 529, 41, LAMP_RWR, RED, {"PWR", "TEST", "HOFF", "PRI", "GND"}},
+    {551 - 41, 582.5f, 41, LAMP_MFD, RED, {"PWR", "TEST", "DMG", "TV", "BRF"}},
+    {47, 667, 46, LAMP_HUD, GREEN, {"TAPE", "TACN", "BARO", "LADR", "NITE"}},
+};
+/* The first pane of a station, and the middle of its label. */
+static const float STATIONS[VR_STATIONS][4] = {
+    {22, 1036, 49.5f, 1006}, {78, 1036, 104.5f, 1006}, {134, 1036, 159.5f, 1006}, {190, 1036, 213.5f, 1006},
+    {157, 933, 184.5f, 903}, {214, 933, 240.5f, 903}, {271, 933, 294.5f, 903},
+    {246, 1036, 268.5f, 1006}, {302, 1036, 322.5f, 1006}, {358, 1036, 376.5f, 1006}, {414, 1036, 431.5f, 1006},
+};
+
+typedef struct { float x0, y0, x1, y1; } Rect;
+
+static Rect around(float x, float y, float w, float h)
+{
+    return (Rect){x - w, y - h, x + w, y + h};
+}
+
+static Rect grown(Rect r, float by)
+{
+    return (Rect){r.x0 - by, r.y0 - by, r.x1 + by, r.y1 + by};
+}
+
+static Vert plain(const Panel *p, float x, float y, float height, Vec3 colour, float level)
+{
+    Vert v = art_vert(p, x, y, height, 1);
+    v.u = -2;
+    v.colour = plus(vec(0, 0, 0), colour, level);
+    return v;
+}
+
+/* Four sides from one rectangle to another, with light from above. */
+static void add_slopes(Verts *to, const Panel *p, Rect in, float high, Rect out, float low, Vec3 colour)
+{
+    static const float raised[4] = {1.25f, 0.72f, 0.55f, 1.02f}, sunk[4] = {0.50f, 0.95f, 1.15f, 0.68f},
+                       level[4] = {1, 1, 1, 1};
+    const float *light = high > low ? raised : high < low ? sunk : level;
+    const float a[4][2] = {{in.x0, in.y0}, {in.x1, in.y0}, {in.x1, in.y1}, {in.x0, in.y1}};
+    const float b[4][2] = {{out.x0, out.y0}, {out.x1, out.y0}, {out.x1, out.y1}, {out.x0, out.y1}};
+    for (int i = 0; i < 4; ++i) {
+        int k = (i + 1) % 4;
+        put_quad(to, plain(p, a[i][0], a[i][1], high, colour, light[i]), plain(p, a[k][0], a[k][1], high, colour, light[i]),
+                 plain(p, b[k][0], b[k][1], low, colour, light[i]), plain(p, b[i][0], b[i][1], low, colour, light[i]));
+    }
+}
+
+/* EDGE: how bright it is there. */
+static void add_tile(Verts *to, const Panel *p, Rect r, float height, Vec3 colour, float edge)
+{
+    const float at[4][2] = {{r.x0, r.y0}, {r.x1, r.y0}, {r.x1, r.y1}, {r.x0, r.y1}};
+    Vert middle = plain(p, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, height, colour, 1);
+    for (int i = 0; i < 4; ++i) {
+        int k = (i + 1) % 4;
+        put(to, middle);
+        put(to, plain(p, at[i][0], at[i][1], height, colour, edge));
+        put(to, plain(p, at[k][0], at[k][1], height, colour, edge));
+    }
+}
+
+/* Around X and Y. WIDE is from one letter to the next, HALF that of a stroke. */
+static void add_heavy_text(Verts *to, const Panel *p, const char *text, float x, float y, float wide, float high,
+                     float half, float height, Vec3 colour)
+{
+    const float sx = wide * 0.72f / 8, sy = high / 12;
+    x -= wide * ((float)strlen(text) - 1) / 2;
+    for (; *text; ++text, x += wide) {
+        const signed char *at = *text >= '0' && *text <= '9' ? DIGITS[*text - '0']
+                              : *text == '(' ? BRACKETS[0] : *text == ')' ? BRACKETS[1] : *text == 'k' ? SMALL_K : *text >= 'A' && *text <= 'Z' ? LETTERS[*text - 'A'] : NULL;
+        for (; at && at[0] != 99 && at[2] != 99; at += 2) {
+            if (at[0] == 98 || at[2] == 98) continue;
+            float x0 = x + sx * at[0], y0 = y + sy * at[1], x1 = x + sx * at[2], y1 = y + sy * at[3];
+            float far = fmaxf(hypotf(x1 - x0, y1 - y0), 1e-3f);
+            float ex = (x1 - x0) / far * half, ey = (y1 - y0) / far * half;
+            x0 -= ex * 0.6f, y0 -= ey * 0.6f, x1 += ex * 0.6f, y1 += ey * 0.6f;
+            put_quad(to, plain(p, x0 - ey, y0 + ex, height, colour, 1), plain(p, x1 - ey, y1 + ex, height, colour, 1),
+                     plain(p, x1 + ey, y1 - ex, height, colour, 1), plain(p, x0 + ey, y0 - ex, height, colour, 1));
+        }
+    }
+}
+
+static void add_text(Verts *to, const Panel *p, const char *text, float x, float y, float wide, float high,
+                     float height, Vec3 colour)
+{
+    add_heavy_text(to, p, text, x, y, wide, high, 0.42f + 0.018f * high, height, colour);
+}
+
+/* A line of glass that shines, HALF of its width to each side. */
+static void add_line(Verts *to, const Panel *p, float x0, float y0, float x1, float y1, float half, float height,
+                     Vec3 colour)
+{
+    float far = fmaxf(hypotf(x1 - x0, y1 - y0), 1e-3f), ex = (x1 - x0) / far * half, ey = (y1 - y0) / far * half;
+    put_quad(to, plain(p, x0 - ey, y0 + ex, height, colour, 1), plain(p, x1 - ey, y1 + ex, height, colour, 1),
+             plain(p, x1 + ey, y1 - ex, height, colour, 1), plain(p, x0 + ey, y0 - ex, height, colour, 1));
+}
+
+/* A handle to pull, with stripes and a white band around X and Y. */
+static void add_fire_handle(Verts *to, const Panel *p, float x, float y, const char *top, const char *low,
+                            bool fire, float day)
+{
+    enum { RINGS = 5 };
+    /* A foot, the side, a round edge. */
+    static const float less[RINGS] = {3, 3, 0, 0.8f, 3}, high[RINGS] = {0, 0.004f, 0.006f, 0.0118f, 0.0130f};
+    const float wide = 65.5f, tall = 26, ink = 0.0002f, up = high[RINGS - 1];
+    const Vec3 yellow = {day, day, 0.1f * day}, black = grey(0.08f * day);
+    Vert rings[RINGS][AROUND];
+    for (int k = 0; k < RINGS; ++k) for (int j = 0; j < AROUND; ++j) {
+        float at[2], n[2];
+        corner(j, wide - less[k], tall - less[k], 8 - less[k] / 2, at, n);
+        rings[k][j] = plain(p, x + at[0], y + at[1], high[k], yellow,
+                            k == RINGS - 1 ? 1 : k < 2 ? 0.25f : 0.80f - 0.22f * n[1] - 0.08f * n[0]);
+    }
+    for (int j = 0; j < AROUND; ++j) {
+        int next = (j + 1) % AROUND;
+        for (int k = 0; k < RINGS - 1; ++k)
+            put_quad(to, rings[k][j], rings[k][next], rings[k + 1][next], rings[k + 1][j]);
+        put(to, plain(p, x, y, up, yellow, 1)), put(to, rings[RINGS - 1][j]), put(to, rings[RINGS - 1][next]);
+    }
+    const Vec3 stripe = fire ? vec(day, 0.1f * day, 0.1f * day) : black;
+    for (int k = 0; k < 2; ++k) for (int i = 0; i < 3; ++i) {
+        float left = x - 54.5f + 37.5f * (float)i, high_y = y + (k ? 12.5f : -23), low_y = high_y + 10.5f;
+        put_quad(to, plain(p, left, low_y, up + ink, stripe, 1), plain(p, left + 14, low_y, up + ink, stripe, 1),
+                 plain(p, left + 25, high_y, up + ink, stripe, 1), plain(p, left + 11, high_y, up + ink, stripe, 1));
+    }
+    add_tile(to, p, (Rect){x - wide + 3, y - 12.5f, x + wide - 3, y + 12.5f}, up + ink, grey(day), 0.94f);
+    const float text = up + 2 * ink;
+    add_heavy_text(to, p, "FIRE", x - 43, y, 8.6f, 10, 1.15f, text, black);
+    add_heavy_text(to, p, "(", x - 21.5f, y, 9, 11, 0.85f, text, black);
+    add_heavy_text(to, p, ")", x + 16.5f, y, 9, 11, 0.85f, text, black);
+    add_heavy_text(to, p, "PULL", x + 40.5f, y, 8.8f, 10, 1.15f, text, black);
+    if (low) {
+        add_heavy_text(to, p, top, x - 2.5f, y - 5.6f, 8.4f, 7.6f, 0.75f, text, black);
+        add_heavy_text(to, p, low, x - 2.5f, y + 5.6f, 8.4f, 7.6f, 0.75f, text, black);
+    } else {
+        add_heavy_text(to, p, top, x - 2.5f, y, 8.4f, 8, 0.75f, text, black);
+    }
+}
+
+static void add_round_lamp(Verts *to, const Panel *p, float x, float y, float r, float frame, Vec3 metal, Vec3 colour)
+{
+    enum { SIDES = 40 };
+    const float far[4] = {r, r - 1, r - frame + 0.8f, r - frame}, high[4] = {0, 0.0035f, 0.0035f, 0.0020f};
+    Vert last[4], middle = plain(p, x, y, 0.0026f, colour, 1);
+    for (int i = 0; i <= SIDES; ++i) {
+        float t = 2 * SDL_PI_F * (float)i / SIDES, cx = cosf(t), cy = sinf(t);
+        Vert now[4];
+        for (int k = 0; k < 4; ++k)
+            now[k] = plain(p, x + cx * far[k], y + cy * far[k], high[k], metal, k == 3 ? 1 + 0.4f * cy : 1 - 0.4f * cy);
+        for (int k = 0; i && k < 3; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
+        if (i) {
+            Vert a = last[3], b = now[3];
+            a.colour = b.colour = plus(vec(0, 0, 0), colour, 0.8f);
+            put(to, middle), put(to, a), put(to, b);
+        }
+        memcpy(last, now, sizeof last);
+    }
+}
+
+static void add_lamps(Verts *to, const Panel *p, const struct CockpitGl *c)
+{
+    const float TOP = 0.0035f, GLASS = 0.0021f, INK = 0.0002f, day = c->needle_colour.x;
+#define DAY(COLOUR) plus(vec(0, 0, 0), (COLOUR), day)
+#define LIT(I) (c->lamps.lit[(I) / 32] >> (I) % 32 & 1)
+    for (int i = 0; i < (int)SDL_arraysize(PANES); ++i) {
+        float x = PANES[i].x, y = PANES[i].y, frame = PANES[i].frame;
+        Vec3 metal = DAY(grey(PANES[i].level)), glass = DAY(LENS[PANES[i].colour][LIT(i)]);
+        if (PANES[i].h > 0) {
+            Rect all = around(x, y, PANES[i].w, PANES[i].h);
+            add_slopes(to, p, grown(all, -1), TOP, all, 0, metal);
+            add_slopes(to, p, grown(all, 0.8f - frame), TOP, grown(all, -1), TOP, metal);
+            add_slopes(to, p, grown(all, -frame), GLASS, grown(all, 0.8f - frame), TOP, metal);
+            add_tile(to, p, grown(all, -frame), GLASS, glass, 0.82f);
+        } else {
+            add_round_lamp(to, p, x, y, PANES[i].w, frame, metal, glass);
+        }
+        const char *const *text = PANES[i].text;
+        for (int k = 0; k < 2 && text[k]; ++k)
+            add_text(to, p, text[k], x, y + (text[1] ? (float)(2 * k - 1) * 5.4f : 0), PANES[i].wide, PANES[i].high,
+                     (PANES[i].h > 0 ? GLASS : 0.0026f) + INK, DAY(WRITING[PANES[i].colour][LIT(i)]));
+    }
+    for (int i = 0; i < (int)SDL_arraysize(BUTTONS); ++i) for (int k = 0; k < 5; ++k) {
+        float x = BUTTONS[i].x + BUTTONS[i].step * (float)k, y = BUTTONS[i].y;
+        const float edge = 0.0036f, high = 0.0046f;
+        Vec3 cap = DAY(grey(0.47f)), glass = DAY(LENS[BUTTONS[i].colour][LIT(BUTTONS[i].first + k)]);
+        Rect all = around(x, y, 19.5f, 19.5f);
+        add_slopes(to, p, grown(all, -1.2f), edge, all, 0, cap);
+        add_slopes(to, p, grown(all, -3.5f), high, grown(all, -1.2f), edge, cap);
+        add_tile(to, p, grown(all, -3.5f), high, cap, 0.93f);
+        add_text(to, p, BUTTONS[i].text[k], x, y - (BUTTONS[i].first == LAMP_HUD ? 5 : 7), 7.2f, 9.5f, high + INK,
+                 DAY(grey(0.96f)));
+        if (BUTTONS[i].first == LAMP_HUD) {
+            for (int n = 0; n < 2; ++n) {
+                float r = n ? 0 : 1.2f, at = high + INK * (float)(n + 1);
+                Vec3 colour = n ? glass : DAY(grey(0.2f));
+                put(to, plain(p, x, y + 4.5f - 1.4f * r, at, colour, 1));
+                put(to, plain(p, x - 8 - 1.8f * r, y + 13 + r, at, colour, 0.85f));
+                put(to, plain(p, x + 8 + 1.8f * r, y + 13 + r, at, colour, 0.85f));
+            }
+        } else {
+            Rect line = around(x, y + 5.5f, 12.5f, 2.3f);
+            add_slopes(to, p, line, high + 0.0001f, grown(line, 1.4f), high + 0.0006f, cap);
+            add_slopes(to, p, grown(line, 1.4f), high + 0.0006f, grown(line, 2.4f), high, cap);
+            add_tile(to, p, line, high + 0.0002f, glass, 0.85f);
+        }
+    }
+    add_fire_handle(to, p, 401.3f, 419, "L", "ENG", LIT(LAMP_FIRE), day);
+    add_fire_handle(to, p, 581.5f, 419, "APU", NULL, LIT(LAMP_FIRE + 1), day);
+    add_fire_handle(to, p, 764, 416.5f, "R", "ENG", LIT(LAMP_FIRE + 2), day);
+    /* Beside the HUD: the signs for the angle of attack, and three lamps that
+     * the game never changes. */
+    for (int i = 0; i < 3; ++i) {
+        const Vec3 metal = DAY(grey(0.20f)), sign = DAY(LENS[i == 1 ? GREEN : RED][LIT(LAMP_ATTACK + i)]);
+        const float y = 172 + 30.5f * (float)i, ink = GLASS + INK;
+        Rect pane = around(325, y, 21, 14);
+        add_slopes(to, p, grown(pane, 2.5f), TOP, grown(pane, 3.5f), 0, metal);
+        add_slopes(to, p, pane, GLASS, grown(pane, 2.5f), TOP, metal);
+        add_tile(to, p, pane, GLASS, DAY(grey(0.085f)), 1);
+        if (i == 1) {
+            for (int k = 0; k < 24; ++k) {
+                /* Open at both sides. */
+                float a = (28 + 124 * (float)(k % 12) / 12 + (k < 12 ? 0 : 180)) * SDL_PI_F / 180, b = a + 124 * SDL_PI_F / 180 / 12;
+                add_line(to, p, 325 + 10.8f * cosf(a), y + 10.8f * sinf(a), 325 + 10.8f * cosf(b), y + 10.8f * sinf(b),
+                         1.3f, ink, sign);
+            }
+        } else {
+            float way = i ? -1 : 1;
+            for (int s = -1; s <= 1; s += 2)
+                add_line(to, p, 325 + (float)s * 10, y - way * 11.5f, 325 + (float)s * 2.8f, y + way * 11.5f, 1.2f, ink, sign);
+        }
+        static const char *const names[3] = {"READY", "LATCH", "DISCON"};
+        pane = around(831.5f, 162.5f + 28 * (float)i, 25, 11.5f);
+        add_slopes(to, p, grown(pane, 1.6f), TOP, grown(pane, 2.6f), 0, metal);
+        add_slopes(to, p, pane, GLASS, grown(pane, 1.6f), TOP, metal);
+        add_tile(to, p, pane, GLASS, DAY(vec(0.627f, 0.098f, 0.098f)), 0.85f);
+        add_text(to, p, names[i], 831.5f, 162.5f + 28 * (float)i, i == 2 ? 7.6f : 8.8f, 11.5f, ink, DAY(grey(0.30f)));
+    }
+    /* Lights of the gear on their dial: nose, left, right. */
+    for (int i = 0; i < 3; ++i) {
+        static const float places[3][2] = {{43, 758}, {26, 783}, {60, 783}};
+        const float x = places[i][0], y = places[i][1], low = dial_height(x, y);
+        bool down = LIT(LAMP_GEAR_DOWN + i), moves = LIT(LAMP_GEAR_MOVES + i);
+        Vec3 glass = DAY(LENS[down ? GREEN : RED][down || moves]);
+        const float shape[5][2] = {{0, -18}, {5.5f, -13}, {5.5f, 18}, {-5.5f, 18}, {-5.5f, -13}};
+        static const float light[5] = {1.0f, 0.55f, 0.45f, 0.75f, 1.1f};
+        for (int k = 0; k < 5; ++k) {
+            const float *a = shape[k], *b = shape[(k + 1) % 5];
+            const float in = 0.82f, high = low + 0.0018f;
+            Vert top[2] = {plain(p, x + a[0] * in, y + a[1] * 0.93f, high, glass, 0.88f),
+                           plain(p, x + b[0] * in, y + b[1] * 0.93f, high, glass, 0.88f)};
+            put(to, plain(p, x, y, high, glass, 1)), put(to, top[0]), put(to, top[1]);
+            put_quad(to, plain(p, x + a[0], y + a[1], low + 0.0002f, glass, light[k] * 0.8f),
+                     plain(p, x + b[0], y + b[1], low + 0.0002f, glass, light[k] * 0.8f),
+                     (Vert){top[1].at, top[1].normal, -2, 0, plus(vec(0, 0, 0), glass, light[k])},
+                     (Vert){top[0].at, top[0].normal, -2, 0, plus(vec(0, 0, 0), glass, light[k])});
+        }
+    }
+    for (int i = 0; i < VR_STATIONS; ++i) {
+        const float *at = STATIONS[i];
+        const Vec3 metal = DAY(grey(0.82f));
+        Rect all = {at[0] - 1, at[1] - 1, at[0] + 47, at[1] + 47};
+        add_slopes(to, p, grown(all, 2), TOP, grown(all, 3), 0, metal);
+        add_slopes(to, p, all, TOP, grown(all, 2), TOP, metal);
+        for (int k = 0; k < 4; ++k) {
+            static const int colours[4] = {GREEN, GREEN, BLUE, RED};
+            char number[3] = {(char)(i >= 9 ? '1' : '1' + i), (char)(i >= 9 ? '0' + i - 9 : 0), 0};
+            const char *text = k < 2 ? "R" : k == 3 ? "E" : number;
+            int on = LIT(LAMP_STATIONS + 4 * i + k), colour = colours[k];
+            float x = at[0] + 11 + 24 * (float)(k % 2), y = at[1] + 11 + 24 * (float)(k / 2);
+            Rect pane = around(x, y, 11, 11);
+            add_slopes(to, p, pane, GLASS, grown(pane, 1), TOP, metal);
+            add_tile(to, p, pane, GLASS, DAY(LENS[colour][on]), 0.85f);
+            add_text(to, p, text, x, y, k == 2 && i >= 9 ? 9 : 11.5f, 13, GLASS + INK, DAY(WRITING[colour][on]));
+        }
+        Rect plate = around(at[2], at[3], 17.5f, 6.5f);
+        add_slopes(to, p, grown(plate, 1.2f), 0.0014f, grown(plate, 2), 0, DAY(grey(0.40f)));
+        add_slopes(to, p, plate, 0.0006f, grown(plate, 1.2f), 0.0014f, DAY(grey(0.40f)));
+        add_tile(to, p, plate, 0.0006f, DAY(grey(0.56f)), 0.95f);
+        int label = c->lamps.labels[i];
+        if (label > 0 && label < (int)SDL_arraysize(LABELS))
+            add_text(to, p, LABELS[label], at[2], at[3] - 0.5f, 6.5f, 9, 0.0006f + INK, DAY(grey(1)));
+    }
+#undef LIT
+#undef DAY
+}
+
+/* AGAIN: the panel is another one. */
+static void take_lamps(GlView *v, const GlPanel *panel, Vec3 colour_before, bool again)
+{
+    struct CockpitGl *c = v->cockpit;
+    if (!panel->lamps) {
+        c->with_lamps = false;
+        c->lamp_verts = 0;
+        return;
+    }
+    if (c->with_lamps && !again && memcmp(&c->lamps, panel->lamps, sizeof c->lamps) == 0 &&
+        memcmp(&c->needle_colour, &colour_before, sizeof colour_before) == 0) return;
+    Verts to = {0};
+    float art = (float)c->width / ART_WIDTH;
+    Panel p = {.c = c, .art = art, .size = DISTANCE / (float)c->focal * art};
+    c->lamps = *panel->lamps;
+    c->with_lamps = true;
+    add_lamps(&to, &p, c);
+    c->lamp_verts = upload(v, c->lamp_vbo, &to);
+}
+
 /* ---- Drawing --------------------------------------------------------------- */
 
 int cockpit_gl_open(GlView *v)
@@ -1357,6 +2003,7 @@ int cockpit_gl_open(GlView *v)
     v->gl.UseProgram(c->prog);
     v->gl.Uniform1i(gl_uniform(v, c->prog, "panel"), 0);
     c->u_matrix = gl_uniform(v, c->prog, "matrix");
+    c->u_part = gl_uniform(v, c->prog, "part");
     c->u_eye = gl_uniform(v, c->prog, "eye");
     c->u_sun = gl_uniform(v, c->prog, "sun");
     c->u_gain = gl_uniform(v, c->prog, "gain");
@@ -1365,6 +2012,7 @@ int cockpit_gl_open(GlView *v)
     v->gl.GenBuffers(1, &c->shape_vbo);
     v->gl.GenBuffers(1, &c->panel_vbo);
     v->gl.GenBuffers(1, &c->needle_vbo);
+    v->gl.GenBuffers(1, &c->lamp_vbo);
     Verts shape = {0};
     add_canopy(&shape);
     add_consoles(&shape);
@@ -1372,7 +2020,9 @@ int cockpit_gl_open(GlView *v)
     int front = shape.count;
     add_seat_back(&shape);
     c->back_verts = shape.count - front;
-    c->shape_verts = upload(v, c->shape_vbo, &shape);
+    int shape_count = shape.count;
+    add_held(&shape, c->part_verts);
+    c->shape_verts = upload(v, c->shape_vbo, &shape) ? shape_count : 0;
     return gl_ok(v, "cockpit setup");
 }
 
@@ -1383,6 +2033,7 @@ void cockpit_gl_close(GlView *v)
     if (c->shape_vbo) v->gl.DeleteBuffers(1, &c->shape_vbo);
     if (c->panel_vbo) v->gl.DeleteBuffers(1, &c->panel_vbo);
     if (c->own) v->gl.DeleteTextures(1, &c->own);
+    if (c->lamp_vbo) v->gl.DeleteBuffers(1, &c->lamp_vbo);
     if (c->needle_vbo) v->gl.DeleteBuffers(1, &c->needle_vbo);
     if (c->prog) v->gl.DeleteProgram(c->prog);
     free(c);
@@ -1417,10 +2068,14 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     take_held(c, panel);
     take_drums(c, panel);
     take_horizon(c, panel);
+    const Vec3 colour_before = c->needle_colour;
     take_needles(c, panel);
     take_switches(c, panel);
     if (hash == c->outline && panel->width == c->width && panel->height == c->height &&
-        panel->top == c->top && panel->focal == c->focal && panel->window == c->window) return;
+        panel->top == c->top && panel->focal == c->focal && panel->window == c->window) {
+        take_lamps(v, panel, colour_before, false);
+        return;
+    }
     c->window = panel->window;
     c->lean = panel->window ? 0 : LEAN;
     c->outline = hash;
@@ -1429,6 +2084,7 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     c->top = panel->top;
     c->focal = panel->focal;
     build_panel(v, panel->pixels);
+    take_lamps(v, panel, colour_before, true);
 }
 
 bool cockpit_gl_ready(const GlView *v, bool window)
@@ -1448,6 +2104,31 @@ static void draw(GlView *v, unsigned vbo, int first, int count)
     v->gl.DrawArrays(GL_TRIANGLES, first, count);
 }
 
+/* Turned as by lean() around PIVOT, then moved forward. */
+static void place_part(GlView *v, float side, float back, float forward)
+{
+    float m[16] = {0};
+    const Vec3 axes[3] = {lean(vec(1, 0, 0), side, back), lean(vec(0, 1, 0), side, back),
+                          lean(vec(0, 0, 1), side, back)};
+    Vec3 at = plus(PIVOT, lean(PIVOT, side, back), -1);
+    for (int i = 0; i < 3; ++i) m[4*i] = axes[i].x, m[4*i + 1] = axes[i].y, m[4*i + 2] = axes[i].z;
+    m[12] = at.x, m[13] = at.y, m[14] = at.z + forward, m[15] = 1;
+    v->gl.UniformMatrix4fv(v->cockpit->u_part, 1, 0, m);
+}
+
+/* Throttles, pedals and the stick. Each of HELD goes from -1 to 1. */
+static void draw_held(GlView *v, const float held[VR_CONTROLS], float side, float back)
+{
+    const struct CockpitGl *c = v->cockpit;
+    for (int i = 0; c->shape_verts && i < PARTS_HELD; ++i) {
+        if (i == PART_STICK) place_part(v, side, back, 0);
+        else if (i >= PART_PEDALS) place_part(v, 0, 0, held[CONTROL_RUDDER] * (i == PART_PEDALS ? 0.05f : -0.05f));
+        else place_part(v, 0, 0, 0.082f * held[CONTROL_THROTTLE_LEFT + i - PART_THROTTLES]);
+        draw(v, c->shape_vbo, c->part_verts[i], c->part_verts[i + 1] - c->part_verts[i]);
+    }
+    place_part(v, 0, 0, 0);
+}
+
 /* All that moves. */
 static void draw_needles(GlView *v)
 {
@@ -1457,7 +2138,9 @@ static void draw_needles(GlView *v)
     Panel p = {.c = c, .art = art, .size = DISTANCE / (float)c->focal * art};
     float held[VR_CONTROLS];
     for (int i = 0; i < VR_CONTROLS; ++i) held[i] = c->held[i] + part * c->held_by[i];
-    add_held(&to, held);
+    const float side = 0.20f * held[CONTROL_ROLL], back = 0.17f * held[CONTROL_PITCH];
+    draw_held(v, held, side, back);
+    add_boot(&to, side, back);
     if (c->horizon) add_horizon(&to, &p, c);
     if (c->counted) add_counters(&to, &p, c);
     for (int i = 0; i < c->needle_count; ++i)
@@ -1498,6 +2181,7 @@ void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun,
     }
     v->gl.UseProgram(c->prog);
     v->gl.UniformMatrix4fv(c->u_matrix, 1, 0, matrix);
+    place_part(v, 0, 0, 0);
     v->gl.Uniform3f(c->u_eye, at[0], at[1], at[2]);
     v->gl.Uniform3f(c->u_sun, sun.x, sun.y, sun.z);
     v->gl.Uniform3f(c->u_gain, gain.x, gain.y, gain.z);
@@ -1511,6 +2195,7 @@ void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun,
     v->gl.Enable(GL_DEPTH_TEST);
     draw(v, c->shape_vbo, 0, c->shape_verts - (seat[8] < -0.3f ? c->back_verts : 0));
     draw(v, c->panel_vbo, 0, c->panel_verts);
+    draw(v, c->lamp_vbo, 0, c->lamp_verts);
     draw_needles(v);
     /* The glass of the HUD, where the picture is black. */
     v->gl.Enable(GL_BLEND);
