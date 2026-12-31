@@ -440,7 +440,12 @@ static placements.
   bit to the world index, looks up the current palette and blends in
   the haze. VR applies the same blend directly to each eye's colours.
   The panel and overlays stay clear. Areas without geometry show the flat
-  background index. Flight snapshots capture the composited window
+  background index. `FUN_1001c510` only paints where the spans differ from
+  those of the last frame, and the art of the panel lasts because its mask
+  always has the same colour. At nightfall the game can run out of its 256
+  colours for a frame, though. Then it left out the mask (`0x7cf66`) or gave
+  it another index and painted over the instruments. `live_mask` keeps the
+  first index and draws the mask in any case. Flight snapshots capture the composited window
   including letterboxing.
 * The game still culls geometry and rejects faces before capture. The
   stream only covers the current view and can differ from the original

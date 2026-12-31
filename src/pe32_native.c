@@ -1442,6 +1442,7 @@ static struct {
     int scene;              /* it wants the world as well */
     int cockpit;            /* and the instruments: 1: those that change, 2: all */
     int has_panel;          /* in this view */
+    u16 mask;               /* colour of the panel in the spans, 0 without one */
     u32 count, words[LIVE_WORDS];
     u32 saved, clipped[LIVE_WORDS];
     u32 width, height;
@@ -1457,6 +1458,7 @@ static void live_begin(u8 *view, u8 *p)
                     ((u32)((short)read16(view + 0x3e) >> 2) << 16);
     live.words[2] = 1u << ((read16(view + 0x44) + 4) & 31);
     live.saved = 0;
+    live.mask = 0;
     live.target = live.words[2] <= 32767 ? p : 0;
 }
 
@@ -1812,8 +1814,7 @@ static void __attribute__((fastcall)) live_fill(u8 *p)
         /* Leave the glass bit clear and avoid both the panel key
          * and zero (the untouched DirectDraw border). */
         u32 marker = 1;
-        u16 key = panel_key(live.image, p);
-        while (marker < 256 && ((marker & p[0x92]) || marker * 257 == key)) ++marker;
+        while (marker < 256 && ((marker & p[0x92]) || marker * 257 == live.mask)) ++marker;
         if (marker < 256 && draw(p, 0, backdrop, colour, 4, quad)) {
             *(u16 *)(backdrop + 2) = 1;
             write32(backdrop + 4, marker * 257);
@@ -1822,6 +1823,31 @@ static void __attribute__((fastcall)) live_fill(u8 *p)
         }
     }
     ((sim_method)(live.image + 0x1c510))(p);
+}
+
+/* The panel. FUN_1001c510 only paints where the spans differ from those of the
+ * last frame, which keeps its art, as its mask has a colour of its own. But at
+ * nightfall the game can run out of colours for a frame. Then the mask was
+ * missing or got another index, and the instruments were painted over. So it
+ * stays with the first one: nobody sees it. */
+static u8 *__attribute__((fastcall))
+live_mask(u8 *p, u32 unused, u8 *record, u32 colour, u32 count, const short *xy)
+{
+    static u16 first;
+    sim_polygon draw = (sim_polygon)(live.image + 0x1c9b0);
+    u8 *drawn = draw(p, unused, record, colour, count, xy);
+    if (p != live.target) return drawn;
+    /* With one that is in the palette, by the test of FUN_1001c9b0. */
+    const u8 *indices = (const u8 *)read32(p + 0x64), *wanted = (const u8 *)read32(p + 0x68);
+    const u8 *palette = (const u8 *)read32(p + 0x6c);
+    for (u32 other = 0; !drawn && other < 256; ++other)
+        if (read32(wanted + 4 * other) == read32(palette + 4 * (read16(indices + 2 * other) & 255)))
+            drawn = draw(p, unused, record, other, count, xy);
+    if (!drawn) return drawn;
+    if (!first) first = read16(record + 4);
+    write32(record + 4, first * 0x10001u);
+    live.mask = first;
+    return drawn;
 }
 
 static void __attribute__((fastcall)) desktop_shell(u8 *model)
@@ -1848,6 +1874,7 @@ static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, 
         {0x308fd, 0x1c9b0, (u32)live_sky},
         {0x1ccf0, 0x1cfe0, (u32)live_fixed},
         {0x1cdba, 0x1d1e0, (u32)live_scaled},
+        {0x7cf66, 0x1c9b0, (u32)live_mask},
     };
     /* The stereo hooks already own the first two calls in VR. */
     unsigned first = vr ? 2 : 0;
@@ -1886,7 +1913,7 @@ static void capture_mask(u8 *image, u8 *p, const u8 *pixels, u32 pitch,
 {
     u32 *span = (u32 *)read32(p + 0x1c);
     u32 rows = read16(p + 0xe);
-    u32 key = panel_key(image, p);
+    u32 key = live.mask ? live.mask : panel_key(image, p);
     int hud = pe32_scene_has_hud();
     for (u32 y = 0; y < height; ++y) {
         u32 x = 0;

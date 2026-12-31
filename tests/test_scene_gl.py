@@ -462,6 +462,34 @@ class SceneTests(unittest.TestCase):
         self.assertGreater(changed(1, rate), 60)
         self.assertLess(changed(1, master), 5)
 
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_instruments_at_night(self):
+        """They stay as they are while the game gives its colours other numbers."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(2)]
+            script = Path(directory, "script")
+            script.write_text("wait 12\n" + "".join(
+                "keydown n\nwait 1\nkeyup n\nwait 1\n" * keys + f"wait 4\nsnapshot {path}\n"
+                for keys, path in zip((0, 28), paths)) + "quit\n")
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "9", "--new-renderer",
+                 "--vr-sim", "0,-15,0,900x900", "--screen", "1800x900", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            pictures = [picture(path)[1] for path in paths]
+        light = []
+        for get in pictures:
+            # The climb indicator has light marks on a dark face.
+            dial = [sum(get(x, y)) / 3 for x in range(515, 570, 2) for y in range(435, 490, 2)]
+            mean = sum(dial) / len(dial)
+            light.append(mean)
+            self.assertGreater(sum(v > 1.25 * mean for v in dial), 20, dial)
+        self.assertLess(light[1], light[0] / 2)
+        # A post of the display is grey in the dark, not red or yellow.
+        post = [pictures[1](x, y) for x in range(392, 400) for y in range(290, 380, 5)]
+        self.assertLess(max(max(p) - min(p) for p in post), 25, post)
+
 
 if __name__ == "__main__":
     if "--frame-fd" in sys.argv:
