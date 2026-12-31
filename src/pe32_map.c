@@ -4,6 +4,7 @@
 #include "pe32_map.h"
 
 #include "host_input.h"
+#include "pe32_replay.h"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -87,9 +88,9 @@ static int unit_exists(u32 unit)
     return find_unit(unit) != 0;
 }
 
-void pe32_map_open(int open)
+static void show(int open)
 {
-    if (!open && open_map && sim) {
+    if (!open && open_map) {
         *(u16 *)(global(SIMINFO) + SIM_SPEED) = 1;
     }
     open_map = open;
@@ -255,6 +256,11 @@ void pe32_map_orders(u8 *image)
     if (!ready(image)) return;
     for (; record_count; first_record = (first_record + 1) % RECORDS, --record_count) {
         const u32 *record = records[first_record];
+        pe32_replay_order(record);
+        if (record[0] == INPUT_OPTION) {
+            show(record[2] != 0);
+            continue;
+        }
         if (record[0] == INPUT_LIVE_DATA) {
             for (int i = 1; i < 4 && count < LIVE_ORDER_LIMIT; ++i)
                 order_words[count++] = record[i];
@@ -305,6 +311,40 @@ static void __attribute__((cdecl)) ignore_unit(u32 unit)
     (void)unit;
 }
 
+static void scan_units(void (__attribute__((cdecl)) *found)(const u8 *, const char *))
+{
+    u32 map = global(MAPINFO);
+    u32 chit = load(map + MAP_CHIT), deleted = load(map + MAP_CHIT_DELETED);
+    store(map + MAP_CHIT, (u32)found);
+    store(map + MAP_CHIT_DELETED, (u32)ignore_unit);
+    ((void (__attribute__((fastcall)) *)(u32))((u32)sim + SCAN_CHITS))(global(SCENARIO));
+    store(map + MAP_CHIT, chit);
+    store(map + MAP_CHIT_DELETED, deleted);
+}
+
+static u32 sum;
+
+/* Number, side, direction, position and speed. What is created on the way, such
+ * as a flare, gets a handle that also depends on what was drawn. */
+static void __attribute__((cdecl)) sum_unit(const u8 *chit, const char *unused)
+{
+    static const u8 fields[] = {4, 8, 0x1a, 0x1e, 0x20, 0x24, 0x28, 0x2c};
+    (void)unused;
+    for (unsigned i = 0; i < sizeof fields; ++i) {
+        u32 value = load((u32)chit + fields[i]);
+        if (fields[i] == 0x1a || fields[i] == 0x1e) value &= 0xffff;
+        if (fields[i] == 4 && value >= 0x10000000u) value = 0;
+        sum = (sum ^ value) * 16777619u;
+    }
+}
+
+u32 pe32_map_sum(u8 *image)
+{
+    sum = 2166136261u;
+    if (ready(image)) scan_units(sum_unit);
+    return sum;
+}
+
 /* Complete U, which is already in the report, and append its path at AT. */
 static u32 add_path(u32 *u, u32 at)
 {
@@ -351,13 +391,8 @@ const u32 *pe32_map_report(u8 *image, u32 *size)
     report_size = LIVE_HEAD;
     report_units = 0;
     if (open_map) {
-        u32 map = global(MAPINFO), before = way(WAY_UNIT);
-        u32 chit = load(map + MAP_CHIT), deleted = load(map + MAP_CHIT_DELETED);
-        store(map + MAP_CHIT, (u32)add_unit);
-        store(map + MAP_CHIT_DELETED, (u32)ignore_unit);
-        ((void (__attribute__((fastcall)) *)(u32))((u32)sim + SCAN_CHITS))(global(SCENARIO));
-        store(map + MAP_CHIT, chit);
-        store(map + MAP_CHIT_DELETED, deleted);
+        u32 before = way(WAY_UNIT);
+        scan_units(add_unit);
         /* The paths go in between. */
         for (u32 i = 0; i < report_units * LIVE_UNIT_WORDS; ++i)
             units[i / LIVE_UNIT_WORDS][i % LIVE_UNIT_WORDS] = head[LIVE_HEAD + i];

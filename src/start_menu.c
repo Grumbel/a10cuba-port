@@ -10,6 +10,7 @@
 #include "arenas.h"
 #include "briefing.h"
 #include "loadout.h"
+#include "replays.h"
 #include "text.h"
 #include "ui_screens.h"
 
@@ -17,8 +18,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-enum { WIDTH = 640, HEIGHT = 400, GAMES = 5, ARENAS = 4, TRAINING = 4, MAX_MISSIONS = 16,
+enum { WIDTH = 640, HEIGHT = 400, GAMES = 6, ARENAS = 4, REPLAYS = 5, TRAINING = 4, MAX_MISSIONS = 16,
        ROW = 16, TEXT_ROWS = 20 };
 
 /* Sizes in the 640x400 units of this screen. */
@@ -55,6 +57,7 @@ typedef struct {
     SDL_Process *process;   /* a running import */
     char log[2048];
     bool failed;
+    bool confirm;           /* Delete was pressed once */
     Uint32 file_event;
     bool running;
     Action result;
@@ -97,7 +100,7 @@ static Game *current(Menu *m)
 /* The game needs the files of A-10 Attack!. */
 static bool from_mac(const Menu *m)
 {
-    return m->game != 0 && m->game != ARENAS;
+    return m->game != 0 && m->game != ARENAS && m->game != REPLAYS;
 }
 
 /* The selected mission as an entry of the game's list, from 1. The missions
@@ -137,6 +140,34 @@ static char *read_picture(SDL_Surface *surface)
     return copy;
 }
 
+static const char *const names[GAMES][2] = {
+    {"cuba", "A-10 Cuba!"}, {"germany", "Germany"}, {"redflag", "Red Flag"},
+    {"quickstart", "Quick Start"}, {"arenas", "Network arenas"}, {"replays", "Replays"}};
+
+/* The flight, in place of a briefing. */
+static void show_replay(Menu *m)
+{
+    const struct replay *r = replays_get(m->games[REPLAYS].selected);
+    char when[32], length[16], weapons[64] = "as usual";
+    if (!r) {
+        m->briefing = SDL_strdup("No flights yet.\n\nEach flight is recorded. The last ones and "
+                                 "those that you keep are listed here.");
+        return;
+    }
+    strftime(when, sizeof when, "%Y-%m-%d %H:%M", localtime(&r->when));
+    replay_time(r->log.steps, length, sizeof length);
+    if (r->has_loadout) ui_weapons_name(r->loadout.stations, weapons, sizeof weapons);
+    const char *game = names[0][1];
+    for (int i = 1; i < ARENAS; ++i)
+        if (!strcmp(names[i][0], r->theater)) game = names[i][1];
+    SDL_asprintf(&m->briefing, "%s\n%s\n\nFlown: %s\nLength: %s\nWeapons: %s\n%s%s\n%s",
+                 r->title, game, when, length, weapons,
+                 r->planned ? "With your flight paths\n" : "",
+                 r->log.result > 0 ? "Mission won\n" : r->log.result < 0 ? "Mission lost\n" : "",
+                 r->kept ? "Kept until you delete it." :
+                 "Will be removed after some more flights, unless you keep it.");
+}
+
 static void show_mission(Menu *m)
 {
     Game *g = current(m);
@@ -146,6 +177,7 @@ static void show_mission(Menu *m)
     m->briefing = NULL;
     m->picture = NULL;
     m->scroll = 0;
+    m->confirm = false;
     if (m->failed) {
         m->failed = false;
         m->log[0] = 0;
@@ -163,6 +195,8 @@ static void show_mission(Menu *m)
         SDL_DestroySurface(surface);
         if (m->picture) SDL_SetTextureScaleMode(m->picture, SDL_SCALEMODE_LINEAR);
         else if (!m->briefing) m->briefing = SDL_strdup(g->titles[g->selected]);
+    } else if (m->game == REPLAYS) {
+        show_replay(m);
     } else if (m->game == ARENAS) {
         m->briefing = SDL_strdup(arena_briefing(ARENA_FIRST + g->selected));
     } else {
@@ -172,10 +206,6 @@ static void show_mission(Menu *m)
         if (!m->briefing) m->briefing = SDL_strdup("This mission has no briefing.");
     }
 }
-
-static const char *const names[GAMES][2] = {
-    {"cuba", "A-10 Cuba!"}, {"germany", "Germany"}, {"redflag", "Red Flag"},
-    {"quickstart", "Quick Start"}, {"arenas", "Network arenas"}};
 
 /* See which games are there. */
 static void refresh(Menu *m)
@@ -198,6 +228,10 @@ static void refresh(Menu *m)
                 snprintf(g->titles[g->count], sizeof g->titles[0], "%s",
                          arena_title(ARENA_FIRST + g->count));
             }
+        } else if (i == REPLAYS) {
+            g->ready = m->games[0].ready;
+            replays_refresh();
+            g->count = g->ready ? replays_count() : 0;
         } else {
             char *text = load_text(m, g->name, "titles.txt");
             for (const char *p = text; p && *p && g->count < MAX_MISSIONS; ++g->count) {
@@ -354,13 +388,13 @@ static void panel(Menu *m, float x, float y, float w, float h, const char *title
 
 static bool can_fly(Menu *m)
 {
-    return !m->process && m->games[0].ready && current(m)->ready;
+    return !m->process && m->games[0].ready && current(m)->ready && current(m)->count;
 }
 
 /* The arenas have no units, so there are no flight paths. */
 static bool can_plan(Menu *m)
 {
-    return can_fly(m) && m->game != ARENAS;
+    return can_fly(m) && m->game != ARENAS && m->game != REPLAYS;
 }
 
 /* The game's own weapons screen, for the selected mission. */
@@ -398,14 +432,25 @@ static void draw(Menu *m)
         color(m, 120, 124, 120);
         text_draw(r, 17, y + 22, SMALL, FONT_PLAIN, other->ready ? "ready" : "needs files");
     }
-    panel(m, 144, 24, 180, 300, "Mission");
-    for (int i = 0; i < g->count; ++i) {
-        row(m, 146, 28 + (ROW + 2) * (float)i, 176, g->titles[i], i == g->selected, false,
+    const bool replays = m->game == REPLAYS;
+    panel(m, 144, 24, 180, 300, replays ? "Flight" : "Mission");
+    int top = SDL_clamp(g->selected - MAX_MISSIONS / 2, 0, SDL_max(g->count - MAX_MISSIONS, 0));
+    for (int i = top; i < g->count && i < top + MAX_MISSIONS; ++i) {
+        const struct replay *flown = replays ? replays_get(i) : NULL;
+        float y = 28 + (ROW + 2) * (float)(i - top);
+        row(m, 146, y, 176, flown ? flown->title : g->titles[i], i == g->selected, false,
             DO_MISSION, i);
+        if (flown) {
+            char when[16];
+            strftime(when, sizeof when, flown->kept ? "* %m-%d" : "%m-%d", localtime(&flown->when));
+            color(m, 150, 160, 150);
+            text_draw(r, 318 - text_width(SMALL, FONT_PLAIN, when), y + ROW / 2, SMALL, FONT_PLAIN,
+                      when);
+        }
     }
     bool ready = g->ready && m->games[0].ready;
-    panel(m, 334, 24, 296, 300, m->failed ? "That did not work" : ready ? "Briefing"
-          : "What you need");
+    panel(m, 334, 24, 296, 300, m->failed ? "That did not work" : replays ? "Recorded flight"
+          : ready ? "Briefing" : "What you need");
     if (m->picture && !m->failed) {
         SDL_FRect at = {338, 27, 0, 0};
         SDL_GetTextureSize(m->picture, &at.w, &at.h);
@@ -424,11 +469,18 @@ static void draw(Menu *m)
         }
     }
     push_button(m, 10, 124, "Add game file", !m->process, DO_ADD);
-    push_button(m, 144, 180, loadout_changed(theater(m), list_entry(m)) ? "Weapons (changed)"
-                                                                        : "Weapons",
-                can_fly(m), DO_WEAPONS);
-    push_button(m, 334, 150, "Edit flight paths", can_plan(m), DO_PLAN);
-    push_button(m, 494, 136, "Fly", can_fly(m), DO_FLY);
+    if (replays) {
+        const struct replay *flown = replays_get(g->selected);
+        push_button(m, 144, 180, flown && flown->kept ? "Do not keep" : "Keep", can_fly(m), DO_WEAPONS);
+        push_button(m, 334, 150, m->confirm ? "Delete: press again" : "Delete", can_fly(m), DO_PLAN);
+        push_button(m, 494, 136, "Watch", can_fly(m), DO_FLY);
+    } else {
+        push_button(m, 144, 180, loadout_changed(theater(m), list_entry(m)) ? "Weapons (changed)"
+                                                                            : "Weapons",
+                    can_fly(m), DO_WEAPONS);
+        push_button(m, 334, 150, "Edit flight paths", can_plan(m), DO_PLAN);
+        push_button(m, 494, 136, "Fly", can_fly(m), DO_FLY);
+    }
     if ((m->log[0] || m->process) && !m->failed) {
         color(m, 190, 220, 190);
         int lines = text_wrap(r, m->log, 0, 0, 620, SMALL, 10, 0, 0);
@@ -438,7 +490,10 @@ static void draw(Menu *m)
         }
     } else {
         color(m, 150, 154, 150);
-        text_draw(r, 10, 370, SMALL, FONT_PLAIN, m->pad ?
+        text_draw(r, 10, 370, SMALL, FONT_PLAIN, replays && m->pad ?
+                  "D-pad: choose   A: watch   LB: keep   Y: delete   Start: menu" : replays ?
+                  "Arrows: choose   Enter: watch   K: keep   Del: delete   Alt+M: menu   Esc: quit" :
+                  m->pad ?
                   "D-pad: choose   A: fly   LB: weapons   Y: edit flight paths   X: add game file   "
                   "Right stick: scroll   Start: menu" :
                   "Arrows: choose   Enter: fly   W: weapons   E: edit flight paths   A: add game file   "
@@ -446,9 +501,33 @@ static void draw(Menu *m)
     }
 }
 
+/* Keep the selected flight or not, or delete it after asking. */
+static void change_replay(Menu *m, bool delete)
+{
+    Game *g = current(m);
+    const struct replay *r = replays_get(g->selected);
+    if (!r) return;
+    if (delete && !m->confirm) {
+        m->confirm = true;
+        return;
+    }
+    bool ok = delete ? replay_delete(g->selected) : replay_keep(g->selected, !r->kept);
+    g->count = replays_count();
+    g->selected = SDL_max(0, SDL_min(g->selected, g->count - 1));
+    show_mission(m);
+    if (ok) return;
+    m->failed = true;
+    SDL_free(m->briefing);
+    m->briefing = SDL_strdup(SDL_GetError());
+}
+
 static void act(Menu *m, Action action, int arg)
 {
     Game *g = current(m);
+    if (m->game == REPLAYS && (action == DO_WEAPONS || action == DO_PLAN)) {
+        if (can_fly(m)) change_replay(m, action == DO_PLAN);
+        return;
+    }
     switch (action) {
     case DO_NONE:
         return;
@@ -493,6 +572,12 @@ static void key_down(Menu *m, SDL_Keycode key)
     case SDLK_RETURN:
     case SDLK_KP_ENTER:
     case SDLK_SPACE: act(m, DO_FLY, 0); break;
+    case SDLK_K:
+        if (m->game == REPLAYS) act(m, DO_WEAPONS, 0);
+        break;
+    case SDLK_DELETE:
+        if (m->game == REPLAYS) act(m, DO_PLAN, 0);
+        break;
     case SDLK_W: act(m, DO_WEAPONS, 0); break;
     case SDLK_E: act(m, DO_PLAN, 0); break;
     case SDLK_A: act(m, DO_ADD, 0); break;
@@ -589,6 +674,11 @@ int start_menu_run(const struct start_options *o, struct start_choice *choice)
     m.games[m.game].selected =
         SDL_max(choice->mission - 1 - (m.game == ARENAS ? ARENA_FIRST : 0), 0);
     SDL_ShowCursor();
+    replays_refresh();
+    if (choice->replay) {
+        m.game = REPLAYS;
+        m.games[REPLAYS].selected = SDL_max(replays_find(choice->replay), 0);
+    }
     refresh(&m);
     if (o->message && o->message[0]) {
         m.failed = true;
@@ -612,6 +702,8 @@ int start_menu_run(const struct start_options *o, struct start_choice *choice)
     }
     app.busy = false;
     if (m.process) SDL_DestroyProcess(m.process);
+    const struct replay *replay = m.game == REPLAYS ? replays_get(current(&m)->selected) : NULL;
+    choice->replay = replay ? replay->path : NULL;
     choice->theater = from_mac(&m) ? current(&m)->name : NULL;
     choice->mission = current(&m)->selected + 1 + (m.game == ARENAS ? ARENA_FIRST : 0);
     choice->plan = m.result == DO_PLAN;

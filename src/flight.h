@@ -5,6 +5,7 @@
 #define A10_FLIGHT_H
 
 #include "loadout.h"
+#include "replays.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -17,6 +18,8 @@ struct flight_options {
     const char *ui_dir;         /* bitmaps for the in-flight map, or null */
     int mission;                /* list entry from 1 */
     const struct loadout *loadout;  /* or null for the game's own */
+    struct replay_log *record;  /* to fill in, or null */
+    const struct replay_log *replay;    /* to show instead of a flight, or null */
     int eyes, eye_offset;       /* 2 for --stereo */
     int max_frames;             /* tests: stop after so many, 0: never */
     const char *snapshot;       /* tests: save the last one */

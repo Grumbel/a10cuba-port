@@ -20,6 +20,7 @@ struct start_choice {
     const char *theater;        /* null for A-10 Cuba! */
     int mission;                /* from 1 */
     bool plan;                  /* edit the flight paths first */
+    const char *replay;         /* a recorded flight to show instead, or null */
 };
 
 /* Missions of A-10 Cuba! as they are listed, or "". */

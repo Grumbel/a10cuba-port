@@ -38,6 +38,7 @@
 #include "ui_layout.h"
 #include "host_input.h"
 #include "pe32_map.h"
+#include "pe32_replay.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -110,15 +111,47 @@ static void *map_memory(u32 address, u32 length, u32 protection, u32 flags,
     return result >= (u32)-4095 ? (void *)0 : (void *)result;
 }
 
+/* The game compares pointers to things that are gone with those to new ones, so
+ * where the heap puts them is part of a flight. Give it addresses of its own, the
+ * same in every run, or replays would sometimes differ. */
+#define HEAP_BASE 0x20000000u
+#define HEAP_GRANULE 0x10000u
+enum { HEAP_GRANULES = 0x5000 };
+
+static u8 heap_used[HEAP_GRANULES];
+static u32 heap_first;          /* no free granule before this one */
+
 static void *map_heap_pages(u32 size)
 {
+    u32 count = (size + HEAP_GRANULE - 1) / HEAP_GRANULE, free = 0;
+    while (heap_first < HEAP_GRANULES && heap_used[heap_first]) ++heap_first;
+    for (u32 i = heap_first; i < HEAP_GRANULES; ++i) {
+        free = heap_used[i] ? 0 : free + 1;
+        if (free < count) continue;
+        u32 first = i + 1 - count;
+        u32 address = HEAP_BASE + first * HEAP_GRANULE;
+        void *memory = map_memory(address, size, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1);
+        if ((u32)memory == address) {
+            for (u32 k = 0; k < count; ++k) heap_used[first + k] = 1;
+            return memory;
+        }
+        if (memory) (void)syscall2(SYS_MUNMAP, (u32)memory, size);
+        heap_used[i] = 1;       /* somebody else is there */
+        free = 0;
+    }
     return map_memory(0, size, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS, -1);
 }
 
 static void unmap_heap_pages(void *memory, u32 size)
 {
+    u32 first = ((u32)memory - HEAP_BASE) / HEAP_GRANULE;
     (void)syscall2(SYS_MUNMAP, (u32)memory, size);
+    if ((u32)memory < HEAP_BASE || first >= HEAP_GRANULES) return;
+    for (u32 k = 0; k < (size + HEAP_GRANULE - 1) / HEAP_GRANULE; ++k)
+        heap_used[first + k] = 0;
+    if (first < heap_first) heap_first = first;
 }
 
 static void exit_process(u32 code)
@@ -136,14 +169,34 @@ static void sleep_milliseconds(u32 milliseconds)
 
 /* Time spent paused, which the game must not notice. */
 static u32 clock_paused;
+/* A replay can run faster: when that began, and the clock then. */
+static u32 clock_speed = 1, clock_since, clock_then;
 
-static u32 monotonic_milliseconds(void)
+static u32 real_milliseconds(void)
 {
     u32 ts[2]; /* i386 timespec: 32-bit seconds and nanoseconds */
     if (syscall2(SYS_CLOCK_GETTIME, 1, (u32)ts) < 0) {
         return 0;
     }
-    return ts[0] * 1000u + ts[1] / 1000000u - clock_paused;
+    return ts[0] * 1000u + ts[1] / 1000000u;
+}
+
+static u32 fast_milliseconds(void)
+{
+    return clock_then + (real_milliseconds() - clock_since) * clock_speed;
+}
+
+static u32 monotonic_milliseconds(void)
+{
+    return fast_milliseconds() - clock_paused;
+}
+
+static void set_clock_speed(u32 speed)
+{
+    if (speed < 1 || speed > 16) return;
+    clock_then = fast_milliseconds();
+    clock_since = real_milliseconds();
+    clock_speed = speed;
 }
 
 static s32 read_standard_fd(u32 fd, void *buffer, u32 count)
@@ -840,7 +893,7 @@ static u32 view_inset(void)
 static void request_screen(u32 width, u32 height)
 {
     if (!width || !height) return;
-    if (viewport.height)
+    if (viewport.height && !pe32_replay_playing())
         viewport.pending = a10_view_width(width, height, viewport.height);
 }
 
@@ -1019,13 +1072,21 @@ static void __attribute__((stdcall, used)) event_hook(u32 a, u32 relock, u32 bas
     }
     if (relock) {
         if (save_wanted) save_state();
+        pe32_replay_orders();
         pe32_map_orders(sim_image);
+        u32 width = pe32_replay_width();
+        if (width) viewport.pending = width;
     }
     process_event(a, relock, base, pitch);
     if (relock && frame_fd >= 0) {
         u32 size;
         const u32 *report = pe32_map_report(sim_image, &size);
         if (report) write_all(frame_fd, report, size * sizeof *report);
+        const u32 *entries, *message = pe32_replay_step(sim_image, &entries, &size);
+        if (message) {
+            write_all(frame_fd, message, 5 * sizeof *message);
+            write_all(frame_fd, entries, size * REPLAY_WORDS * sizeof *entries);
+        }
     }
 }
 
@@ -1134,6 +1195,7 @@ static void resize_view(u8 *view)
     u8 *panel = (u8 *)read32(view + 0x4c);
     if (viewport.pending != viewport.width && read16(p + 0x52) == viewport.width) {
         viewport.width = viewport.pending;
+        pe32_replay_set_width(viewport.width);
         set_view_width(view, p, (s32)viewport.width, !read16(p + 4));
         /* Reclip the panel mask (FUN_1000c090) without restarting the
          * two-frame instrument setup during a continuous drag. */
@@ -2093,6 +2155,7 @@ static void forget_input(void)
     while (syscall3(SYS_READ, (u32)input_fd, (u32)rest, sizeof rest) > 0) {}
     host_paused = host_step = 0;
     pe32_map_loaded();
+    pe32_replay_loaded();
 }
 
 static void host_input_poll(void)
@@ -2126,7 +2189,8 @@ static void host_input_poll(void)
                 }
                 if (rec[i / 4 + 1] == OPTION_COCKPIT) live.cockpit = rec[i / 4 + 2] ? 2 : 0;
                 if (rec[i / 4 + 1] == OPTION_SAVE) save_wanted = 1;
-                if (rec[i / 4 + 1] == OPTION_MAP) pe32_map_open(rec[i / 4 + 2] != 0);
+                if (rec[i / 4 + 1] == OPTION_SPEED) set_clock_speed(rec[i / 4 + 2]);
+                if (rec[i / 4 + 1] == OPTION_MAP) pe32_map_record(rec + i / 4);
                 continue;
             }
             if (rec[i / 4] == INPUT_LIVE_DATA || rec[i / 4] == INPUT_LIVE_ORDER) {
@@ -2375,6 +2439,8 @@ static const char runner_usage[] =
     "  --auto-accept     accept the original dialogs automatically\n"
     "  --dump-frame PPM  write each presented frame to PPM\n"
     "  --state-fd FD     saved games wait on this socket for their number\n"
+    "  --record          send the player's input to the host (replay_log.h)\n"
+    "  --replay-fd FD    fly with such input from a file\n"
     "  --frame-fd N, --input-fd N, --audio-fd N\n"
     "                    pipes to a host (a10-sdl-host)\n"
     "  --resizable       follow host window aspect changes in flight\n"
@@ -2387,6 +2453,7 @@ int pe32_main(int argc, char **argv)
     int module_count = 0, link = 0, execute = 0, mission = -1, i;
     int opengl = 0, resizable = 0, stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
     unsigned screen_width = 0, screen_height = 0;
+    int record = 0;
     pe32_heap_set_backend(map_heap_pages, unmap_heap_pages);
     pe32_winmm_set_clock(monotonic_milliseconds);
     pe32_proc_set_backend(exit_process, sleep_milliseconds);
@@ -2401,7 +2468,7 @@ int pe32_main(int argc, char **argv)
             return 0;
         }
     }
-    if (argc < 2 || argc > 28) {
+    if (argc < 2 || argc > 32) {
         print_error(runner_usage);
         return 2;
     }
@@ -2444,6 +2511,17 @@ int pe32_main(int argc, char **argv)
         } else if (strings_equal(argv[i], "--state-fd") && i + 1 < argc) {
             state_fd = (s32)parse_number(argv[++i]);
             state_loaded = forget_input;
+        } else if (strings_equal(argv[i], "--record")) {
+            record = 1;
+        } else if (strings_equal(argv[i], "--replay-fd") && i + 1 < argc) {
+            const u32 size = REPLAY_LIMIT * REPLAY_WORDS * sizeof(u32);
+            u32 fd = parse_number(argv[++i]), used = 0;
+            s32 n;
+            while ((n = syscall3(SYS_READ, fd, (u32)pe32_replay_buffer() + used, size - used)) > 0)
+                used += (u32)n;
+            (void)syscall1(SYS_CLOSE, fd);
+            pe32_replay_play(used / (REPLAY_WORDS * sizeof(u32)));
+            record = 1;
         } else if (strings_equal(argv[i], "--audio-fd") && i + 1 < argc) {
             audio_fd = (s32)parse_number(argv[++i]);
         } else if (strings_equal(argv[i], "--mission") && i + 1 < argc) {
@@ -2535,6 +2613,12 @@ int pe32_main(int argc, char **argv)
             print_error("PE32: unexpected A10Cuba.exe, cannot start the network arenas\n");
             return 1;
         }
+    }
+    if (record && (module_count != 2 ||
+                   pe32_replay_install(modules[0].image, modules[0].size,
+                                       modules[1].image, modules[1].size) < 0)) {
+        print_error("PE32: unexpected A10Cuba.exe, cannot record or replay\n");
+        return 1;
     }
     if (screen_width && apply_screen(&modules[0], screen_width, screen_height) < 0) {
         return 1;

@@ -15,6 +15,7 @@
 #include "host_input.h"
 #include "live_frame.h"
 #include "panel_frame.h"
+#include "replay_log.h"
 #include "scene_frame.h"
 #include "planner.h"
 #include "screen_tiers.h"
@@ -30,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -233,6 +235,7 @@ static void send_pointer(SDL_Renderer *renderer, int fd, int eyes, int width, fl
 
 /* SDL gamepad bridge: sticks become joystick axes, buttons become keys. */
 struct pad_state {
+    bool off;                            /* a replay has its own input */
     SDL_Gamepad *pad;
     int input_fd;
     int lb, rb;
@@ -333,6 +336,7 @@ static void pad_close(struct pad_state *st, SDL_JoystickID id)
  * held sticks even if the dialog consumed the add or axis motion event. */
 static void pad_refresh(struct pad_state *st)
 {
+    if (st->off) return;
     if (st->pad && !SDL_GamepadConnected(st->pad)) {
         pad_close(st, SDL_GetGamepadID(st->pad));
     }
@@ -393,6 +397,11 @@ static struct {
     bool report_new;
     Uint64 next_step;
     int mission;                /* list entry, from 1 */
+
+    uint32_t steps;             /* of the simulator, for recordings */
+    int speed;                  /* of a replay */
+    bool still;                 /* the player has paused it */
+    bool differs;
 } run;
 
 static void send_key(unsigned vk, bool down)
@@ -403,6 +412,7 @@ static void send_key(unsigned vk, bool down)
 
 static void release_all(void)
 {
+    if (run.o->replay) return;
     for (unsigned vk = 0; vk < 256; ++vk) {
         if (!run.held[vk]) continue;
         send_input(run.input_fd, vk <= 4 ? INPUT_BUTTON : INPUT_KEY, vk, 0);
@@ -442,16 +452,43 @@ static bool sync_options(void)
     return changed;
 }
 
+/* A file without a name that holds the log for the runner. */
+static int replay_file(const struct replay_log *log)
+{
+    int made = memfd_create("replay", MFD_CLOEXEC), fd = fcntl(made, F_DUPFD_CLOEXEC, 10);
+    const char *p = (const char *)log->words;
+    size_t left = log->count * REPLAY_WORDS * sizeof *log->words;
+    if (made >= 0) close(made);
+    while (fd >= 0 && left) {
+        ssize_t n = write(fd, p, left);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        p += n;
+        left -= (size_t)n;
+    }
+    if (fd >= 0) lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
 static bool start_runner(void)
 {
     const struct flight_options *o = run.o;
     char exe[4096], dll[4096], mission_arg[16], screen_arg[24], offset_arg[16], loadout_arg[64];
-    const char *args[32];
-    int pipes[4][2], n = 0;
+    const char *args[36];
+    int pipes[4][2], n = 0, replay_fd = -1;
     unsigned w, h;
     /* The game renders at the size that fits; the window scales it up. */
     app_flight_size(&run.window_w, &run.window_h);
     a10_screen_for_window((unsigned)(run.window_w / o->eyes), (unsigned)run.window_h, &w, &h);
+    if (o->replay) {            /* the game updates what is in view differently */
+        w = o->replay->width;
+        h = o->replay->height;
+    } else if (o->record) {
+        o->record->width = w;
+        o->record->height = h;
+    }
     snprintf(exe, sizeof exe, "%s/A10Cuba.exe", o->game_dir);
     snprintf(dll, sizeof dll, "%s/A10Sim.dll", o->game_dir);
     snprintf(screen_arg, sizeof screen_arg, "%ux%u", w, h);
@@ -493,9 +530,17 @@ static bool start_runner(void)
             args[n++] = "6";
         }
     }
+    if (o->replay) {
+        replay_fd = replay_file(o->replay);
+        if (replay_fd < 0) return SDL_SetError("Cannot start the replay: %s", strerror(errno));
+        args[n++] = "--replay-fd";
+        args[n++] = "8";
+    } else if (o->record) {
+        args[n++] = "--record";
+    }
     args[n] = NULL;
 
-    /* Descriptors 3 to 7 are for the runner. The last is a socket: a saved
+    /* Descriptors 3 to 8 are for the runner. 7 is a socket: a saved
      * copy looks for its number without taking another's. */
     for (int i = 0; i < 4; ++i) {
         if ((i == 3 ? socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pipes[i])
@@ -515,7 +560,7 @@ static bool start_runner(void)
     run.child = fork();
     if (run.child == 0) {
         if (dup2(pipes[0][1], 3) < 0 || dup2(pipes[1][0], 4) < 0 || dup2(pipes[2][1], 5) < 0 ||
-            dup2(pipes[3][0], 7) < 0 ||
+            dup2(pipes[3][0], 7) < 0 || (replay_fd >= 0 && dup2(replay_fd, 8) < 0) ||
             (app.mailbox && dup2(app.mailbox_fd, 6) < 0)) _exit(127);
         execvp(args[0], (char *const *)args);
         perror(args[0]);
@@ -525,6 +570,7 @@ static bool start_runner(void)
     close(pipes[1][0]);
     close(pipes[2][1]);
     close(pipes[3][0]);
+    if (replay_fd >= 0) close(replay_fd);
     run.wake_fd = pipes[3][1];
     run.frames_fd = pipes[0][0];
     run.input_fd = run.pad.input_fd = pipes[1][1];
@@ -538,7 +584,7 @@ static void move_audio(void)
     ssize_t got;
     while ((got = read(run.audio_fd, pcm, sizeof pcm)) > 0) {
         /* Keep latency bounded if the runner outpaces the device. */
-        if (app.audio && !run.paused && SDL_GetAudioStreamQueued(app.audio) < 44100 * 4 / 2)
+        if (app.audio && !run.paused && run.speed == 1 && SDL_GetAudioStreamQueued(app.audio) < 44100 * 4 / 2)
             SDL_PutAudioStreamData(app.audio, pcm, (int)got);
     }
 }
@@ -634,7 +680,7 @@ static enum received bad(const char *what)
  * headset does. Recordings have exactly one picture for each step. */
 static bool between_steps(void)
 {
-    return run.live && app.gl && gl_flight_has_scene(app.gl) && !app_headset_on() &&
+    return run.live && run.speed == 1 && app.gl && gl_flight_has_scene(app.gl) && !app_headset_on() &&
            !run.o->max_frames && !app_has_script();
 }
 
@@ -705,6 +751,34 @@ static void use_panel(void)
     if (to.focal > 0) gl_flight_panel(app.gl, &to);
 }
 
+/* The log of the flight, or how far a replay is. */
+static bool read_log(uint32_t count, bool differs)
+{
+    static uint32_t words[1024 * REPLAY_WORDS];
+    uint32_t head[2];
+    struct replay_log *log = run.o->record;
+    if (!read_full(run.frames_fd, head, sizeof head)) return false;
+    run.steps = head[0];
+    if (log) {
+        /* Won or lost belongs to the flight that ended, not to a saved state. */
+        if (head[1] < log->count) log->result = 0;
+        log->steps = head[0];
+        if (!replay_log_put(log, head[1], NULL, 0)) return false;
+    }
+    while (count) {
+        uint32_t part = SDL_min(count, 1024);
+        if (!read_full(run.frames_fd, words, part * REPLAY_WORDS * sizeof *words)) return false;
+        if (log && !replay_log_put(log, log->count, words, part)) return false;
+        count -= part;
+    }
+    if (differs && !run.differs) {
+        fprintf(stderr, "Replay: step %u differs from the flight\n", (unsigned)run.steps);
+        app_notice("This replay no longer matches the flight");
+    }
+    run.differs |= differs;
+    return true;
+}
+
 static enum received receive(void)
 {
     uint32_t header[3];
@@ -723,6 +797,8 @@ static enum received receive(void)
         else saved_state((int)header[2]);
         return GOT_NOTHING;
     }
+    if (header[0] == REPLAY_MESSAGE)
+        return read_log(header[1], header[2] != 0) ? GOT_NOTHING : bad("bad recording");
     if (header[0] == SCENE_FRAME) {
         if (!app.gl || !header[1] || header[1] > SCENE_WORD_LIMIT) return bad("bad scene");
         if (!run.scene) run.scene = malloc(SCENE_WORD_LIMIT * sizeof *run.scene);
@@ -756,7 +832,10 @@ static enum received receive(void)
         run.polygons = run.cockpit = run.window_w = -1;
         app.menu.viewing = false;
         sync_options();
-        send_input(run.input_fd, INPUT_UI_RESULT, UI_SYNC_GAMEPAD, run.pad.pad != NULL);
+        if (run.o->record) run.o->record->joystick = run.pad.pad != NULL;
+        send_input(run.input_fd, INPUT_UI_RESULT, UI_SYNC_GAMEPAD,
+                   run.o->replay ? run.o->replay->joystick : run.pad.pad != NULL);
+        if (run.o->replay) return GOT_NOTHING;
         if (run.pad.pad) {
             const char *name = SDL_GetGamepadName(run.pad.pad);
             fprintf(stderr, "Flight controls: joystick 0 (%s)\n", name ? name : "SDL gamepad");
@@ -797,8 +876,8 @@ static enum received receive(void)
     if (run.live && run.panel && run.panel->fresh) use_panel();
     app.menu.flying = true;
     /* The map has nothing to show of the network arenas. */
-    app.menu.can_map = run.mission > 0 && !run.map && arena_of(run.mission - 1) < 0;
-    app.menu.can_save = !run.map;
+    app.menu.can_map = !run.o->replay && run.mission > 0 && !run.map && arena_of(run.mission - 1) < 0;
+    app.menu.can_save = !run.map && !run.o->replay;
     return GOT_FRAME;
 }
 
@@ -853,7 +932,7 @@ static void menu_opened(bool open)
 {
     run.paused = open;
     if (open) release_all();
-    send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, open);
+    send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, open || run.still);
     if (!open) {
         apply_host_cursor(app.window);
         pad_refresh(&run.pad);
@@ -890,6 +969,12 @@ static bool native_screen(void)
     /* The game is back at its mission list. Another mission needs another
      * runner, and the start screen has the list. */
     if (screen == UI_SCREEN_MISSIONS) return false;
+    if (run.o->record && screen == UI_SCREEN_PAUSE_MAP)
+        run.o->record->result = arg & UI_RESULT_WON ? 1 : arg & UI_RESULT_LOST ? -1 : 0;
+    if (run.o->replay) {        /* the game opens the map by itself after a crash */
+        send_input(run.input_fd, INPUT_UI_RESULT, screen, UI_PAUSE_RESUME);
+        return true;
+    }
     run.saving = 0;
     release_all();
     app.menu_opened = NULL;     /* the runner is waiting for the answer */
@@ -1101,6 +1186,55 @@ static bool show_map(void)
     return ok;
 }
 
+/* ---- Replays ------------------------------------------------------------------- */
+
+enum { FASTEST = 8 };
+
+static void replay_notice(void)
+{
+    char text[80], now[16], end[16];
+    replay_time(run.steps, now, sizeof now);
+    replay_time(run.o->replay->steps, end, sizeof end);
+    if (run.still) snprintf(text, sizeof text, "Paused  %s of %s", now, end);
+    else snprintf(text, sizeof text, "%dx  %s of %s", run.speed, now, end);
+    app_notice(text);
+}
+
+static void replay_speed(int speed)
+{
+    if (speed < 1 || speed > FASTEST) return;
+    run.speed = speed;
+    if (speed > 1 && app.audio) SDL_ClearAudioStream(app.audio);
+    send_input(run.input_fd, INPUT_OPTION, OPTION_SPEED, (uint32_t)speed);
+}
+
+/* Returns false to end it. */
+static bool replay_event(const SDL_Event *e)
+{
+    SDL_Keycode key = e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat ? e->key.key : 0;
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        switch (e->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_SOUTH: key = SDLK_SPACE; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: key = SDLK_LEFT; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: key = SDLK_RIGHT; break;
+        case SDL_GAMEPAD_BUTTON_EAST: key = SDLK_ESCAPE; break;
+        default: break;
+        }
+    }
+    switch (key) {
+    case SDLK_ESCAPE: return false;
+    case SDLK_SPACE:
+        run.still = !run.still;
+        send_input(run.input_fd, INPUT_OPTION, OPTION_PAUSE, run.still);
+        break;
+    case SDLK_LEFT: replay_speed(run.speed / 2); break;
+    case SDLK_RIGHT: replay_speed(run.speed * 2); break;
+    default: return true;
+    }
+    replay_notice();
+    return true;
+}
+
 static void handle_event(const SDL_Event *e)
 {
     const bool pad = run.pad.pad != NULL;
@@ -1177,13 +1311,16 @@ static bool loop(void)
     Uint64 shown = 0;
     for (;;) {
         SDL_Event event;
-        while (app_hooks.poll(&event)) handle_event(&event);
+        while (app_hooks.poll(&event)) {
+            if (!o->replay) handle_event(&event);
+            else if (!replay_event(&event)) return true;
+        }
         app_run_menu();
         if (leaving()) return !*SDL_GetError() || app.request != APP_GO_ON;
         if (app.save_state) save_state();
-        if (app.to_cockpit) map_order(LIVE_COCKPIT, 0, 0, NULL, 0);
+        if (app.to_cockpit && !o->replay) map_order(LIVE_COCKPIT, 0, 0, NULL, 0);
         app.to_cockpit = false;
-        if (app.open_map) show_map();
+        if (app.open_map && !o->replay) show_map();
         if (app.request != APP_GO_ON) continue;
         sync_options();
         move_audio();
@@ -1194,6 +1331,7 @@ static bool loop(void)
         Uint64 since = SDL_GetTicks() - shown;
         int wait = app_headset_on() ? 1 : !smooth ? 10 : since < 3 ? 4 - (int)since : 1;
         enum received got = run.screen[0] ? GOT_SCREEN : receive_within(wait);
+        if (o->replay && run.steps >= o->replay->steps) return true;
         if (got == GOT_END) {
             if (*SDL_GetError()) return false;
             if (run.count && !o->max_frames) return true;
@@ -1201,6 +1339,7 @@ static bool loop(void)
         }
         if (got == GOT_SCREEN && !native_screen() && app.request != APP_LOAD) return true;
         if (got != GOT_FRAME) {
+            if (got == GOT_NOTHING && run.still && !smooth && !show_frame()) return false;
             /* The picture that belongs to a new scene is about to come. */
             if (got != GOT_NOTHING || !smooth || run.scene_new) continue;
             gl_flight_scene_now(app.gl);
@@ -1208,9 +1347,11 @@ static bool loop(void)
             shown = SDL_GetTicks();
             continue;
         }
+        ++run.count;
+        /* The window cannot show all pictures of a fast replay. */
+        if (run.speed > 1 && !app_has_script() && SDL_GetTicks() - shown < 16) continue;
         if (between_steps()) gl_flight_scene_now(app.gl);
         shown = SDL_GetTicks();
-        ++run.count;
         bool final = o->max_frames && run.count >= o->max_frames;
         if (final && o->snapshot && run.live && !app_headset_on()) app.snapshot = o->snapshot;
         if (!show_frame()) return false;
@@ -1226,6 +1367,9 @@ bool flight_run(const struct flight_options *options, int *mission)
 {
     memset(&run, 0, sizeof run);
     run.o = options;
+    run.speed = 1;
+    run.pad.off = options->replay != NULL;
+    if (options->record) replay_log_free(options->record);
     run.mission = *mission = options->mission;
     run.polygons = run.cockpit = -1;
     run.words = malloc(LIVE_WORDS * sizeof *run.words);
@@ -1240,8 +1384,10 @@ bool flight_run(const struct flight_options *options, int *mission)
         app.menu_opened = menu_opened;
         app.redraw = redraw;
         app.remove_state = remove_state;
-        app.menu.can_load = true;
+        app.menu.can_load = !options->replay;
         app_hooks.free_stick = true;
+        if (options->replay)
+            app_notice("Replay: Space pauses, Left and Right change the speed, Esc ends");
         pad_refresh(&run.pad);
         ok = loop();
         app_hooks.free_stick = false;

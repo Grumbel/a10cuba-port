@@ -23,8 +23,9 @@ enum host_option {
                              * 2: stream the world as well (scene_frame.h) */
     OPTION_MAP = 3,         /* send reports for the live map */
     OPTION_SAVE = 4,        /* keep a copy of the game */
-    OPTION_COCKPIT = 5      /* with OPTION_POLYGONS 2: send the instruments, too
+    OPTION_COCKPIT = 5,     /* with OPTION_POLYGONS 2: send the instruments, too
                              * (panel_frame.h) */
+    OPTION_SPEED = 6        /* the clock runs so many times as fast, for replays */
 };
 
 /* From the runner: {STATE_MESSAGE, its own process if it was just loaded or 0,

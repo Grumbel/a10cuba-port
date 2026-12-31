@@ -11,6 +11,7 @@
 #include "game_files.h"
 #include "loadout.h"
 #include "planner.h"
+#include "replays.h"
 #include "screen_tiers.h"
 #include "start_menu.h"
 #include "stereo.h"
@@ -75,6 +76,7 @@ static int usage(const char *program, int status)
             "  --theater NAME     Mac missions: germany, redflag or quickstart\n"
             "  --plan             edit the flight paths first\n"
             "  --plan-new         the same, from the original paths\n"
+            "  --replay FILE      show a recorded flight\n"
             "  --ui-dir DIR       bitmaps for the weapons screen and the in-flight map\n"
             "                     (default $A10_CUBA_UI_DIR)\n"
             "  --data DIR         unpacked games, for the start screen, theaters\n"
@@ -109,7 +111,8 @@ static struct {
     int mission;                /* list entry from 1, 0: not chosen yet */
     bool plan, plan_new;
     char problem[256];          /* why it cannot be flown, or empty */
-    char derived[4096], theater_dir[4096], plan_file[4096], ui_dir[4096];
+    char derived[4096], theater_dir[4096], plan_file[4096], ui_dir[4096], replay_file[4096];
+    const char *replay;         /* a file to show instead of a flight, or null */
 } game;
 
 static bool exists(const char *path)
@@ -204,6 +207,70 @@ static const char *plan_game(const char *base)
     return game.derived;
 }
 
+/* Show a recorded flight, in the game it was flown in. */
+static bool show_replay(struct flight_options *flight)
+{
+    static struct replay replay;
+    const char *theater = game.theater;
+    const int mission = game.mission;
+    int flown;
+    bool ok = replay_load(game.replay, &replay);
+    if (!ok) SDL_strlcpy(game.problem, SDL_GetError(), sizeof game.problem);
+    game.theater = *replay.theater ? replay.theater : NULL;
+    game.mission = replay.mission;
+    if (ok && game.theater && !game.data) {
+        snprintf(game.problem, sizeof game.problem, "A replay from %s needs --data.", game.theater);
+        ok = false;
+    }
+    const char *directory = ok ? prepare_game() : NULL;
+    if (directory && replay.planned) {
+        char plan[4200], target[4096];
+        const char *models = !game.theater && game.mission <= TRAINING ? "CubaTrainingModels.db"
+                                                                       : "CubaModels.db";
+        replay_plan_file(&replay, plan, sizeof plan);
+        snprintf(target, sizeof target, "%s/replayed", game.data ? game.data : ".");
+        if (!game.data || !game_files_derive(directory, target) ||
+            !game_files_replace(plan, target, models)) {
+            snprintf(game.problem, sizeof game.problem, "The flight paths of the replay are missing.");
+            directory = NULL;
+        } else {
+            snprintf(game.derived, sizeof game.derived, "%s", target);
+            directory = game.derived;
+        }
+    }
+    ok = directory != NULL;
+    if (ok) {
+        flight->game_dir = directory;
+        flight->mission = game.mission;
+        flight->loadout = replay.has_loadout ? &replay.loadout : NULL;
+        flight->record = NULL;
+        flight->replay = &replay.log;
+        app.request = APP_GO_ON;
+        app.menu.can_plan = false;
+        ok = flight_run(flight, &flown);
+        flight->replay = NULL;
+        app.menu.can_plan = game.data != NULL;
+        if (!ok) SDL_strlcpy(game.problem, SDL_GetError(), sizeof game.problem);
+    }
+    replay_log_free(&replay.log);
+    game.theater = theater;
+    game.mission = mission;
+    return ok;
+}
+
+/* The flight that has just ended. PLANNED: with the paths of game.plan_file. */
+static void keep_flight(struct replay *replay, const struct loadout *loadout, bool planned)
+{
+    if (replay->log.steps < REPLAY_SHORTEST) return;
+    replay->mission = game.mission;
+    SDL_strlcpy(replay->theater, game.theater ? game.theater : "", sizeof replay->theater);
+    mission_title(game.mission, replay->title, sizeof replay->title);
+    replay->has_loadout = loadout != NULL;
+    if (loadout) replay->loadout = *loadout;
+    if (!replay_save(replay, planned ? game.plan_file : NULL))
+        fprintf(stderr, "The flight was not recorded: %s\n", SDL_GetError());
+}
+
 /* Go from screen to screen until the player quits. */
 static bool play(struct flight_options *flight, bool start)
 {
@@ -213,6 +280,8 @@ static bool play(struct flight_options *flight, bool start)
     bool search = true, ok = true;
     enum app_request next = start ? APP_START : game.plan ? APP_PLAN : APP_GO_ON;
     const char *directory = NULL;
+    static struct replay recorded;
+    bool planned = false;
     app.menu.can_plan = game.data != NULL;
     while (next != APP_QUIT) {
         app.request = APP_GO_ON;
@@ -226,15 +295,34 @@ static bool play(struct flight_options *flight, bool start)
                 choice.theater = game.theater;
                 choice.mission = game.theater ? game.mission - TRAINING : game.mission;
             }
+            choice.replay = game.replay;
+            game.replay = NULL;
             int chosen = start_menu_run(&o, &choice);
             app.menu.can_plan = game.data != NULL;
             search = false;
             game.problem[0] = 0;
             if (!chosen) break;
-            game.theater = choice.theater;
-            game.mission = choice.mission + (choice.theater ? TRAINING : 0);
             directory = NULL;
+            if (choice.replay) {    /* the list changes */
+                SDL_strlcpy(game.replay_file, choice.replay, sizeof game.replay_file);
+                game.replay = game.replay_file;
+            } else {
+                game.theater = choice.theater;
+                game.mission = choice.mission + (choice.theater ? TRAINING : 0);
+            }
             next = choice.plan ? APP_PLAN : APP_GO_ON;
+        }
+        if (game.replay) {
+            app.menu.can_start = has_start;
+            ok = show_replay(flight);
+            if (!ok) {
+                fprintf(stderr, "%s\n", game.problem);
+                if (!has_start || flight->max_frames) return false;
+                app.request = APP_START;
+                ok = true;
+            }
+            next = app.request != APP_GO_ON ? app.request : has_start ? APP_START : APP_QUIT;
+            continue;
         }
         if (next == APP_PLAN) {
             /* The arenas have no flight paths: open the map with a mission. */
@@ -244,6 +332,7 @@ static bool play(struct flight_options *flight, bool start)
             app.menu.can_plan = false;
             app.menu.can_start = has_start;
             directory = base ? plan_game(base) : NULL;
+            planned = directory != NULL;
             app.menu.can_plan = true;
             if (app.request != APP_GO_ON) {
                 next = app.request;
@@ -251,6 +340,7 @@ static bool play(struct flight_options *flight, bool start)
             }
         } else if (next == APP_GO_ON) {
             directory = prepare_game();
+            planned = false;
         }
         if (!directory && !game.problem[0]) {   /* the map was left */
             next = has_start ? APP_START : APP_QUIT;
@@ -263,6 +353,8 @@ static bool play(struct flight_options *flight, bool start)
             flight->mission = game.mission;
             flight->loadout = loadout_get(game.game_dir, game.theater, game.mission, &loadout)
                                   ? &loadout : NULL;
+            /* Tests have no --data; their flights are nobody's. */
+            flight->record = game.data && !flight->max_frames ? &recorded.log : NULL;
             app.request = APP_GO_ON;
             app.menu.can_start = has_start;
             app.menu.can_plan = game.data && (game.theater || arena_of(game.mission - 1) < 0);
@@ -270,6 +362,8 @@ static bool play(struct flight_options *flight, bool start)
             app.menu.can_plan = game.data != NULL;
             if (!ok) SDL_strlcpy(game.problem, SDL_GetError(), sizeof game.problem);
             game.mission = flown;
+            if (flight->record) keep_flight(&recorded, flight->loadout, planned);
+            replay_log_free(&recorded.log);
         }
         if (!ok) {
             fprintf(stderr, "%s\n", game.problem);
@@ -335,6 +429,7 @@ int main(int argc, char **argv)
             if (game.folders < (int)SDL_arraysize(game.find) - 1) game.find[game.folders++] = v;
         }
         else if (v && !strcmp(a, "--theater")) game.theater = v;
+        else if (v && !strcmp(a, "--replay")) game.replay = v;
         else if (v && !strcmp(a, "--max-frames")) flight.max_frames = atoi(v);
         else if (v && !strcmp(a, "--snapshot")) flight.snapshot = v;
         else if (v && !strcmp(a, "--scale")) scale = SDL_max(1, atoi(v));
@@ -464,8 +559,9 @@ int main(int argc, char **argv)
     } else if (headset != HEADSET_OFF && !app_set_headset(headset)) {
         fprintf(stderr, "The headset was asked for and does not work. Not starting.\n");
     } else {
-        bool start = game.data && game.importer && !game.mission && !game.plan;
-        if (!start && !game.plan && !game.mission) game.mission = 1;
+        bool start = game.data && game.importer && !game.mission && !game.plan &&
+                     !game.replay;
+        if (!start && !game.plan && !game.mission && !game.replay) game.mission = 1;
         if (play(&flight, start) && !app.failed) status = 0;
     }
     app_close();

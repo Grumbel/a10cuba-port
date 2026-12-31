@@ -52,7 +52,8 @@ target_compile_options(a10-model-viewer PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-model-viewer PRIVATE a10-model-gl)
 
 add_executable(a10-sdl-host src/sdl_host.c src/app.c src/arenas.c src/app_hooks.c src/flight.c
-    src/briefing.c src/game_files.c src/loadout.c src/menu.c src/mission_planner.c src/settings.c src/start_menu.c
+    src/briefing.c src/game_files.c src/loadout.c src/menu.c src/mission_planner.c src/replays.c
+    src/settings.c src/start_menu.c
     src/text.c src/ui_layout.c src/ui_screens.c src/user_dirs.c src/vr_wear.c)
 target_compile_features(a10-sdl-host PRIVATE c_std_11)
 target_compile_options(a10-sdl-host PRIVATE -Wall -Wextra)
