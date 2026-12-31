@@ -308,6 +308,30 @@ class SceneTests(unittest.TestCase):
                   if max(abs(a - b) for a, b in zip(old(*p), new(*p))) > 12]
         self.assertLess(len(differ), len(places) // 50, differ[:20])
 
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_cockpit_in_the_window(self):
+        """Our cockpit has its instruments where the game takes the mouse."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy")
+            paths = [Path(directory, f"{i}.bmp") for i in range(2)]
+            hosts = [subprocess.Popen(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1", "--new-renderer",
+                 "--screen", "1920x1080", "--max-frames", "24", "--snapshot", path, *option],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for option, path in zip(([], ["--cockpit-3d"]), paths)]
+            for host in hosts:
+                self.assertEqual(host.wait(45), 0)
+            (size, old), (new_size, new) = map(picture, paths)
+        self.assertEqual(size, new_size)
+
+        def differ(xs, ys):
+            places = [(x, y) for y in ys for x in xs]
+            return sum(max(abs(a - b) for a, b in zip(old(*p), new(*p))) > 40
+                       for p in places) / len(places)
+        # The instruments, and a post of the windscreen that was sky.
+        self.assertLess(differ(range(260, 1660, 4), range(640, 1070, 4)), 0.15)
+        self.assertGreater(differ(range(535, 556, 2), range(15, 40, 3)), 0.8)
+
 
 if __name__ == "__main__":
     if "--frame-fd" in sys.argv:

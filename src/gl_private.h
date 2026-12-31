@@ -52,6 +52,9 @@ enum {
     GL_LINK_STATUS = 0x8B82,
     GL_INFO_LOG_LENGTH = 0x8B84,
     GL_FRAMEBUFFER = 0x8D40,
+    GL_READ_FRAMEBUFFER = 0x8CA8,
+    GL_DRAW_FRAMEBUFFER = 0x8CA9,
+    GL_LINEAR_MIPMAP_LINEAR = 0x2703,
     GL_RENDERBUFFER = 0x8D41,
     GL_COLOR_ATTACHMENT0 = 0x8CE0,
     GL_DEPTH_ATTACHMENT = 0x8D00,
@@ -138,6 +141,11 @@ typedef struct {
     void (*FramebufferRenderbuffer)(unsigned target, unsigned attachment,
                                     unsigned renderbuffertarget,
                                     unsigned renderbuffer);
+    void (*RenderbufferStorageMultisample)(unsigned target, int samples, unsigned internalformat,
+                                           int width, int height);
+    void (*BlitFramebuffer)(int x0, int y0, int x1, int y1, int to_x0, int to_y0, int to_x1,
+                            int to_y1, unsigned mask, unsigned filter);
+    void (*GenerateMipmap)(unsigned target);
     void (*DeleteRenderbuffers)(int n, const unsigned *renderbuffers);
     void (*GenVertexArrays)(int n, unsigned *arrays);
     void (*BindVertexArray)(unsigned array);
@@ -163,7 +171,10 @@ struct GlView {
     struct SceneGl *scene;      /* scene_gl.c */
     struct HudGl *hud;
     struct CockpitGl *cockpit;  /* cockpit_gl.c */
-    bool cockpit_on;
+    bool cockpit_on, window_cockpit;    /* wanted in the headset, in the window */
+    unsigned smooth_fbo, smooth_colour, smooth_depth;   /* with 4 samples */
+    int smooth_w, smooth_h;
+    bool no_smooth;
     bool scene_on;
     Vec3 air;                   /* the colour of the distance */
     unsigned rgb_prog;
@@ -215,6 +226,8 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count);
 /* Draw into the current framebuffer, over a cleared depth buffer. The view is
  * the head of a polygon stream (live_frame.h). */
 int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view);
+/* Whether that has our cockpit instead of the game's canopy. */
+bool scene_gl_has_cockpit(const GlView *v);
 /* The same for an eye of the headset, with the cockpit's shell over it. */
 int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye);
 /* Show the world of NOW (SDL_GetTicksNS in ms), between the last two messages.
@@ -231,7 +244,8 @@ void scene_gl_turn(const GlView *v, float turn[16]);
 int cockpit_gl_open(GlView *v);
 void cockpit_gl_close(GlView *v);
 void cockpit_gl_panel(GlView *v, const GlPanel *panel);
-bool cockpit_gl_ready(const GlView *v);
+/* Whether there is a panel for the window or for the headset. */
+bool cockpit_gl_ready(const GlView *v, bool window);
 /* Over everything. The rows of SEAT lead from the cockpit to the eye's seat
  * space. The sun is a direction in the cockpit, or 0. */
 void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun, Vec3 gain,

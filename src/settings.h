@@ -11,6 +11,7 @@ enum setting {
     SET_FULLSCREEN, SET_WINDOW_WIDTH, SET_WINDOW_HEIGHT, SET_VSYNC,
     SET_POLYGONS,           /* 0: the game's own picture, 1: its polygons in OpenGL,
                              * 2: its world in a renderer of ours */
+    SET_COCKPIT,            /* in the window. 0: the game's, 1: cockpit_gl.c */
     SET_VOLUME, SET_MUTE,
     SET_VR_MIRROR,          /* enum vr_mirror */
     SET_VR_SCREEN,          /* percent */

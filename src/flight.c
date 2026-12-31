@@ -13,6 +13,7 @@
 #include "gamepad_map.h"
 #include "host_input.h"
 #include "live_frame.h"
+#include "panel_frame.h"
 #include "scene_frame.h"
 #include "planner.h"
 #include "screen_tiers.h"
@@ -21,6 +22,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -378,6 +380,8 @@ static struct {
     int window_w, window_h, polygons;   /* last sent to the runner */
     uint32_t *scene;                    /* the message before the next frame */
     bool scene_new;
+    int cockpit;                        /* sent: whether the window has it in 3D */
+    struct panel *panel;                /* its instruments, or null */
     bool paused;
     bool map, map_paused;       /* the live map is open; its own pause */
     bool map_new;               /* a frame that the map has not shown */
@@ -416,6 +420,8 @@ static void release_all(void)
  * is different. */
 static bool sync_options(void)
 {
+    int cockpit = app.gl && run.o->eyes == 1 && !app_headset_on() &&
+                  app.settings.now[SET_POLYGONS] == 2 && app.settings.now[SET_COCKPIT];
     int w, h, polygons = app.gl && run.o->eyes == 1 ? app.settings.now[SET_POLYGONS] : 0;
     bool changed = false;
     app_flight_size(&w, &h);
@@ -428,6 +434,12 @@ static bool sync_options(void)
     if (polygons != run.polygons) {
         send_input(run.input_fd, INPUT_OPTION, OPTION_POLYGONS, (uint32_t)polygons);
         run.polygons = polygons;
+        changed = true;
+    }
+    if (cockpit != run.cockpit) {
+        send_input(run.input_fd, INPUT_OPTION, OPTION_COCKPIT, (uint32_t)cockpit);
+        if (app.gl) gl_flight_window_cockpit(app.gl, cockpit);
+        run.cockpit = cockpit;
         changed = true;
     }
     return changed;
@@ -618,6 +630,73 @@ static enum received bad(const char *what)
 }
 
 /* Read a message that is known to have begun. */
+/* Whether the window shows the world between the simulator's steps, as the
+ * headset does. Recordings have exactly one picture for each step. */
+static bool between_steps(void)
+{
+    return run.live && app.gl && gl_flight_has_scene(app.gl) && !app_headset_on() &&
+           !run.o->max_frames && !app_has_script();
+}
+
+/* The instruments of the cockpit in 3D (panel_frame.h). */
+struct panel {
+    int width, height, down, needle_count;
+    bool fresh;                 /* it came with the next frame */
+    struct vr_needle needles[VR_NEEDLES];
+    uint8_t pixels[VR_WIDTH * VR_PANEL_HEIGHT], mask[VR_WIDTH * VR_PANEL_HEIGHT];
+    uint32_t rgba[VR_WIDTH * VR_PANEL_HEIGHT];
+    uint32_t words[PANEL_WORD_LIMIT];
+};
+
+static bool read_panel(uint32_t count, uint32_t needles)
+{
+    if (!run.panel) run.panel = calloc(1, sizeof *run.panel);
+    struct panel *p = run.panel;
+    if (!p || count < PANEL_HEAD || count > PANEL_WORD_LIMIT || needles > VR_NEEDLES ||
+        !read_full(run.frames_fd, p->words, count * sizeof *p->words)) return false;
+    const uint32_t *in = p->words, w = in[PANEL_COLUMNS], h = in[PANEL_ROWS];
+    if (!w || w % 4 || w > VR_WIDTH || !h || h > VR_PANEL_HEIGHT) return false;
+    const uint32_t before = PANEL_HEAD + 3 * needles, flags = (h + 31) / 32;
+    if (count < before + flags) return false;
+    const uint32_t *changed = in + before;
+    uint32_t rows = 0;
+    for (uint32_t y = 0; y < h; ++y) rows += changed[y / 32] >> y % 32 & 1;
+    if (count != before + flags + rows * (w / 2)) return false;
+    p->width = (int)w;
+    p->height = (int)h;
+    p->down = (int32_t)in[PANEL_DOWN];
+    p->needle_count = (int)needles;
+    memcpy(p->needles, in + PANEL_HEAD, needles * sizeof *p->needles);
+    const uint32_t *row = changed + flags;
+    for (uint32_t y = 0; y < h; ++y) {
+        if (!(changed[y / 32] >> y % 32 & 1)) continue;
+        memcpy(p->pixels + y * w, row, w);
+        memcpy(p->mask + y * w, row + w / 4, w);
+        row += w / 2;
+    }
+    p->fresh = true;
+    return true;
+}
+
+/* With the palette and the view of the frame that has just come. */
+static void use_panel(void)
+{
+    struct panel *p = run.panel;
+    uint32_t palette[256];
+    memcpy(palette, run.palette, sizeof palette);
+    for (int i = 0; i < p->width * p->height; ++i)
+        p->rgba[i] = p->mask[i] == LIVE_PANEL ? palette[p->pixels[i]] | 0xff000000u
+                   : p->mask[i] == LIVE_GLASS ? 0x20000000u : 0;
+    float near_z = (float)(run.words[2] & 0xffff);
+    GlPanel to = {.window = true, .still = !between_steps(), .width = p->width, .height = p->height,
+                  .top = -(int16_t)(run.words[0] >> 16) / 4 + p->down,
+                  .focal = (int)SDL_lroundf(fabsf((float)(int16_t)run.words[1] * near_z * 0.25f)),
+                  .pixels = p->rgba, .needles = p->needles, .needle_count = p->needle_count,
+                  .needle_colour = palette[0xc0]};
+    p->fresh = false;
+    if (to.focal > 0) gl_flight_panel(app.gl, &to);
+}
+
 static enum received receive(void)
 {
     uint32_t header[3];
@@ -645,6 +724,10 @@ static enum received receive(void)
         run.scene_new = true;
         return GOT_NOTHING;
     }
+    if (header[0] == PANEL_FRAME) {
+        if (!read_panel(header[1], header[2])) return bad("bad instruments");
+        return GOT_NOTHING;
+    }
     if (header[0] == LIVE_REPORT) {
         if (header[1] < LIVE_HEAD || header[1] > LIVE_WORD_LIMIT || header[2] > LIVE_UNIT_LIMIT ||
             !read_full(run.frames_fd, run.report, header[1] * sizeof *run.report))
@@ -662,7 +745,7 @@ static enum received receive(void)
         }
         pad_refresh(&run.pad);
         /* The runner may be a new process. It has to hear everything again. */
-        run.polygons = run.window_w = -1;
+        run.polygons = run.cockpit = run.window_w = -1;
         app.menu.viewing = false;
         sync_options();
         send_input(run.input_fd, INPUT_UI_RESULT, UI_SYNC_GAMEPAD, run.pad.pad != NULL);
@@ -703,6 +786,7 @@ static enum received receive(void)
             !read_full(run.frames_fd, run.words, run.info[0] * sizeof *run.words) ||
             !read_full(run.frames_fd, run.mask, size)) return bad("invalid OpenGL frame");
     }
+    if (run.live && run.panel && run.panel->fresh) use_panel();
     app.menu.flying = true;
     app.menu.can_map = run.mission > 0 && !run.map;
     app.menu.can_save = !run.map;
@@ -1113,14 +1197,6 @@ static bool save_last(const char *path)
     return ok;
 }
 
-/* Whether the window shows the world between the simulator's steps, as the
- * headset does. Recordings have exactly one picture for each step. */
-static bool between_steps(void)
-{
-    return run.live && app.gl && gl_flight_has_scene(app.gl) && !app_headset_on() &&
-           !run.o->max_frames && !app_has_script();
-}
-
 static bool loop(void)
 {
     const struct flight_options *o = run.o;
@@ -1177,7 +1253,7 @@ bool flight_run(const struct flight_options *options, int *mission)
     memset(&run, 0, sizeof run);
     run.o = options;
     run.mission = *mission = options->mission;
-    run.polygons = -1;
+    run.polygons = run.cockpit = -1;
     if (options->keep_loadout && options->ui_dir && loaded == options->mission - 1) run.replay = 2;
     run.words = malloc(LIVE_WORDS * sizeof *run.words);
     run.report = malloc(LIVE_WORD_LIMIT * sizeof *run.report);
@@ -1220,6 +1296,8 @@ bool flight_run(const struct flight_options *options, int *mission)
     free(run.words);
     free(run.report);
     free(run.scene);
+    free(run.panel);
+    if (app.gl) gl_flight_window_cockpit(app.gl, false);
     *mission = run.mission;
     vr_forget_scene();
     cursor_mode = 0;

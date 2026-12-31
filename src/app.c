@@ -251,6 +251,7 @@ bool app_open(const struct app_options *o)
     if (o->original) settings_override(&app.settings, SET_POLYGONS, 0);
     if (o->opengl) settings_override(&app.settings, SET_POLYGONS, 1);
     if (o->scene) settings_override(&app.settings, SET_POLYGONS, 2);
+    if (o->cockpit) settings_override(&app.settings, SET_COCKPIT, 1);
     int w = o->width ? o->width : set[SET_WINDOW_WIDTH] ? set[SET_WINDOW_WIDTH] : o->fallback_width;
     int h = o->width ? o->height : set[SET_WINDOW_HEIGHT] ? set[SET_WINDOW_HEIGHT] : o->fallback_height;
     if (set[SET_FULLSCREEN]) flags |= SDL_WINDOW_FULLSCREEN;

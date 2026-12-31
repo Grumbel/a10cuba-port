@@ -688,6 +688,31 @@ static void draw_shell(GlView *v, int kind)
     draw_kinds(v, 1u << kind, 1.0f);
 }
 
+static const SceneObject *find_kind(const struct SceneGl *s, int kind)
+{
+    const SceneObject *found = NULL;
+    for (int i = 0; i < s->count; ++i)
+        if (s->objects[i].kind == kind) found = &s->objects[i];
+    return found;
+}
+
+/* Our cockpit, turned like the game's SHELL. */
+static void draw_cockpit(GlView *v, const GlEye *eye, const SceneObject *shell)
+{
+    const struct SceneGl *s = v->scene;
+    float seat[9], sun[3] = {0};
+    if (s->time == 1) memcpy(seat, shell->axes, sizeof seat);
+    else scene_mix_axes(shell->old_axes, shell->axes, s->time, seat);
+    for (int i = 0; s->sun_verts && i < 3; ++i)
+        for (int k = 0; k < 3; ++k) sun[i] += s->eye_camera[3 * i + k] * s->sun[k];
+    cockpit_gl_draw(v, eye, seat, (Vec3){sun[0], sun[1], sun[2]}, s->gain[0], s->shift[0]);
+}
+
+bool scene_gl_has_cockpit(const GlView *v)
+{
+    return v->window_cockpit && cockpit_gl_ready(v, true) && find_kind(v->scene, SCENE_CANOPY);
+}
+
 int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view)
 {
     struct SceneGl *s = v->scene;
@@ -701,7 +726,17 @@ int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view)
                     (int16_t)(view[1] >> 16) * near_z * 0.25f, near_z * 0.25f);
     v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
     draw_scene(v, v->fbo_h / 480.0f);
-    draw_shell(v, SCENE_CANOPY);
+    if (scene_gl_has_cockpit(v)) {
+        /* The same view in tangents. */
+        float left = -(int16_t)view[0] * 0.25f - 0.5f, top = -(int16_t)(view[0] >> 16) * 0.25f + 0.5f;
+        float fx = (int16_t)view[1] * near_z * 0.25f, fy = (int16_t)(view[1] >> 16) * near_z * 0.25f;
+        GlEye eye = {.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1}, .left = -left / fx,
+                     .right = ((float)width - left) / fx, .up = -top / fy,
+                     .down = ((float)height - top) / fy};
+        draw_cockpit(v, &eye, find_kind(s, SCENE_CANOPY));
+    } else {
+        draw_shell(v, SCENE_CANOPY);
+    }
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene");
 }
@@ -718,16 +753,9 @@ int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye)
     s->eye = eye;
     /* Dots are as large as in the game's 640 pixels for a right angle. */
     draw_scene(v, width / across / 320);
-    const SceneObject *shell = NULL;
-    for (int i = 0; i < s->count; ++i)
-        if (s->objects[i].kind == SCENE_SHELL) shell = &s->objects[i];
+    const SceneObject *shell = find_kind(s, SCENE_SHELL);
     if (shell && gl_flight_has_cockpit(v)) {
-        float seat[9], sun[3] = {0};
-        if (s->time == 1) memcpy(seat, shell->axes, sizeof seat);
-        else scene_mix_axes(shell->old_axes, shell->axes, s->time, seat);
-        for (int i = 0; s->sun_verts && i < 3; ++i)
-            for (int k = 0; k < 3; ++k) sun[i] += s->eye_camera[3 * i + k] * s->sun[k];
-        cockpit_gl_draw(v, eye, seat, (Vec3){sun[0], sun[1], sun[2]}, s->gain[0], s->shift[0]);
+        draw_cockpit(v, eye, shell);
     } else {
         draw_shell(v, SCENE_SHELL);
     }

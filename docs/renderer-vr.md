@@ -887,6 +887,14 @@ the look of the game: brown frames, grey panels, white knobs.
 * Eyes are drawn with four samples per pixel (`vr-smooth-edges`), at no
   measurable cost there. The picture of the instruments has mipmaps.
 
+The window can show it, too (`cockpit = 1`, `--cockpit-3d`), while the headset
+is off. It has the projection of the game's view. There the panel does not
+lean: everything is where the game expects the mouse. The runner sends the
+panel through the pipe (`src/panel_frame.h`), only the rows that have changed.
+The needles are missing only in that second panel, never in the game's own
+picture. The window has four samples per pixel then. 1920x1080 takes 3.1 ms
+instead of 1.9 ms on the same card.
+
 ### Verification and limits
 
 Preview a fixed pose without a runtime using `--vr-sim yaw,pitch,roll[,WxH]` in
@@ -966,6 +974,6 @@ effects need more flight testing.
   - [x] Needles of our own.
   - [ ] Cockpit instruments: horizon, drums and lamps of our own.
   - [ ] Stick and throttles of the [cockpit in 3D](#the-cockpit-in-3d) that
-    move, and the cockpit on the desktop.
+    move.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour.

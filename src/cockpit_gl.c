@@ -30,6 +30,9 @@ struct CockpitGl {
     int back_verts;             /* of the shape, the last ones */
     int shape_verts, panel_verts, glass_verts;
     int width, height, top, focal;
+    float lean;
+    bool window;                /* whose panel it is */
+    unsigned own;               /* a texture for a panel without one */
     uint32_t outline;           /* a hash of the windows */
     /* Needles go on turning until the next step of the game. */
     unsigned needle_vbo;
@@ -415,7 +418,7 @@ typedef struct {
 static Vec3 on_panel(const Panel *p, float x, float y, float height)
 {
     float top = (float)p->c->top / p->art, down = fmaxf(0, y - FOLD) * p->size;
-    float flat_y = (top - fminf(y, FOLD)) * p->size, s = sinf(LEAN), c = cosf(LEAN);
+    float flat_y = (top - fminf(y, FOLD)) * p->size, s = sinf(p->c->lean), c = cosf(p->c->lean);
     Vec3 at = {(x - ART_WIDTH / 2.0f) * p->size, flat_y, DISTANCE};
     return y > FOLD ? plus(vec(at.x, at.y - down * c, at.z - down * s), vec(0, s, -c), height)
                     : plus(at, vec(0, 0, -1), height);
@@ -423,7 +426,7 @@ static Vec3 on_panel(const Panel *p, float x, float y, float height)
 
 static Vert art_vert(const Panel *p, float x, float y, float height, float level)
 {
-    Vec3 n = y > FOLD ? vec(0, sinf(LEAN), -cosf(LEAN)) : vec(0, 0, -1);
+    Vec3 n = y > FOLD ? vec(0, sinf(p->c->lean), -cosf(p->c->lean)) : vec(0, 0, -1);
     return (Vert){on_panel(p, x, y, height), n, x * p->art / (float)p->c->width,
                   y * p->art / (float)p->c->height, grey(level)};
 }
@@ -617,7 +620,7 @@ static void build_panel(GlView *v, const uint32_t *pixels)
     Vec3 low = on_panel(&p, 0, bottom, -0.03f);
     for (int s = -1; s <= 1; s += 2)
         flat(&to, vec((float)s * 0.27f, SILL - 0.02f, 0.785f), vec((float)s * 0.43f, SILL - 0.02f, 0.785f),
-             vec((float)s * 0.44f, low.y - 0.05f, 0.70f), vec((float)s * 0.27f, low.y - 0.05f, 0.70f),
+             vec((float)s * 0.44f, low.y - 0.05f, low.z + 0.026f), vec((float)s * 0.27f, low.y - 0.05f, low.z + 0.026f),
              grey(0.22f));
     flat(&to, vec(-0.31f, low.y, low.z), vec(0.31f, low.y, low.z), vec(0.31f, low.y - 0.02f, 0.9f),
          vec(-0.31f, low.y - 0.02f, 0.9f), grey(0.18f));
@@ -646,6 +649,7 @@ static void take_needles(struct CockpitGl *c, const GlPanel *panel)
         /* One that was not there does not turn. */
         if (i >= c->needle_count || !old->length || old->x != n->x || old->y != n->y) from = angle;
         c->from[i] = from;
+        if (panel->still) c->from[i] = from = angle;
         c->by[i] = remainderf(angle - from, 2 * SDL_PI_F);
         c->needles[i] = *n;
     }
@@ -734,10 +738,27 @@ void cockpit_gl_close(GlView *v)
     if (!c) return;
     if (c->shape_vbo) v->gl.DeleteBuffers(1, &c->shape_vbo);
     if (c->panel_vbo) v->gl.DeleteBuffers(1, &c->panel_vbo);
+    if (c->own) v->gl.DeleteTextures(1, &c->own);
     if (c->needle_vbo) v->gl.DeleteBuffers(1, &c->needle_vbo);
     if (c->prog) v->gl.DeleteProgram(c->prog);
     free(c);
     v->cockpit = NULL;
+}
+
+static unsigned own_texture(GlView *v, const GlPanel *panel)
+{
+    struct CockpitGl *c = v->cockpit;
+    if (!c->own) v->gl.GenTextures(1, &c->own);
+    v->gl.ActiveTexture(GL_TEXTURE0);
+    v->gl.BindTexture(GL_TEXTURE_2D, c->own);
+    v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, panel->width, panel->height, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, panel->pixels);
+    v->gl.GenerateMipmap(GL_TEXTURE_2D);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return c->own;
 }
 
 void cockpit_gl_panel(GlView *v, const GlPanel *panel)
@@ -748,10 +769,12 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
      * can have text, which changes nothing here. */
     for (int i = 0; i < panel->width * panel->height; i += 7)
         hash = (hash ^ (panel->pixels[i] >> 24 == 255)) * 16777619u;
-    c->texture = panel->texture;
+    c->texture = panel->texture ? panel->texture : own_texture(v, panel);
     take_needles(c, panel);
     if (hash == c->outline && panel->width == c->width && panel->height == c->height &&
-        panel->top == c->top && panel->focal == c->focal) return;
+        panel->top == c->top && panel->focal == c->focal && panel->window == c->window) return;
+    c->window = panel->window;
+    c->lean = panel->window ? 0 : LEAN;
     c->outline = hash;
     c->width = panel->width;
     c->height = panel->height;
@@ -760,9 +783,9 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     build_panel(v, panel->pixels);
 }
 
-bool cockpit_gl_ready(const GlView *v)
+bool cockpit_gl_ready(const GlView *v, bool window)
 {
-    return v->cockpit->panel_verts && v->cockpit->shape_verts;
+    return v->cockpit->window == window && v->cockpit->panel_verts && v->cockpit->shape_verts;
 }
 
 static void draw(GlView *v, unsigned vbo, int first, int count)
