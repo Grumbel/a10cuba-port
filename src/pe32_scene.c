@@ -25,7 +25,7 @@ enum { SKY_COLOUR = 4, SKY_LOW_COLOUR = 6, SKY_LOWEST_COLOUR = 8, SUN_COLOUR = 0
        DAYLIGHT = 0x35e, TWILIGHT = 0x370, INFRARED = 0x374, BRIGHTNESS = 0x27c };
 /* The small screen. Of the view, of its aircraft, and of the camera that a
  * selected Maverick has (FUN_1000c540). */
-enum { VIEW_SEAT = 0x17a, VIEW_CORNER = 0x182, SEAT_AIRCRAFT = 0xec, TV_PAGE = 0x4ca, TV_ZOOM = 0x4cb,
+enum { VIEW_PANEL = 0x4c, VIEW_SEAT = 0x17a, VIEW_CORNER = 0x182, SEAT_AIRCRAFT = 0xec, TV_PAGE = 0x4ca, TV_ZOOM = 0x4cb,
        TV_SLEW = 0x4ce, TV_TEST_STEP = 0xc1b88, TV_TOP = 0xa, TV_LEFT = 0xc, TV_BOTTOM = 0xe,
        TV_RIGHT = 0x10, TV_PIXMAP = 0x12, PIXMAP_PIXELS = 0x44, PIXMAP_PITCH = 0x48 };
 /* The camera keeps two lists of objects: those with a height, and flat ones
@@ -340,7 +340,9 @@ static u32 read_damage(const u8 *aircraft)
 /* The second window of FUN_10039b90. It shows what the camera sees, too. */
 static void read_tv(const u8 *image, const u8 *view, const u8 *tv, const u8 *pixmap, u32 *head)
 {
-    const u8 *seat = pointer(view + VIEW_SEAT), *aircraft = seat ? pointer(seat + SEAT_AIRCRAFT) : 0;
+    /* Views from outside have no panel and something else in place of the seat. */
+    const u8 *seat = pointer(view + VIEW_PANEL) ? pointer(view + VIEW_SEAT) : 0;
+    const u8 *aircraft = seat ? pointer(seat + SEAT_AIRCRAFT) : 0;
     for (u32 i = SCENE_TV; i < SCENE_HEAD; ++i) head[i] = 0;
     if (!aircraft || aircraft[TV_PAGE] > SCENE_TV_TEST) return;
     u32 page = aircraft[TV_PAGE], zoom = aircraft[TV_ZOOM];

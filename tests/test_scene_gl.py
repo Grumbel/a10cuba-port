@@ -562,6 +562,29 @@ class SceneTests(unittest.TestCase):
         self.assertLess(max(mean((12, "--cockpit-3d"), 581, 419)), 130)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_all_views(self):
+        """Every view can be chosen, also those from outside, which have no cockpit."""
+        with tempfile.TemporaryDirectory() as directory:
+            hosts, shots = [], []
+            for i, options in enumerate((["--cockpit-3d"], ["--vr-sim", "0,0,0,640x640"])):
+                env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                           XDG_CONFIG_HOME=str(Path(directory, f"config{i}")))
+                paths = [Path(directory, f"{i}-{key}.bmp") for key in "34567890"]
+                script = Path(directory, f"script{i}")
+                script.write_text("wait 16\n" + "".join(
+                    f"keydown {key}\nwait 2\nkeyup {key}\nwait 5\n" + f"snapshot {path}\nwait 1\n"
+                    for key, path in zip("34567890", paths)) + "keydown 1\nwait 2\nkeyup 1\nwait 5\nquit\n")
+                shots.append(paths)
+                hosts.append(subprocess.Popen(
+                    [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                     "--screen", "800x600", "--script", script, *options],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            self.assertEqual([host.wait(timeout=60) for host in hosts], [0] * 2)
+            for paths in shots:
+                # Behind the aircraft, beside it, and in the tower.
+                self.assertEqual(len({paths[i].read_bytes() for i in (0, 1, 3)}), 3)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_infrared_screen(self):
         """What an infrared Maverick sees is as in the game, on the TV and behind the glass of the HUD."""
         with tempfile.TemporaryDirectory() as directory:
