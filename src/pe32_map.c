@@ -16,6 +16,7 @@ enum {
     WAYINFO = 0xbe62c, SIMINFO = 0xb11cc, MAPINFO = 0xc3348, SCENARIO = 0xbe5f8,
     DATABASE = 0xb1ab8, LOCAL_PERSON = 0xc32a8, LABELS = 0xbe3f0,
     SCAN_CHITS = 0x32690, GET_NAME = 0x13630, FIND_PERSON = 0x74cd0, FIND_UNIT = 0x1dc30,
+    UNITS = 0xbe5f4, UNITS_COUNT = 0xbe5f0,
     SET_AUTOPILOT = 0x5b830
 };
 enum {
@@ -322,26 +323,26 @@ static void scan_units(void (__attribute__((cdecl)) *found)(const u8 *, const ch
     store(map + MAP_CHIT_DELETED, deleted);
 }
 
-static u32 sum;
-
-/* Number, side, direction, position and speed. What is created on the way, such
- * as a flare, gets a handle that also depends on what was drawn. */
-static void __attribute__((cdecl)) sum_unit(const u8 *chit, const char *unused)
-{
-    static const u8 fields[] = {4, 8, 0x1a, 0x1e, 0x20, 0x24, 0x28, 0x2c};
-    (void)unused;
-    for (unsigned i = 0; i < sizeof fields; ++i) {
-        u32 value = load((u32)chit + fields[i]);
-        if (fields[i] == 0x1a || fields[i] == 0x1e) value &= 0xffff;
-        if (fields[i] == 4 && value >= 0x10000000u) value = 0;
-        sum = (sum ^ value) * 16777619u;
-    }
-}
-
+/* The number, position and direction of all units. SCAN_CHITS would change
+ * the flight: it finds units by chance, marks them as seen and notes the time. So
+ * go through its list without it. What is created on the way, such as a flare,
+ * gets a handle that also depends on what was drawn. */
 u32 pe32_map_sum(u8 *image)
 {
-    sum = 2166136261u;
-    if (ready(image)) scan_units(sum_unit);
+    /* Its handle, its pose and its position. */
+    static const u8 fields[] = {0x40, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x28, 0x2c};
+    u32 sum = 2166136261u;
+    if (!ready(image)) return sum;
+    u32 at = global(UNITS), count = global(UNITS_COUNT) & 0xffff;
+    for (; at && count; --count, at += 6) {
+        u32 unit = find_unit(load(at));
+        if (!unit || load(unit + 0xc) & 0x10000) continue;     /* gone */
+        for (unsigned i = 0; i < sizeof fields; ++i) {
+            u32 value = load(unit + fields[i]);
+            if (fields[i] == 0x40 && value >= 0x10000000u) value = 0;
+            sum = (sum ^ value) * 16777619u;
+        }
+    }
     return sum;
 }
 

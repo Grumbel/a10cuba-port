@@ -185,9 +185,7 @@ const u32 *pe32_replay_step(u8 *image, const u32 **out, u32 *number)
     if (!installed || (!playing && count == REPLAY_LIMIT)) return 0;
     if (step != checked && step % REPLAY_CHECK_STEPS == 0) {
         const u32 *entry = due();
-        swap_random();          /* the scan uses some as well */
         u32 sum = pe32_map_sum(image);
-        swap_random();
         checked = step;
         if (!playing) append(REPLAY_CHECK, sum, 0, 0);
         else if (!entry || entry[1] != REPLAY_CHECK || entry[2] != sum) differs = 1;
