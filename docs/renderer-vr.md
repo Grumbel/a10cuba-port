@@ -897,6 +897,15 @@ the look of the game: brown frames, grey panels, white knobs.
   +0x226, chaff +0x22e, flares +0x230, ripple +0x21a and +0x21c, release +0x232.
   The total of the fuel, in tenths, is the third argument of the call at
   0xd698.
+* Lamps, the 15 lit buttons and the labels of the weapon stations are ours
+  (`add_lamps`), with letters made of strokes (`LETTERS`). `struct vr_lamps` has
+  a bit for each and a number for each label. The runner reads them from the
+  panel object: lamps are of class 0x9b7b8, too, with the state at +8
+  (`LAMPS`, `RWR_ROW`, `HUD_ROW`, `STATION_LAMPS` in `src/pe32_panel.c`), and
+  the 11 labels begin at +0x12b8, 0x16 bytes each. The buttons of the MFD follow
+  byte +0x4ca of the aircraft: 0 off, 1 TV, 2 damage, 3 test. The mesh is made
+  again only when one of them changes. Lamps of the landing gear, those beside
+  the HUD and the stripes of the fire handles are still the game's picture.
 * White knobs that never move are in `GRIPS`.
 * `add_surroundings` joins the panel with the walls and the rails: a round lip
   along the glare shield without the steps of its pixels, boards at both sides
@@ -1000,7 +1009,7 @@ effects need more flight testing.
   renderer](#scene-renderer) draws the world from sky to ground, the
   canopy and the HUD. Still to do:
   - [x] Needles of our own.
-  - [ ] Cockpit instruments: lamps and labels of the weapon stations of our own.
+  - [x] Cockpit instruments: lamps and labels of the weapon stations of our own.
   - [x] Stick, pedals and throttles of the
     [cockpit in 3D](#the-cockpit-in-3d) that move.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and

@@ -20,7 +20,8 @@ enum { PANEL_COLUMNS, PANEL_ROWS,
        PANEL_HORIZON = PANEL_SWITCHES + VR_SWITCHES / 2,    /* 4 shorts */
        PANEL_DRUMS = PANEL_HORIZON + 2,
        PANEL_CONTROLS = PANEL_DRUMS + VR_DRUMS,             /* shorts */
-       PANEL_HEAD = PANEL_CONTROLS + VR_CONTROLS / 2 };
+       PANEL_LAMPS = PANEL_CONTROLS + VR_CONTROLS / 2,      /* struct vr_lamps */
+       PANEL_HEAD = PANEL_LAMPS + sizeof(struct vr_lamps) / 4 };
 enum { PANEL_WORD_LIMIT = PANEL_HEAD + 3 * VR_NEEDLES + (VR_PANEL_HEIGHT + 31) / 32 +
                           VR_WIDTH / 2 * VR_PANEL_HEIGHT };
 

@@ -48,6 +48,11 @@ struct CockpitGl {
     bool horizon;
     float pitch, roll, pitch_by, roll_by;
     Vec3 sky, ground;
+    /* Lamps, buttons and labels: made again when one of them changes. */
+    unsigned lamp_vbo;
+    int lamp_verts;
+    struct vr_lamps lamps;
+    bool with_lamps;
     bool counted;
     float drums[VR_DRUMS], drums_by[VR_DRUMS];
     float held[VR_CONTROLS], held_by[VR_CONTROLS];      /* -1 to 1 */
@@ -700,23 +705,10 @@ static const struct { float x, y, w, h, depth; } parts[] = {
     {778, 932, 52, 0, 7}, {883, 932, 52, 0, 7}, {991.5f, 932, 52, 0, 7}, {1096.5f, 932, 52, 0, 7},
     {778, 1037, 52, 0, 7}, {883, 1037, 52, 0, 7}, {778, 1141.5f, 52, 0, 7}, {883, 1141.5f, 52, 0, 7},
     /* Knobs and round buttons. */
-    {265.5f, 425, 22, 0, -9}, {98, 582, 17, 0, -4}, {551.5f, 1106, 22, 0, -8},
+    {265.5f, 425, 22, 0, -9}, {551.5f, 1106, 22, 0, -8},
     {369.5f, 937.5f, 8.5f, 12, -3},
-    /* Handles, buttons and lamps. */
+    /* Handles. */
     {401.3f, 419, 67.5f, 28, -12}, {581.5f, 419, 68, 28, -12}, {764, 416.5f, 67.5f, 28, -12},
-    {47, 667, 19.5f, 20, -4}, {93, 667, 19.5f, 20, -4}, {139, 667, 19.5f, 20, -4},
-    {185, 667, 19.5f, 20, -4}, {231, 667, 19.5f, 20, -4},
-    {510, 529, 19.5f, 19.5f, -4}, {551, 529, 19.5f, 19.5f, -4}, {592, 529, 19.5f, 19.5f, -4},
-    {633, 529, 19.5f, 19.5f, -4}, {674, 529, 19.5f, 19.5f, -4},
-    {510, 582.5f, 19.5f, 19.5f, -4}, {551, 582.5f, 19.5f, 19.5f, -4}, {592, 582.5f, 19.5f, 19.5f, -4},
-    {633, 582.5f, 19.5f, 19.5f, -4}, {674, 582.5f, 19.5f, 19.5f, -4},
-    {373.3f, 463, 38.5f, 15.5f, -3}, {457.3f, 463, 38.5f, 15.5f, -3},
-    {713.3f, 463.3f, 38, 15.5f, -3}, {797, 463.3f, 38, 15.5f, -3}, {261, 490.5f, 13, 15, -3},
-    {960.3f, 541, 39, 16.5f, -3}, {1044.3f, 541, 38.5f, 16.5f, -3},
-    {960.3f, 584.5f, 39, 16.5f, -3}, {1044.3f, 584.5f, 38.5f, 16.5f, -3},
-    {180, 955, 25, 25.5f, -3}, {237, 955, 25, 25.5f, -3}, {294, 955, 25, 25.5f, -3},
-    {46, 1058, 26, 26, -3}, {102, 1058, 26, 26, -3}, {158, 1058, 26, 26, -3}, {214, 1058, 26, 26, -3},
-    {270, 1058, 26, 26, -3}, {326, 1058, 26, 26, -3}, {382, 1058, 26, 26, -3}, {438, 1058, 26, 26, -3},
 };
 /* Ribbed wheels: middle, and half of the height. */
 static const float WHEELS[][3] = {
@@ -1623,6 +1615,267 @@ static void add_counters(Verts *to, const Panel *p, const struct CockpitGl *c)
     }
 }
 
+/* ---- Lamps, buttons and labels --------------------------------------------- */
+
+/* As the digits. */
+static const signed char LETTERS[][36] = {
+#define END 99, 99
+#define UP 98, 98
+    ['A' - 'A'] = {-4,6, -4,-2, -2,-6, 2,-6, 4,-2, 4,6, UP, -4,1, 4,1, END},
+    ['B' - 'A'] = {-4,0, 3,0, 4,2, 4,4, 3,6, -4,6, -4,-6, 3,-6, 4,-4, 4,-2, 3,0, END},
+    ['C' - 'A'] = {4,-4, 3,-6, -3,-6, -4,-4, -4,4, -3,6, 3,6, 4,4, END},
+    ['D' - 'A'] = {-4,-6, 2,-6, 4,-4, 4,4, 2,6, -4,6, -4,-6, END},
+    ['E' - 'A'] = {4,-6, -4,-6, -4,6, 4,6, UP, -4,0, 2,0, END},
+    ['F' - 'A'] = {4,-6, -4,-6, -4,6, UP, -4,0, 2,0, END},
+    ['G' - 'A'] = {4,-4, 3,-6, -3,-6, -4,-4, -4,4, -3,6, 3,6, 4,4, 4,1, 1,1, END},
+    ['H' - 'A'] = {-4,-6, -4,6, UP, 4,-6, 4,6, UP, -4,0, 4,0, END},
+    ['I' - 'A'] = {0,-6, 0,6, UP, -2,-6, 2,-6, UP, -2,6, 2,6, END},
+    ['K' - 'A'] = {-4,-6, -4,6, UP, 4,-6, -4,1, UP, -1,-1, 4,6, END},
+    ['L' - 'A'] = {-4,-6, -4,6, 4,6, END},
+    ['M' - 'A'] = {-4,6, -4,-6, 0,0, 4,-6, 4,6, END},
+    ['N' - 'A'] = {-4,6, -4,-6, 4,6, 4,-6, END},
+    ['O' - 'A'] = {-3,-6, 3,-6, 4,-4, 4,4, 3,6, -3,6, -4,4, -4,-4, -3,-6, END},
+    ['P' - 'A'] = {-4,6, -4,-6, 3,-6, 4,-4, 4,-1, 3,1, -4,1, END},
+    ['R' - 'A'] = {-4,6, -4,-6, 3,-6, 4,-4, 4,-2, 3,0, -4,0, UP, 0,0, 4,6, END},
+    ['S' - 'A'] = {4,-4, 3,-6, -3,-6, -4,-4, -4,-2, -3,0, 3,0, 4,2, 4,4, 3,6, -3,6, -4,4, END},
+    ['T' - 'A'] = {-4,-6, 4,-6, UP, 0,-6, 0,6, END},
+    ['U' - 'A'] = {-4,-6, -4,4, -3,6, 3,6, 4,4, 4,-6, END},
+    ['V' - 'A'] = {-4,-6, 0,6, 4,-6, END},
+    ['W' - 'A'] = {-4,-6, -2,6, 0,-1, 2,6, 4,-6, END},
+    ['Y' - 'A'] = {-4,-6, 0,0, 4,-6, UP, 0,0, 0,6, END},
+    ['J' - 'A'] = {END}, ['Q' - 'A'] = {END}, ['X' - 'A'] = {END}, ['Z' - 'A'] = {END},
+#undef END
+#undef UP
+};
+static const signed char SMALL_K[] = {-3,-6, -3,6, 98,98, 2,-2, -3,2, 98,98, -1,1, 3,6, 99,99};
+
+/* The game's list. */
+static const char *const LABELS[] = {
+    "", "LAS", "EO", "IR", "HELL", "HVR", "M84L", "M83L", "M82L", "Mk84", "Mk83", "Mk82", "M82H", "AIM9L",
+    "HARM", "DUR", "ECM", "FUEL", "ROCK",
+};
+
+enum { GREEN, RED, BLUE };
+/* Off and on, and the text in each. */
+static const Vec3 LENS[3][2] = {{{0.098f, 0.165f, 0.098f}, {0.098f, 1, 0.098f}},
+                                {{0.231f, 0.098f, 0.098f}, {1, 0.098f, 0.098f}},
+                                {{0.192f, 0.192f, 0.192f}, {0.176f, 0.529f, 1}}};
+static const Vec3 WRITING[3][2] = {{{0.32f, 0.32f, 0.32f}, {0.05f, 0.05f, 0.05f}},
+                                   {{0.36f, 0.32f, 0.32f}, {1, 1, 1}},
+                                   {{0.36f, 0.36f, 0.36f}, {0.05f, 0.05f, 0.05f}}};
+
+/* Lamps in the order of vr_protocol.h up to the buttons: middle and half of the
+ * size with the frame, the frame and its brightness, one or two lines. */
+static const struct { float x, y, w, h, frame, level; int colour; const char *text[2]; float wide, high; } PANES[] = {
+    {373.3f, 463, 38.5f, 15.5f, 4, 0.30f, GREEN, {"GUN", "READY"}, 7.6f, 8},
+    {457.3f, 463, 38.5f, 15.5f, 4, 0.30f, GREEN, {"STEERING", "ENGAGED"}, 7.4f, 8},
+    {713.3f, 463.3f, 38, 15.5f, 4, 0.30f, RED, {"CAUTION", NULL}, 9.4f, 13},
+    {797, 463.3f, 38, 15.5f, 4, 0.30f, RED, {"STALL", NULL}, 11, 13},
+    {261, 490.5f, 13, 15, 3, 0.30f, RED, {"R", NULL}, 12, 14},
+    {97.5f, 582.5f, 18.5f, 0, 3, 0.60f, RED, {"MALF", NULL}, 6.8f, 10},
+    {960.3f, 541, 39, 16.5f, 4.5f, 0.80f, GREEN, {"AUTOPILOT", NULL}, 7.1f, 10},
+    {1044.3f, 541, 38.5f, 16.5f, 4.5f, 0.80f, GREEN, {"SAS", NULL}, 9.4f, 12},
+    {960.3f, 584.5f, 39, 16.5f, 4.5f, 0.80f, GREEN, {"ECM", NULL}, 9.4f, 12},
+    {1044.3f, 584.5f, 38.5f, 16.5f, 4.5f, 0.80f, GREEN, {"BRAKE", NULL}, 9, 12},
+};
+/* The middle of the first of five buttons, the next ones are STEP to the right. */
+static const struct { float x, y, step; int first, colour; const char *text[5]; } BUTTONS[] = {
+    {510, 529, 41, LAMP_RWR, RED, {"PWR", "TEST", "HOFF", "PRI", "GND"}},
+    {551 - 41, 582.5f, 41, LAMP_MFD, RED, {"PWR", "TEST", "DMG", "TV", "BRF"}},
+    {47, 667, 46, LAMP_HUD, GREEN, {"TAPE", "TACN", "BARO", "LADR", "NITE"}},
+};
+/* The first pane of a station, and the middle of its label. */
+static const float STATIONS[VR_STATIONS][4] = {
+    {22, 1036, 49.5f, 1006}, {78, 1036, 104.5f, 1006}, {134, 1036, 159.5f, 1006}, {190, 1036, 213.5f, 1006},
+    {157, 933, 184.5f, 903}, {214, 933, 240.5f, 903}, {271, 933, 294.5f, 903},
+    {246, 1036, 268.5f, 1006}, {302, 1036, 322.5f, 1006}, {358, 1036, 376.5f, 1006}, {414, 1036, 431.5f, 1006},
+};
+
+typedef struct { float x0, y0, x1, y1; } Rect;
+
+static Rect around(float x, float y, float w, float h)
+{
+    return (Rect){x - w, y - h, x + w, y + h};
+}
+
+static Rect grown(Rect r, float by)
+{
+    return (Rect){r.x0 - by, r.y0 - by, r.x1 + by, r.y1 + by};
+}
+
+static Vert plain(const Panel *p, float x, float y, float height, Vec3 colour, float level)
+{
+    Vert v = art_vert(p, x, y, height, 1);
+    v.u = -2;
+    v.colour = plus(vec(0, 0, 0), colour, level);
+    return v;
+}
+
+/* Four sides from one rectangle to another, with light from above. */
+static void add_slopes(Verts *to, const Panel *p, Rect in, float high, Rect out, float low, Vec3 colour)
+{
+    static const float raised[4] = {1.25f, 0.72f, 0.55f, 1.02f}, sunk[4] = {0.50f, 0.95f, 1.15f, 0.68f},
+                       level[4] = {1, 1, 1, 1};
+    const float *light = high > low ? raised : high < low ? sunk : level;
+    const float a[4][2] = {{in.x0, in.y0}, {in.x1, in.y0}, {in.x1, in.y1}, {in.x0, in.y1}};
+    const float b[4][2] = {{out.x0, out.y0}, {out.x1, out.y0}, {out.x1, out.y1}, {out.x0, out.y1}};
+    for (int i = 0; i < 4; ++i) {
+        int k = (i + 1) % 4;
+        put_quad(to, plain(p, a[i][0], a[i][1], high, colour, light[i]), plain(p, a[k][0], a[k][1], high, colour, light[i]),
+                 plain(p, b[k][0], b[k][1], low, colour, light[i]), plain(p, b[i][0], b[i][1], low, colour, light[i]));
+    }
+}
+
+/* EDGE: how bright it is there. */
+static void add_tile(Verts *to, const Panel *p, Rect r, float height, Vec3 colour, float edge)
+{
+    const float at[4][2] = {{r.x0, r.y0}, {r.x1, r.y0}, {r.x1, r.y1}, {r.x0, r.y1}};
+    Vert middle = plain(p, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, height, colour, 1);
+    for (int i = 0; i < 4; ++i) {
+        int k = (i + 1) % 4;
+        put(to, middle);
+        put(to, plain(p, at[i][0], at[i][1], height, colour, edge));
+        put(to, plain(p, at[k][0], at[k][1], height, colour, edge));
+    }
+}
+
+/* Around X and Y. WIDE is from one letter to the next. */
+static void add_text(Verts *to, const Panel *p, const char *text, float x, float y, float wide, float high,
+                     float height, Vec3 colour)
+{
+    const float sx = wide * 0.72f / 8, sy = high / 12, half = 0.42f + 0.018f * high;
+    x -= wide * ((float)strlen(text) - 1) / 2;
+    for (; *text; ++text, x += wide) {
+        const signed char *at = *text >= '0' && *text <= '9' ? DIGITS[*text - '0']
+                              : *text == 'k' ? SMALL_K : *text >= 'A' && *text <= 'Z' ? LETTERS[*text - 'A'] : NULL;
+        for (; at && at[0] != 99 && at[2] != 99; at += 2) {
+            if (at[0] == 98 || at[2] == 98) continue;
+            float x0 = x + sx * at[0], y0 = y + sy * at[1], x1 = x + sx * at[2], y1 = y + sy * at[3];
+            float far = fmaxf(hypotf(x1 - x0, y1 - y0), 1e-3f);
+            float ex = (x1 - x0) / far * half, ey = (y1 - y0) / far * half;
+            x0 -= ex * 0.6f, y0 -= ey * 0.6f, x1 += ex * 0.6f, y1 += ey * 0.6f;
+            put_quad(to, plain(p, x0 - ey, y0 + ex, height, colour, 1), plain(p, x1 - ey, y1 + ex, height, colour, 1),
+                     plain(p, x1 + ey, y1 - ex, height, colour, 1), plain(p, x0 + ey, y0 - ex, height, colour, 1));
+        }
+    }
+}
+
+static void add_round_lamp(Verts *to, const Panel *p, float x, float y, float r, float frame, Vec3 metal, Vec3 colour)
+{
+    enum { SIDES = 40 };
+    const float far[4] = {r, r - 1, r - frame + 0.8f, r - frame}, high[4] = {0, 0.0035f, 0.0035f, 0.0020f};
+    Vert last[4], middle = plain(p, x, y, 0.0026f, colour, 1);
+    for (int i = 0; i <= SIDES; ++i) {
+        float t = 2 * SDL_PI_F * (float)i / SIDES, cx = cosf(t), cy = sinf(t);
+        Vert now[4];
+        for (int k = 0; k < 4; ++k)
+            now[k] = plain(p, x + cx * far[k], y + cy * far[k], high[k], metal, k == 3 ? 1 + 0.4f * cy : 1 - 0.4f * cy);
+        for (int k = 0; i && k < 3; ++k) put_quad(to, last[k], now[k], now[k + 1], last[k + 1]);
+        if (i) {
+            Vert a = last[3], b = now[3];
+            a.colour = b.colour = plus(vec(0, 0, 0), colour, 0.8f);
+            put(to, middle), put(to, a), put(to, b);
+        }
+        memcpy(last, now, sizeof last);
+    }
+}
+
+static void add_lamps(Verts *to, const Panel *p, const struct CockpitGl *c)
+{
+    const float TOP = 0.0035f, GLASS = 0.0021f, INK = 0.0002f, day = c->needle_colour.x;
+#define DAY(COLOUR) plus(vec(0, 0, 0), (COLOUR), day)
+#define LIT(I) (c->lamps.lit[(I) / 32] >> (I) % 32 & 1)
+    for (int i = 0; i < (int)SDL_arraysize(PANES); ++i) {
+        float x = PANES[i].x, y = PANES[i].y, frame = PANES[i].frame;
+        Vec3 metal = DAY(grey(PANES[i].level)), glass = DAY(LENS[PANES[i].colour][LIT(i)]);
+        if (PANES[i].h > 0) {
+            Rect all = around(x, y, PANES[i].w, PANES[i].h);
+            add_slopes(to, p, grown(all, -1), TOP, all, 0, metal);
+            add_slopes(to, p, grown(all, 0.8f - frame), TOP, grown(all, -1), TOP, metal);
+            add_slopes(to, p, grown(all, -frame), GLASS, grown(all, 0.8f - frame), TOP, metal);
+            add_tile(to, p, grown(all, -frame), GLASS, glass, 0.82f);
+        } else {
+            add_round_lamp(to, p, x, y, PANES[i].w, frame, metal, glass);
+        }
+        const char *const *text = PANES[i].text;
+        for (int k = 0; k < 2 && text[k]; ++k)
+            add_text(to, p, text[k], x, y + (text[1] ? (float)(2 * k - 1) * 5.4f : 0), PANES[i].wide, PANES[i].high,
+                     (PANES[i].h > 0 ? GLASS : 0.0026f) + INK, DAY(WRITING[PANES[i].colour][LIT(i)]));
+    }
+    for (int i = 0; i < (int)SDL_arraysize(BUTTONS); ++i) for (int k = 0; k < 5; ++k) {
+        float x = BUTTONS[i].x + BUTTONS[i].step * (float)k, y = BUTTONS[i].y;
+        const float edge = 0.0036f, high = 0.0046f;
+        Vec3 cap = DAY(grey(0.47f)), glass = DAY(LENS[BUTTONS[i].colour][LIT(BUTTONS[i].first + k)]);
+        Rect all = around(x, y, 19.5f, 19.5f);
+        add_slopes(to, p, grown(all, -1.2f), edge, all, 0, cap);
+        add_slopes(to, p, grown(all, -3.5f), high, grown(all, -1.2f), edge, cap);
+        add_tile(to, p, grown(all, -3.5f), high, cap, 0.93f);
+        add_text(to, p, BUTTONS[i].text[k], x, y - (BUTTONS[i].first == LAMP_HUD ? 5 : 7), 7.2f, 9.5f, high + INK,
+                 DAY(grey(0.96f)));
+        if (BUTTONS[i].first == LAMP_HUD) {
+            for (int n = 0; n < 2; ++n) {
+                float r = n ? 0 : 1.2f, at = high + INK * (float)(n + 1);
+                Vec3 colour = n ? glass : DAY(grey(0.2f));
+                put(to, plain(p, x, y + 4.5f - 1.4f * r, at, colour, 1));
+                put(to, plain(p, x - 8 - 1.8f * r, y + 13 + r, at, colour, 0.85f));
+                put(to, plain(p, x + 8 + 1.8f * r, y + 13 + r, at, colour, 0.85f));
+            }
+        } else {
+            Rect line = around(x, y + 5.5f, 12.5f, 2.3f);
+            add_slopes(to, p, line, high + 0.0001f, grown(line, 1.4f), high + 0.0006f, cap);
+            add_slopes(to, p, grown(line, 1.4f), high + 0.0006f, grown(line, 2.4f), high, cap);
+            add_tile(to, p, line, high + 0.0002f, glass, 0.85f);
+        }
+    }
+    for (int i = 0; i < VR_STATIONS; ++i) {
+        const float *at = STATIONS[i];
+        const Vec3 metal = DAY(grey(0.82f));
+        Rect all = {at[0] - 1, at[1] - 1, at[0] + 47, at[1] + 47};
+        add_slopes(to, p, grown(all, 2), TOP, grown(all, 3), 0, metal);
+        add_slopes(to, p, all, TOP, grown(all, 2), TOP, metal);
+        for (int k = 0; k < 4; ++k) {
+            static const int colours[4] = {GREEN, GREEN, BLUE, RED};
+            char number[3] = {(char)(i >= 9 ? '1' : '1' + i), (char)(i >= 9 ? '0' + i - 9 : 0), 0};
+            const char *text = k < 2 ? "R" : k == 3 ? "E" : number;
+            int on = LIT(LAMP_STATIONS + 4 * i + k), colour = colours[k];
+            float x = at[0] + 11 + 24 * (float)(k % 2), y = at[1] + 11 + 24 * (float)(k / 2);
+            Rect pane = around(x, y, 11, 11);
+            add_slopes(to, p, pane, GLASS, grown(pane, 1), TOP, metal);
+            add_tile(to, p, pane, GLASS, DAY(LENS[colour][on]), 0.85f);
+            add_text(to, p, text, x, y, k == 2 && i >= 9 ? 9 : 11.5f, 13, GLASS + INK, DAY(WRITING[colour][on]));
+        }
+        Rect plate = around(at[2], at[3], 17.5f, 6.5f);
+        add_slopes(to, p, grown(plate, 1.2f), 0.0014f, grown(plate, 2), 0, DAY(grey(0.40f)));
+        add_slopes(to, p, plate, 0.0006f, grown(plate, 1.2f), 0.0014f, DAY(grey(0.40f)));
+        add_tile(to, p, plate, 0.0006f, DAY(grey(0.56f)), 0.95f);
+        int label = c->lamps.labels[i];
+        if (label > 0 && label < (int)SDL_arraysize(LABELS))
+            add_text(to, p, LABELS[label], at[2], at[3] - 0.5f, 6.5f, 9, 0.0006f + INK, DAY(grey(1)));
+    }
+#undef LIT
+#undef DAY
+}
+
+/* AGAIN: the panel is another one. */
+static void take_lamps(GlView *v, const GlPanel *panel, Vec3 colour_before, bool again)
+{
+    struct CockpitGl *c = v->cockpit;
+    if (!panel->lamps) {
+        c->with_lamps = false;
+        c->lamp_verts = 0;
+        return;
+    }
+    if (c->with_lamps && !again && memcmp(&c->lamps, panel->lamps, sizeof c->lamps) == 0 &&
+        memcmp(&c->needle_colour, &colour_before, sizeof colour_before) == 0) return;
+    Verts to = {0};
+    float art = (float)c->width / ART_WIDTH;
+    Panel p = {.c = c, .art = art, .size = DISTANCE / (float)c->focal * art};
+    c->lamps = *panel->lamps;
+    c->with_lamps = true;
+    add_lamps(&to, &p, c);
+    c->lamp_verts = upload(v, c->lamp_vbo, &to);
+}
+
 /* ---- Drawing --------------------------------------------------------------- */
 
 int cockpit_gl_open(GlView *v)
@@ -1642,6 +1895,7 @@ int cockpit_gl_open(GlView *v)
     v->gl.GenBuffers(1, &c->shape_vbo);
     v->gl.GenBuffers(1, &c->panel_vbo);
     v->gl.GenBuffers(1, &c->needle_vbo);
+    v->gl.GenBuffers(1, &c->lamp_vbo);
     Verts shape = {0};
     add_canopy(&shape);
     add_consoles(&shape);
@@ -1660,6 +1914,7 @@ void cockpit_gl_close(GlView *v)
     if (c->shape_vbo) v->gl.DeleteBuffers(1, &c->shape_vbo);
     if (c->panel_vbo) v->gl.DeleteBuffers(1, &c->panel_vbo);
     if (c->own) v->gl.DeleteTextures(1, &c->own);
+    if (c->lamp_vbo) v->gl.DeleteBuffers(1, &c->lamp_vbo);
     if (c->needle_vbo) v->gl.DeleteBuffers(1, &c->needle_vbo);
     if (c->prog) v->gl.DeleteProgram(c->prog);
     free(c);
@@ -1694,10 +1949,14 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     take_held(c, panel);
     take_drums(c, panel);
     take_horizon(c, panel);
+    const Vec3 colour_before = c->needle_colour;
     take_needles(c, panel);
     take_switches(c, panel);
     if (hash == c->outline && panel->width == c->width && panel->height == c->height &&
-        panel->top == c->top && panel->focal == c->focal && panel->window == c->window) return;
+        panel->top == c->top && panel->focal == c->focal && panel->window == c->window) {
+        take_lamps(v, panel, colour_before, false);
+        return;
+    }
     c->window = panel->window;
     c->lean = panel->window ? 0 : LEAN;
     c->outline = hash;
@@ -1706,6 +1965,7 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     c->top = panel->top;
     c->focal = panel->focal;
     build_panel(v, panel->pixels);
+    take_lamps(v, panel, colour_before, true);
 }
 
 bool cockpit_gl_ready(const GlView *v, bool window)
@@ -1788,6 +2048,7 @@ void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun,
     v->gl.Enable(GL_DEPTH_TEST);
     draw(v, c->shape_vbo, 0, c->shape_verts - (seat[8] < -0.3f ? c->back_verts : 0));
     draw(v, c->panel_vbo, 0, c->panel_verts);
+    draw(v, c->lamp_vbo, 0, c->lamp_verts);
     draw_needles(v);
     /* The glass of the HUD, where the picture is black. */
     v->gl.Enable(GL_BLEND);

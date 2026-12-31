@@ -43,6 +43,11 @@ enum { HEIGHT = 0x28, FUEL_CALL = 0xd698, FUEL = 0x4e730 };
 static const u16 COUNTS[] = {0x226, 0x22e, 0x230, 0x21a, 0x21c, 0x232};
 /* Signed bytes of the aircraft, in the order of vr_protocol.h. */
 static const u16 HELD[] = {0x23c, 0x23e, 0x240, 0x2c3, 0x2d5};
+/* Objects of the same class for the lamps in the order of vr_protocol.h: single
+ * ones, rows with a step, and four for each station. Then the labels of those. */
+static const u16 LAMPS[LAMP_RWR] = {0x776, 0x792, 0x7ca, 0x7ae, 0xcda, 0x60a, 0x872, 0x7e6, 0x75a, 0x83a};
+enum { LAMP_STEP = 0x1c, RWR_ROW = 0x97a, HUD_ROW = 0xc4e, STATION_LAMPS = 0xd0c, STATION_STEP = 0x86,
+       LABELS = 0x12b8, LABEL_STEP = 0x16 };
 static const u16 SWITCHES[] = {0x5b6, 0x5ee, 0x65e, 0x67a, 0x6b2};
 
 static struct {
@@ -344,6 +349,32 @@ void pe32_panel_after(const u8 *panel, int wanted, int hide)
     whole.fresh = 1;
 }
 
+static int lit(u32 at)
+{
+    const u8 *lamp = whole.panel + at;
+    return load(lamp) == (u32)whole.image + LAMP_CLASS && load16(lamp + STATE) == 1;
+}
+
+static void get_lamps(struct vr_lamps *to)
+{
+    /* Our copy has no TV. Its buttons: power, test, damage and TV. */
+    const u8 *aircraft = aircraft_of(whole.shown);
+    int tv = aircraft ? aircraft[TV_MODE] : 0;
+    fill((u8 *)to, 0, sizeof *to);
+    for (u32 i = 0; i < VR_LAMPS; ++i) {
+        int on = i < LAMP_RWR ? lit(LAMPS[i])
+               : i < LAMP_MFD ? lit(RWR_ROW + LAMP_STEP * (i - LAMP_RWR))
+               : i < LAMP_HUD ? i == LAMP_MFD ? tv != 0 : i < LAMP_MFD + 4 && tv == (int)(LAMP_MFD + 4 - i)
+               : i < LAMP_STATIONS ? lit(HUD_ROW + LAMP_STEP * (i - LAMP_HUD))
+               : lit(STATION_LAMPS + STATION_STEP * ((i - LAMP_STATIONS) / 4) + LAMP_STEP * ((i - LAMP_STATIONS) % 4));
+        if (on) to->lit[i / 32] |= 1u << i % 32;
+    }
+    for (u32 i = 0; i < VR_STATIONS; ++i) {
+        const u8 *label = whole.panel + LABELS + LABEL_STEP * i;
+        to->labels[i] = (signed char)(load16(label + 4) ? load16(label + STATE) : -1);
+    }
+}
+
 int pe32_panel_get(struct pe32_panel_view *view)
 {
     if (!whole.fresh) return 0;
@@ -360,6 +391,7 @@ int pe32_panel_get(struct pe32_panel_view *view)
         view->switches[i] = (short)(load(lamp) == (u32)whole.image + LAMP_CLASS ?
                                     load16(lamp + STATE) : -1);
     }
+    get_lamps(&view->lamps);
     view->horizon[0] = load(whole.panel + BALL + BALL_ART) != 0;
     view->horizon[1] = (short)load16(whole.panel + BALL + BALL_PITCH);
     view->horizon[2] = (short)load16(whole.panel + BALL + BALL_ROLL);

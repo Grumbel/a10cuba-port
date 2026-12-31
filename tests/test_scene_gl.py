@@ -394,6 +394,35 @@ class SceneTests(unittest.TestCase):
         self.assertLess(front[2], 10, front)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_lamps_in_the_window(self):
+        """Autopilot and the pages of the small screen follow their keys."""
+        def lit(path, x, y, w, h):
+            """The mean colour of a lamp. Places are those of the largest art."""
+            _, get = picture(path)
+            at = [get(196 + i, j) for i in range(x, x + w) for j in range(y, y + h)]
+            return [sum(p[k] for p in at) / len(at) for k in range(3)]
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(2)]
+            script = Path(directory, "script")
+            keys = "".join(f"keydown {k}\nwait 2\nkeyup {k}\nwait 4\n" for k in ("a", "Keypad -"))
+            script.write_text(f"wait 14\nsnapshot {paths[0]}\n{keys}snapshot {paths[1]}\nquit\n")
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                 "--cockpit-3d", "--screen", "1544x870", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            autopilot = [lit(path, 930, 532, 62, 4) for path in paths]
+            damage = [lit(path, 586, 590, 12, 2) for path in paths]
+            television = [lit(path, 628, 590, 12, 2) for path in paths]
+        self.assertGreater(autopilot[0][1], 180, autopilot)
+        self.assertLess(autopilot[1][1], 80, autopilot)
+        self.assertLess(damage[0][0], 90, damage)
+        self.assertGreater(damage[1][0], 180, damage)
+        self.assertGreater(television[0][0], 180, television)
+        self.assertLess(television[1][0], 90, television)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_levers_in_the_window(self):
         """The 3D levers follow the master arm and the gun rate."""
         with tempfile.TemporaryDirectory() as directory:

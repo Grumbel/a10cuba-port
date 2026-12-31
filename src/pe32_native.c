@@ -1934,6 +1934,7 @@ static void send_panel(const u8 *pixels, u32 pitch, const u8 *mask, u32 width, u
     copy_bytes((u8 *)(head + PANEL_HORIZON), (const u8 *)all.horizon, sizeof all.horizon);
     copy_bytes((u8 *)(head + PANEL_DRUMS), (const u8 *)all.drums, sizeof all.drums);
     copy_bytes((u8 *)(head + PANEL_CONTROLS), (const u8 *)all.controls, sizeof all.controls);
+    copy_bytes((u8 *)(head + PANEL_LAMPS), (const u8 *)&all.lamps, sizeof all.lamps);
     copy_bytes((u8 *)to, (const u8 *)all.needles, (u32)all.needle_count * sizeof *all.needles);
     to += (u32)all.needle_count * sizeof *all.needles / 4;
     u32 *changed = to;
@@ -1978,6 +1979,7 @@ static void vr_finish(const u8 *palette, const u8 *pixels, u32 pitch, const u8 *
             for (int i = 0; i < 4; ++i) vr->horizon[i] = all.horizon[i];
             for (int i = 0; i < VR_DRUMS; ++i) vr->drums[i] = all.drums[i];
             for (int i = 0; i < VR_CONTROLS; ++i) vr->controls[i] = all.controls[i];
+            copy_bytes((u8 *)&vr->lamps, (const u8 *)&all.lamps, sizeof vr->lamps);
         } else {
             rows = height;
             for (u32 y = 0; y < height; ++y) {
