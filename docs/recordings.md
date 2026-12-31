@@ -61,8 +61,10 @@ the game (`0x10032690`): that finds units by chance and marks them as seen.
 Random keys, stick, clicks, map orders and window sizes in 5 missions, up to 1500
 steps, recorded and replayed with the original and the new renderer in all
 combinations: 27 flights of 27 matched at each sum. So did 5 of 2400 to 4400
-steps with the original renderer. A replay in a headset, or of
-a flight in one, was not tried.
+steps with the original renderer.
+
+With `--vr-sim` a flight was recorded and shown on the monitor, but with too few
+steps for a sum. So it is open whether replays match between headset and monitor.
 
 ## The original's demos (`.dmo`, `.rec`)
 
