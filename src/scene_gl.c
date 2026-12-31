@@ -718,7 +718,19 @@ int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye)
     s->eye = eye;
     /* Dots are as large as in the game's 640 pixels for a right angle. */
     draw_scene(v, width / across / 320);
-    draw_shell(v, SCENE_SHELL);
+    const SceneObject *shell = NULL;
+    for (int i = 0; i < s->count; ++i)
+        if (s->objects[i].kind == SCENE_SHELL) shell = &s->objects[i];
+    if (shell && gl_flight_has_cockpit(v)) {
+        float seat[9], sun[3] = {0};
+        if (s->time == 1) memcpy(seat, shell->axes, sizeof seat);
+        else scene_mix_axes(shell->old_axes, shell->axes, s->time, seat);
+        for (int i = 0; s->sun_verts && i < 3; ++i)
+            for (int k = 0; k < 3; ++k) sun[i] += s->eye_camera[3 * i + k] * s->sun[k];
+        cockpit_gl_draw(v, eye, seat, (Vec3){sun[0], sun[1], sun[2]}, s->gain[0], s->shift[0]);
+    } else {
+        draw_shell(v, SCENE_SHELL);
+    }
     s->eye = NULL;
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene for an eye");

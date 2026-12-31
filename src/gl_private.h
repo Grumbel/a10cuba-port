@@ -162,6 +162,8 @@ struct GlView {
     GlMesh stream;
     struct SceneGl *scene;      /* scene_gl.c */
     struct HudGl *hud;
+    struct CockpitGl *cockpit;  /* cockpit_gl.c */
+    bool cockpit_on;
     bool scene_on;
     Vec3 air;                   /* the colour of the distance */
     unsigned rgb_prog;
@@ -225,6 +227,15 @@ void scene_gl_glass(const GlView *v, bool glow, float *gain, float shift[3]);
  * what it sees at the time that is shown. */
 void scene_gl_turn(const GlView *v, float turn[16]);
 
+/* The cockpit for the headset (cockpit_gl.c). */
+int cockpit_gl_open(GlView *v);
+void cockpit_gl_close(GlView *v);
+void cockpit_gl_panel(GlView *v, const GlPanel *panel);
+bool cockpit_gl_ready(const GlView *v);
+/* Over everything. The rows of SEAT lead from the cockpit to the eye's seat
+ * space. The sun is a direction in the cockpit, or 0. */
+void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun, Vec3 gain,
+                     Vec3 shift);
 /* The head-up display of the same message (hud_gl.c). */
 int hud_gl_open(GlView *v);
 void hud_gl_close(GlView *v);

@@ -62,12 +62,19 @@ class StereoTests(unittest.TestCase):
         self.check_vr_views("--opengl")
 
     def test_vr_scene_views(self):
-        # The game's cockpit is too large. Ours is a third of it, so that the
-        # dashboard is where the panel is and the arch in front of both.
-        arch, panel = self.check_vr_views("--new-renderer")
-        far, same = self.check_vr_views("--opengl")
-        self.assertAlmostEqual(panel, same, delta=1)
-        self.assertAlmostEqual(arch, 3 * far, delta=4)
+        # The cockpit in 3D. The bow is 60 cm ahead, the instruments 75 cm.
+        left, right = self.eyes("--vr-sim", "0,0,0", "--new-renderer", size=(864, 864),
+                                driver="offscreen")
+
+        def horizon(row):
+            return next(x for x in range(390, 470) if row[4*x] > 180 and row[4*x+2] < 80)
+
+        def bow(row):
+            return next(x for x in range(20, 300) if row[4*x] < 100)
+
+        panel = horizon(left[590]) - horizon(right[590])
+        arch = bow(left[300]) - bow(right[300])
+        self.assertGreater(panel, 20)
         self.assertGreater(arch, panel)
 
     def test_vr_whole_panel(self):
@@ -120,17 +127,17 @@ class StereoTests(unittest.TestCase):
         self.check_vr_high_resolution("--opengl")
 
     def test_vr_scene_high_resolution(self):
-        self.check_vr_high_resolution("--new-renderer")
+        self.check_vr_high_resolution("--new-renderer", first=300)
 
-    def check_vr_high_resolution(self, *options):
+    def check_vr_high_resolution(self, *options, first=480):
         pair = self.eyes(*options, "--vr-sim", "0,0,0,2160x2360", size=(2160, 2360),
                          driver="offscreen", frames=18)
         # The sloping canopy against the sky advances by 1-2 pixels per
         # row. An enlarged low-resolution image repeats or blurs this edge.
         for rows in pair:
             edges = []
-            for row in rows[480:600]:
-                edge = next(x for x in range(1, 400) if row[4*x] < 140)
+            for row in rows[first:first + 120]:
+                edge = next(x for x in range(1, 1000) if row[4*x] < 140)
                 self.assertGreater(row[4*edge-4] - row[4*edge], 150)
                 edges.append(edge)
             self.assertGreater(len(set(edges)), 110)

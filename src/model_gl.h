@@ -46,6 +46,17 @@ void gl_flight_scene_now(GlView *view);
 /* Draw the scene and the cockpit's shell over what is in the current
  * framebuffer, which needs a depth buffer. */
 int gl_flight_scene_eye(GlView *view, int width, const GlEye *eye);
+/* The picture of the instruments, premultiplied, whose middle column is ahead
+ * and whose first row is TOP pixels above the eye at a distance of FOCAL. It
+ * goes to a cockpit in 3D, which takes the place of the shell while ON. */
+typedef struct {
+    unsigned texture;
+    int width, height, top, focal;
+    const uint32_t *pixels;
+} GlPanel;
+void gl_flight_panel(GlView *view, const GlPanel *panel);
+void gl_flight_cockpit(GlView *view, bool on);
+bool gl_flight_has_cockpit(const GlView *view);
 /* The marks of the head-up display, blended over that. The matrix, in columns,
  * takes a direction (right, up, 1) from the seat to the screen. GLASS is how
  * much the instruments are moved for this eye, in distances to them. */

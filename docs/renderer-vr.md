@@ -859,6 +859,26 @@ panel stays at its place when the game changes between the views; its lower
 view (key 2) only turns the HUD off. In the largest size the art moves by 336
 rows but the middle of the view (`0xa4470`) by 335, so the latter counts.
 
+### The cockpit in 3D
+
+With the new renderer `src/cockpit_gl.c` draws a cockpit of our own in place of
+the game's shell, unless the headset page of the menu says otherwise
+(`vr-cockpit`). It is made from code, in metres from the pilot's eye, and has
+the look of the game: brown frames, grey panels, white knobs.
+
+* The panel is the picture of the instruments above, at the same place in the
+  view, 75 cm ahead. From row 868 (of 1206) it leans 24° to the pilot.
+  Dials are sunk by 7 to 14 mm, handles, knobs, buttons and lamps stand out by
+  3 to 16 mm. The table `parts` has their places in the largest art. Edges of
+  the art get a thickness; the glare shield goes on along the line of sight.
+* The panel is made anew when the solid part of the picture changes, normally
+  once in a flight. This takes about 45 ms.
+* Everything but the picture has the light of the sun and the colours of the
+  time of day.
+* Side consoles, throttles, stick, pedals and seat are only to look at. The
+  game has no instruments there, and they do not move yet.
+* An eye of 2160x2160 takes 0.6 ms more on a Radeon RX 6700.
+
 ### Verification and limits
 
 Preview a fixed pose without a runtime using `--vr-sim yaw,pitch,roll[,WxH]` in
@@ -935,8 +955,8 @@ effects need more flight testing.
 - [ ] Rebuild the entire renderer in OpenGL. The [scene
   renderer](#scene-renderer) draws the world from sky to ground, the
   canopy and the HUD. Still to do:
-  - [ ] Cockpit instruments.
-  - [ ] A cockpit in 3D with the look of the original: dashboard, consoles,
-    canopy frame, instruments with depth.
+  - [ ] Cockpit instruments: sharp needles, drums and lamps of our own.
+  - [ ] Stick and throttles of the [cockpit in 3D](#the-cockpit-in-3d) that
+    move, smooth edges (multisampling), and the cockpit on the desktop.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour.

@@ -41,7 +41,7 @@ target_compile_features(a10-mission-planner PRIVATE c_std_11)
 target_compile_options(a10-mission-planner PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-mission-planner PRIVATE a10-mission-plan a10-font SDL3::SDL3)
 
-add_library(a10-model-gl STATIC src/model_gl.c src/scene_gl.c src/hud_gl.c)
+add_library(a10-model-gl STATIC src/model_gl.c src/scene_gl.c src/hud_gl.c src/cockpit_gl.c)
 target_compile_features(a10-model-gl PRIVATE c_std_11)
 target_compile_options(a10-model-gl PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(a10-model-gl PUBLIC SDL3::SDL3 a10-db-mesh)

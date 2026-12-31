@@ -807,6 +807,7 @@ void gl_view_destroy(GlView *view)
     if (view->rgb_prog) view->gl.DeleteProgram(view->rgb_prog);
     scene_gl_close(view);
     hud_gl_close(view);
+    cockpit_gl_close(view);
     if (view->flight_tex[0]) view->gl.DeleteTextures(3, view->flight_tex);
     if (view->stream.vbo) view->gl.DeleteBuffers(1, &view->stream.vbo);
     mesh_free(&view->frame);
@@ -1160,7 +1161,7 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     if (gl_link(v, SCENE_VS, SCENE_FS, NULL, 0, &v->scene_prog) != 0 ||
         gl_link(v, TEX_VS_GL, FLIGHT_FS, attrib, 2, &v->flight_prog) != 0 ||
         gl_link(v, TEX_VS_GL, RGB_FS, attrib, 2, &v->rgb_prog) != 0 ||
-        scene_gl_open(v) != 0 || hud_gl_open(v) != 0) {
+        scene_gl_open(v) != 0 || hud_gl_open(v) != 0 || cockpit_gl_open(v) != 0) {
         fail_view(v);
         return NULL;
     }
@@ -1366,6 +1367,22 @@ int gl_flight_scene_eye(GlView *v, int width, const GlEye *eye)
     int result = scene_gl_draw_eye(v, width, eye);
     flight_end(v);
     return result;
+}
+
+void gl_flight_panel(GlView *v, const GlPanel *panel)
+{
+    cockpit_gl_panel(v, panel);
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void gl_flight_cockpit(GlView *v, bool on)
+{
+    v->cockpit_on = on;
+}
+
+bool gl_flight_has_cockpit(const GlView *v)
+{
+    return v->cockpit_on && cockpit_gl_ready(v);
 }
 
 void gl_flight_hud_eye(GlView *v, const float matrix[16], const float glass[3],

@@ -201,6 +201,9 @@ static void apply_setting(enum setting key)
     case SET_VR_MIRROR:
         vr_set_mirror((enum vr_mirror)value);
         break;
+    case SET_VR_COCKPIT:
+        if (app.gl) gl_flight_cockpit(app.gl, value != 0);
+        break;
     default:
         break;
     }
@@ -352,6 +355,7 @@ bool app_set_headset(enum headset mode)
             return false;
         }
         vr_set_mirror((enum vr_mirror)app.settings.now[SET_VR_MIRROR]);
+        apply_setting(SET_VR_COCKPIT);
         /* The window rarely has the focus then. */
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     } else if (mode == HEADSET_OFF) {

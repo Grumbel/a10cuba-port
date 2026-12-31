@@ -1953,8 +1953,10 @@ static void vr_finish(const u8 *palette, const u8 *pixels, u32 pitch, const u8 *
             u8 *to = vr->panel + (top + y) * art, *kind = vr->mask + (top + y) * art;
             const u8 *from = pixels + y * pitch + margin, *shown = mask + y * width + margin;
             /* What the game shows is always right, except for the outline of
-             * the panel: that is a polygon, and it shakes. */
+             * the panel: that is a polygon, and it shakes. The lower view has
+             * no glass. */
             for (u32 x = 0; x < art; ++x) {
+                if (whole && shown[x] == LIVE_WORLD) continue;
                 if (whole && (shown[x] == LIVE_PANEL) != (kind[x] == LIVE_PANEL)) continue;
                 to[x] = from[x];
                 kind[x] = shown[x];

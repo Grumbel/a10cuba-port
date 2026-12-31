@@ -413,6 +413,11 @@ static void update_panel(void)
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, panel);
     glBindTexture(GL_TEXTURE_2D, vr.overlay);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
+    if (vr.scene) {
+        GlPanel to = {.texture = vr.panel, .width = w, .height = h, .top = vr.panel_top,
+                      .focal = vr.panel_focal, .pixels = panel};
+        gl_flight_panel(vr.flight, &to);
+    }
 }
 
 /* One depth buffer serves both eyes and their world pictures, even when the
@@ -665,7 +670,7 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
         float h = 1.8f * picture->screen, w = h * vr.dialog_aspect;
         if (w > 1.7f * h) h *= 1.7f * h / w, w = h * vr.dialog_aspect;
         quad(vr.dialog, w, h/2, h, 2);
-    } else if (vr.ready && vr.panel_focal) {
+    } else if (vr.ready && vr.panel_focal && !(scene && gl_flight_has_cockpit(vr.flight))) {
         float scale = .75f / vr.panel_focal;
         quad(vr.panel, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, .75f);
     }
