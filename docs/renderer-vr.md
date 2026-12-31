@@ -519,7 +519,8 @@ is the scene manager. It has all objects from before culling:
   before still match.
 - Colour numbers (`FUN_1007ac60`) first count through the database's table
   (object at `0xb1ab8`: count `+0x410`, table `+0x414`), then through
-  `0x400` more at `+0x524`, where the colours of the terrain are. Higher
+  `0x400` more at `+0x524`, where the colours of the terrain are. Only as
+  many as the short at `+0x520` says are in memory. Higher
   ones are lit shades that the game caches. For those the runner looks up
   the original: in the file, or for terrain in the list at `+0x90`.
 - A face is lit (`FUN_10020ec0`) if its colour belongs to the main group

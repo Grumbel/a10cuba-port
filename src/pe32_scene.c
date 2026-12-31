@@ -33,7 +33,8 @@ enum { VIEW_PANEL = 0x4c, VIEW_SEAT = 0x17a, VIEW_CORNER = 0x182, SEAT_AIRCRAFT 
 enum { SOLID_COUNT = 0xd0, SOLID_LIST = 0xd4, FLAT_COUNT = 0xd8, FLAT_LIST = 0xdc };
 enum { OBJECT_FLAGS = 0xc, OBJECT_POSE = 0x10, OBJECT_NEAREST = 0x6a, OBJECT_PART_OF = 0x76, OBJECT_LAST_POSE = 0x90,
        OBJECT_TERRAIN_COLOURS = 0x90 };
-enum { MORE_COLOURS = 0x400 };
+/* Numbers for the colours of the terrain. Only the table for those in use exists. */
+enum { MORE_COLOURS = 0x400, MORE_USED = 0x520 };
 /* These face the camera. The latter ones only turn when the game draws them. */
 enum { BILLBOARD_CLASS = 0x9a510, MULTI_BILLBOARD_CLASS = 0x9a568, FIRE_CLASS = 0x9aae8,
        TURNING_CLASS = 0x9a478, SCREEN_CLASS = 0x99148 /* parallel to the screen */ };
@@ -409,6 +410,7 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, 
     put_shorts(head + SCENE_SUN, scenario + 0x222, 3);
     for (u32 i = 0; i < 3; ++i) head[SCENE_PLACE + i] = load(image + CAMERA_POSITION + 4 * i);
     const u8 *colour = pointer(database + 0x414);
+    u32 used = own + (more ? load16(database + MORE_USED) : 0);
     for (u32 i = 0; i < 4; ++i) {
         /* One table for ordinary colours, one for glowing ones. */
         const u8 *tint = pointer(palette + 0x5c + (i & 2) * 2) + 6 * (i & 1);
@@ -417,6 +419,10 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, 
     }
     for (u32 i = 0; i < colours; ++i, colour += 6) {
         if (i == own) colour = more;
+        if (i >= used) {
+            head[end++] = 0;
+            continue;
+        }
         /* As in FUN_10020ec0. */
         int lit = !(colour[3] & 1) && load16(colour + 4) == load16(image + MAIN_COLOURS);
         head[end++] = (load(colour) & 0xffffff) | (lit ? SCENE_LIT : 0) |
