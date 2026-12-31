@@ -496,6 +496,31 @@ class SceneTests(unittest.TestCase):
         self.assertAlmostEqual(*far, delta=8)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_hud_modes_and_compass(self):
+        """The HUD has parts at the end of the game's memory; the tape shows the heading."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            hosts, paths = [], {}
+            for mission in (2, 9):
+                paths[mission] = Path(directory, f"{mission}.bmp")
+                script = Path(directory, f"script{mission}")
+                script.write_text("wait 14\n" + "keydown 0\nwait 2\nkeyup 0\nwait 6\n" * 3 +
+                                  f"snapshot {paths[mission]}\nwait 2\nquit\n")
+                hosts.append(subprocess.Popen(
+                    [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", str(mission), "--new-renderer",
+                     "--cockpit-3d", "--screen", "1544x870", "--script", script],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            self.assertEqual([host.wait(timeout=60) for host in hosts], [0, 0])
+            get = {mission: picture(path)[1] for mission, path in paths.items()}
+        # Only the marks of numbers reach this row. The middle of the drum shows
+        # 45 degrees, between the 6 and the 3, or 90, which has a number.
+        def marks(mission):
+            return [x - 1028 for x in range(1004, 1053) if sum(get[mission](x, 77)) < 450]
+        self.assertTrue(marks(2) and all(9 < abs(x) < 17 for x in marks(2)), marks(2))
+        self.assertTrue(marks(9) and all(abs(x) < 3 for x in marks(9)), marks(9))
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_levers_in_the_window(self):
         """The 3D levers follow the master arm and the gun rate."""
         with tempfile.TemporaryDirectory() as directory:

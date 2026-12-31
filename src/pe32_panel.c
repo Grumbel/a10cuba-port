@@ -77,6 +77,7 @@ static struct {
     int ready, fresh, top, down, width, height;
     u32 origin, pitch;
     struct vr_contact contacts[VR_CONTACTS];
+    short heading;              /* to the left */
     /* The game must not find out. Everything that an update writes to is a
      * copy, except for the few globals that are put back. */
     u8 panel[PANEL_BYTES + 2], screen[SCREEN_BYTES], cockpit_copy[COCKPIT_BYTES],
@@ -348,7 +349,6 @@ static int create(const u8 *panel)
 /* As in FUN_100467a0, which draws them, but not in whole pixels. */
 static void get_contacts(struct vr_contact *to)
 {
-    typedef void (__attribute__((cdecl)) *finder)(const u8 *, short *, short *, short *);
     const u8 *aircraft = aircraft_of(whole.shown);
     fill((u8 *)to, 0, VR_CONTACTS * sizeof *to);
     if (!aircraft || !(aircraft[WARNER] & WARNER_ON)) return;
@@ -361,8 +361,6 @@ static void get_contacts(struct vr_contact *to)
         }
         return;
     }
-    short pitch, heading, roll;
-    ((finder)(whole.image + ANGLES))(aircraft + ATTITUDE, &pitch, &heading, &roll);
     const u8 *at = (const u8 *)load(aircraft + CONTACTS);
     u32 now = load((const u8 *)load(whole.image + WORLD) + WORLD_TIME), used = 0;
     for (int i = 0; at && i < (signed char)aircraft[CONTACT_COUNT] && used < VR_CONTACTS; ++i, at += CONTACT_BYTES) {
@@ -371,7 +369,7 @@ static void get_contacts(struct vr_contact *to)
         /* Not for the screen, too old, or gone. */
         if (!(kind & 0x20) || ((kind & 1) && age > 8) || age > load16(whole.image + FORGET) ||
             ((who[0xe] & 1) && (kind & 0x84))) continue;
-        to[used++] = (struct vr_contact){(u16)(heading - load16(at + BEARING)), (u16)((u32)who >> 1),
+        to[used++] = (struct vr_contact){(u16)(whole.heading - load16(at + BEARING)), (u16)((u32)who >> 1),
                                          at[FAR] < 50 ? 50 : at[FAR],
                                          kind & (CONTACT_FIRED | CONTACT_LOCKED)};
     }
@@ -380,6 +378,7 @@ static void get_contacts(struct vr_contact *to)
 void pe32_panel_after(const u8 *panel, int wanted, int hide)
 {
     typedef void (__attribute__((fastcall)) *method)(u8 *);
+    typedef void (__attribute__((cdecl)) *finder)(const u8 *, short *, short *, short *);
     u8 *image = whole.image;
     if (!image) return;
     if (!wanted || load(panel) != (u32)image + PANEL_CLASS || !copy_state(panel)) {
@@ -413,6 +412,8 @@ void pe32_panel_after(const u8 *panel, int wanted, int hide)
     const u8 *centres = image + CENTRES + 40 * tier;
     whole.top = lower ? load16(image + RECTS + 16 * tier + 8) : 0;
     whole.down = lower ? load16(centres + 6) - load16(centres + 2) : 0;
+    short nose, roll;
+    ((finder)(image + ANGLES))(aircraft_of(panel) + ATTITUDE, &nose, &whole.heading, &roll);
     get_contacts(whole.contacts);
     whole.fresh = 1;
 }
@@ -473,7 +474,7 @@ int pe32_panel_get(struct pe32_panel_view *view)
     view->horizon[0] = load(whole.panel + BALL + BALL_ART) != 0;
     view->horizon[1] = (short)load16(whole.panel + BALL + BALL_PITCH);
     view->horizon[2] = (short)load16(whole.panel + BALL + BALL_ROLL);
-    view->horizon[3] = 0;
+    view->horizon[3] = (short)-whole.heading;
     int height = (int)load(whole.aircraft + HEIGHT) % 1000000;
     view->drums[DRUM_ALTITUDE] = height < 0 ? height + 1000000 : height;
     view->drums[DRUM_FUEL] = needles.fuel;

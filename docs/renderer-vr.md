@@ -599,6 +599,11 @@ part draws its marks with XOR `0xc0` into the picture, and again to erase
 them (method `+0x10`; `+4` enabled, `+6` shown). The gun cross (class
 `0x9a070`) does not set `+6`.
 
+Parts have different sizes and one can be at the end of the game's memory. The
+runner keeps a copy of each while it draws, up to the size of the largest, but
+only as far as there is memory (`readable`). Without that it crashed in missions
+2 and 9 as soon as the HUD was on.
+
 * After the instruments are updated, `src/pe32_hud.c` has all shown parts
   draw twice while its hooks note the lines and glyphs instead. The second
   time is for the scales of the tapes (`0x99d98`, `0x99dc8`), which write
@@ -917,14 +922,19 @@ the look of the game: brown frames, grey panels, white knobs.
   2 ms, 20 times a second): a face gets the colour that most of it has, and
   letters that of the pixel next to them. The colours are still the game's, so
   they follow the time of day. Lines were measured in the art; they are regular
-  to 0.4°. The tape at the right of the HUD and the names of the buttons are not
-  in there.
+  to 0.4°. The names of the buttons are not in there.
 * Plates, housings and screws are ours, too (`PLATES`, `HOUSINGS`, `SCREWS`,
   `add_housing`). Housings stand out by 2 mm, with round edges. They have the
   greys of the art, brightened and darkened with the white of the palette
   (vertex colours from 2 on). Of the picture there remain the small screen, the
-  frame of the HUD with both dials, the striped plates, the rim below the glare
-  shield and a few buttons.
+  striped plates, the rim below the glare shield and a few buttons.
+* The frame of the HUD is ours down to row 377 (`add_hud_frame`), nothing of the
+  picture is left there. `HOLDERS` are slabs with a round edge for the left, the
+  right is their mirror image. Behind the glass they end after 6 mm: the leftmost
+  letter of the HUD is right at the edge. The compass (`add_compass`) is a drum
+  with 27 pixels for 30 degrees in the middle. The game writes 0 for north, and
+  its numbers go down to the right. The heading is the fourth of
+  `vr_mailbox.horizon`, from the function at 0x45c40, and turns between two steps.
 * The game has art of 640, 832, 1024 and 1152 columns. In the smaller ones
   everything is 4 rows lower or 8 higher (`cockpit_art_shift`), and a few knobs
   and labels of the lower panel are some pixels elsewhere, which we do not

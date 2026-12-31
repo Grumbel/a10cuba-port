@@ -51,7 +51,7 @@ struct CockpitGl {
     uint64_t moved[VR_SWITCHES];                /* when that changed, in ns */
     /* The horizon turns as the needles do. Radians. */
     bool horizon;
-    float pitch, roll, pitch_by, roll_by;
+    float pitch, roll, pitch_by, roll_by, heading, heading_by;
     Vec3 sky, ground;
     /* Lamps, buttons and labels: made again when one of them changes. */
     unsigned lamp_vbo;
@@ -720,7 +720,7 @@ static void add_seat_back(Verts *to)
  * of their size. Depth is in mm, negative ones stand out. */
 static const struct { float x, y, w, h, depth; } parts[] = {
     /* Dials. */
-    {318, 83, 42, 0, 9}, {834, 84, 42, 0, 9},
+    {319.4f, 84.5f, 48, 0, 9}, {833.5f, 84.5f, 48, 0, 9},
     {377.5f, 587.5f, 87, 0, 11}, {393.5f, 771.5f, 76, 0, 11}, {589, 730.5f, 80, 0, 14},
     {229, 781.5f, 70, 0, 9}, {76.5f, 779, 69, 0, 9}, {803.5f, 587.5f, 83, 0, 11},
     {798, 774.5f, 83, 0, 11}, {590, 970.5f, 85, 0, 11}, {1043, 1091, 82, 0, 11},
@@ -1164,6 +1164,98 @@ static void add_strip(Verts *to, const Panel *p, Rect r, float base, float level
     }
 }
 
+/* ---- Beside and around the glass of the HUD -------------------------------- */
+
+/* The glass, and what holds it on the left. All of it is on the right, too, as
+ * in a mirror. Corners up to a 0, from how high to how low in mm, the width of
+ * the round edge, and how bright. */
+static const float GLASS_AT[6][2] = {{394, 20}, {413, 2}, {739, 2}, {758, 20}, {758, 372}, {394, 372}};
+static const struct slab { float at[6][2]; float high, low, edge, level; } HOLDERS[] = {
+    /* Behind the dial and the lamps. */
+    {{{350, 2}, {364, 2}, {364, 35}, {339, 35}}, -2, -30, 1.5f, 0.27f},
+    {{{274, 140}, {357, 140}, {350, 267}, {312, 267}, {299, 255}}, -0.2f, -40, 1.8f, 0.25f},
+    /* The post, in three parts from the outside to the glass. */
+    {{{359.5f, 26}, {371, 26}, {371, 383}, {341, 383}}, 9, -6, 2.2f, 0.22f},
+    {{{367.5f, 1}, {383, 1}, {379.5f, 376}, {368.5f, 376}}, 13, -6, 2, 0.36f},
+    {{{380, 5}, {386, 5}, {396, 376}, {377, 376}}, 5, -6, 1, 0.21f},
+};
+static const float DIAL_BOX[4] = {263, 33, 366, 142};
+
+static float mirrored(float x, int side)
+{
+    return side ? ART_WIDTH - x : x;
+}
+
+static void add_slab(Verts *to, const Panel *p, const struct slab *o, int side)
+{
+    const float high = o->high / 1000, low = o->low / 1000, edge = o->edge;
+    float at[6][2], in[6][2], normal[6][2], x = 0, y = 0;
+    int count = 0;
+    for (; count < 6 && o->at[count][1] > 0; ++count) {
+        at[count][0] = mirrored(o->at[count][0], side);
+        at[count][1] = o->at[count][1];
+        x += at[count][0], y += at[count][1];
+    }
+    x /= (float)count, y /= (float)count;
+    for (int i = 0; i < count; ++i) {
+        const float *a = at[i], *b = at[(i + 1) % count];
+        float dx = b[0] - a[0], dy = b[1] - a[1], far = hypotf(dx, dy);
+        float out = (a[0] - x) * dy - (a[1] - y) * dx < 0 ? -1.0f : 1.0f;
+        normal[i][0] = out * dy / far;
+        normal[i][1] = -out * dx / far;
+    }
+    for (int i = 0; i < count; ++i) {
+        const float *a = normal[(i + count - 1) % count], *b = normal[i];
+        const float times = edge / (1 + a[0] * b[0] + a[1] * b[1]);
+        in[i][0] = at[i][0] - times * (a[0] + b[0]);
+        in[i][1] = at[i][1] - times * (a[1] + b[1]);
+    }
+    for (int i = 1; i + 1 < count; ++i)
+        put(to, own_vert(p, in[0][0], in[0][1], high, o->level)), put(to, own_vert(p, in[i][0], in[i][1], high, o->level)),
+            put(to, own_vert(p, in[i + 1][0], in[i + 1][1], high, o->level));
+    for (int i = 0; i < count; ++i) {
+        const int k = (i + 1) % count;
+        const float nx = normal[i][0], ny = normal[i][1], under = high - edge * p->size * 0.8f;
+        const float light = o->level * (1 - 0.60f * ny - 0.18f * nx), wall = o->level * (0.55f - 0.25f * ny);
+        Vert v[6] = {own_vert(p, in[i][0], in[i][1], high, light), own_vert(p, in[k][0], in[k][1], high, light),
+                     own_vert(p, at[k][0], at[k][1], under, light), own_vert(p, at[i][0], at[i][1], under, light),
+                     own_vert(p, at[i][0], at[i][1], low, wall * 0.6f), own_vert(p, at[k][0], at[k][1], low, wall * 0.6f)};
+        for (int n = 2; n < 6; ++n) v[n].normal = unit(plus(v[n].normal, vec(nx, -ny, 0), n < 4 ? 0.9f : 20));
+        put_quad(to, v[0], v[1], v[2], v[3]);
+        v[2].colour = v[3].colour = grey(2 + wall);
+        put_quad(to, v[3], v[2], v[5], v[4]);
+    }
+}
+
+static void add_hud_frame(Verts *to, const Panel *p)
+{
+    static const struct slab BAR = {{{366, 369}, {786, 369}, {786, 386}, {366, 386}}, 3, -6, 2, 0.24f},
+                             FOOT = {{{452, 371}, {700, 371}, {716, 380}, {436, 380}}, 6, 2, 2, 0.30f};
+    add_slab(to, p, &BAR, 0);
+    add_slab(to, p, &FOOT, 0);
+    for (int side = 0; side < 2; ++side) {
+        for (size_t i = 0; i < SDL_arraysize(HOLDERS); ++i) add_slab(to, p, &HOLDERS[i], side);
+        const float *b = DIAL_BOX, x0 = mirrored(b[side ? 2 : 0], side), x1 = mirrored(b[side ? 0 : 2], side);
+        const struct housing box = {x0, b[1], x1, b[3], 8, side ? 833.5f : 319.4f, 84.5f, 48, 0.36f, side ? 10 : 5};
+        add_housing(to, p, &box);
+        /* The box behind it, whose front nobody sees. */
+        const struct slab back = {{{b[0] + 2, b[1]}, {b[2], b[1]}, {b[2], b[3]}, {b[0] + 2, b[3]}, {b[0], b[3] - 2}, {b[0], b[1] + 2}},
+                                  0, -50, 0.1f, 0.30f};
+        for (int i = 0; i < 6; ++i) {
+            const float *a = back.at[i], *c = back.at[(i + 1) % 6];
+            const float dx = c[0] - a[0], dy = c[1] - a[1], far = hypotf(dx, dy), nx = (side ? -dy : dy) / far, ny = -dx / far;
+            const float wall = 0.30f * (0.55f - 0.25f * ny);
+            Vert v[4] = {own_vert(p, mirrored(a[0], side), a[1], 0.0002f, wall), own_vert(p, mirrored(c[0], side), c[1], 0.0002f, wall),
+                         own_vert(p, mirrored(c[0], side), c[1], -0.05f, wall * 0.6f), own_vert(p, mirrored(a[0], side), a[1], -0.05f, wall * 0.6f)};
+            for (int n = 0; n < 4; ++n) v[n].normal = vec(nx, -ny, 0);
+            put_quad(to, v[0], v[1], v[2], v[3]);
+        }
+        add_screw(to, p, mirrored(354, side), 15, 4, -0.002f);
+        add_screw(to, p, mirrored(328, side), 258.5f, 4, -0.0002f);
+        for (int i = 0; i < 6; ++i) add_screw(to, p, mirrored(375, side), 22 + 66 * (float)i, 3.2f, 0.013f);
+    }
+}
+
 /* The light ring around the horizon, and the ball below it that shows slip. It
  * does not move in the game. */
 static void add_horizon_trim(Verts *to, const Panel *p)
@@ -1314,10 +1406,13 @@ static void build_panel(GlView *v, const uint32_t *pixels)
                .solid = malloc((size_t)w * (size_t)h)};
     c->panel_verts = c->glass_verts = 0;
     if (!p.solid) return;
+    bool glass = false;
     for (int i = 0; i < w * h; ++i) {
         unsigned alpha = pixels[i] >> 24;
         float x = ((float)(i % w) + 0.5f) / p.art, y = from_row(&p, (float)(i / w) + 0.5f);
         p.solid[i] = alpha == 255 ? in_dial(x, y) ? 2 : 1 : alpha ? 4 : 0;
+        glass |= p.solid[i] == 4;
+        if (y < HUD_END) p.solid[i] = 0;
         for (int k = 0; p.solid[i] == 1 && k < (int)SDL_arraysize(PLATES); ++k)
             if (in_plate(k, x, y)) p.solid[i] = (unsigned char)(5 + k);
     }
@@ -1328,6 +1423,7 @@ static void build_panel(GlView *v, const uint32_t *pixels)
     }
     for (size_t i = 0; i < SDL_arraysize(HOUSINGS); ++i) add_housing(&to, &p, &HOUSINGS[i]);
     add_horizon_trim(&to, &p);
+    add_hud_frame(&to, &p);
     add_strip(&to, &p, (Rect){161, 892, 318, 914}, 0, 0.30f);
     add_strip(&to, &p, (Rect){26, 995, 455, 1017}, 0, 0.30f);
     for (size_t i = 0; i < SDL_arraysize(SCREWS); ++i) add_screw(&to, &p, SCREWS[i][0], SCREWS[i][1], 5, 0);
@@ -1357,7 +1453,9 @@ static void build_panel(GlView *v, const uint32_t *pixels)
     flat(&to, vec(-0.31f, low.y, low.z), vec(0.31f, low.y, low.z), vec(0.31f, low.y - 0.02f, 0.9f),
          vec(-0.31f, low.y - 0.02f, 0.9f), grey(0.18f));
     int solid = to.count;
-    add_sheet(&to, &p, 4, 1);
+    for (int i = 1; glass && i < 5; ++i)
+        put(&to, art_vert(&p, GLASS_AT[0][0], GLASS_AT[0][1], 0, 1)), put(&to, art_vert(&p, GLASS_AT[i][0], GLASS_AT[i][1], 0, 1)),
+            put(&to, art_vert(&p, GLASS_AT[i + 1][0], GLASS_AT[i + 1][1], 0, 1));
     int all = upload(v, c->panel_vbo, &to);
     c->panel_verts = all ? solid : 0;
     c->glass_verts = all ? all - solid : 0;
@@ -1414,6 +1512,9 @@ static void take_horizon(struct CockpitGl *c, const GlPanel *panel)
         c->roll += part * c->roll_by;
         c->pitch_by = pitch - c->pitch;
         c->roll_by = remainderf(roll - c->roll, 2 * SDL_PI_F);
+        c->heading = c->horizon && !panel->still ? remainderf(c->heading + part * c->heading_by, 2 * SDL_PI_F)
+                                                 : (float)panel->horizon[3] * unit_angle;
+        c->heading_by = remainderf((float)panel->horizon[3] * unit_angle - c->heading, 2 * SDL_PI_F);
         /* Straight up or down the roll jumps by half a turn. */
         if (!c->horizon || panel->still || fabsf(c->roll_by) > SDL_PI_F / 2) {
             c->pitch = pitch, c->roll = roll;
@@ -2095,6 +2196,50 @@ static void add_contacts(Verts *to, const Panel *p, const struct CockpitGl *c, f
     }
 }
 
+/* The compass right of the HUD: a drum with a scale, seen from outside, so that
+ * its numbers go down to the right. */
+static void add_compass(Verts *to, const Panel *p, float heading, float day)
+{
+    enum { STRIPS = 12 };
+#define DAY(COLOUR) plus(vec(0, 0, 0), (COLOUR), day)
+    const float x = 835.5f, y = 85.5f, r = 51.6f, half = 35.5f, high = 14.5f;
+    const float low = dial_height(x, y) + 0.0006f, front = low + 0.0016f, ink = low + 0.0002f;
+    const Vec3 paper = DAY(grey(0.96f)), black = DAY(grey(0.10f)), metal = DAY(grey(0.17f)), yellow = DAY(vec(0.75f, 0.62f, 0.12f));
+    /* The face, as the game's has a tape painted on it. */
+    for (int i = 0; i < 40; ++i) {
+        const float a = SDL_PI_F * (float)i / 20, b = a + SDL_PI_F / 20, fx = 833.5f, fy = 84.5f, all = 47.8f, back = low - 0.0004f;
+        put(to, plain(p, fx, fy, back, metal, 0.62f));
+        put(to, plain(p, fx + all * cosf(a), fy + all * sinf(a), back, metal, 0.50f + 0.10f * sinf(a)));
+        put(to, plain(p, fx + all * cosf(b), fy + all * sinf(b), back, metal, 0.50f + 0.10f * sinf(b)));
+    }
+    for (int i = 0; i < STRIPS; ++i) {
+        const float a = half * (2 * (float)i / STRIPS - 1), b = a + 2 * half / STRIPS;
+        const float la = sqrtf(1 - a * a / (r * r)) * 1.25f - 0.25f, lb = sqrtf(1 - b * b / (r * r)) * 1.25f - 0.25f;
+        put_quad(to, plain(p, x + a, y - high, low, paper, la), plain(p, x + b, y - high, low, paper, lb),
+                 plain(p, x + b, y + high, low, paper, lb), plain(p, x + a, y + high, low, paper, la));
+    }
+    for (int i = 0; i < 36; ++i) {
+        const float a = remainderf(heading - (float)i * SDL_PI_F / 18, 2 * SDL_PI_F), at = r * sinf(a), near = cosf(a);
+        if (near < 0.5f || fabsf(at) > half + 4) continue;
+        const bool number = i % 3 == 0;
+        for (int s = -1; s <= 1 && fabsf(at) < half; s += 2)
+            add_line(to, p, x + at, y + (float)s * high, x + at, y + (float)s * (high - (number ? 6 : 4)),
+                     (number ? 0.7f : 0.5f) * near, ink, black);
+        if (!number) continue;
+        char text[3] = {(char)('0' + (i >= 10 ? i / 10 : i)), (char)(i >= 10 ? '0' + i % 10 : 0), 0};
+        add_heavy_text(to, p, text, x + at, y, 8.2f * near, 10.5f, 0.6f, ink, black);
+    }
+    /* Its frame, and what points to the heading. */
+    const Rect in = {x - half, y - high, x + half, y + high}, top = {in.x0 - 1.5f, in.y0 - 1, in.x1 + 1.5f, in.y1 + 1},
+               wide = {in.x0 - 8, in.y0 - 3, in.x1 + 8, in.y1 + 3}, out = {wide.x0 - 1.5f, wide.y0 - 1.5f, wide.x1 + 1.5f, wide.y1 + 1.5f};
+    add_slopes(to, p, in, low, top, front, metal);
+    add_slopes(to, p, top, front, wide, front, metal);
+    add_slopes(to, p, wide, front, out, low - 0.0003f, metal);
+    for (int s = -1; s <= 1; s += 2) for (int k = -1; k <= 1; k += 2)
+        add_line(to, p, x, y + (float)s * (high + 5.5f), x + (float)k * 6, y + (float)s * (high + 15), 0.75f, low, yellow);
+#undef DAY
+}
+
 /* A handle to pull, with stripes and a white band around X and Y. */
 static void add_fire_handle(Verts *to, const Panel *p, float x, float y, const char *top, const char *low,
                             bool fire, float day)
@@ -2512,6 +2657,7 @@ static void draw_needles(GlView *v)
     draw_held(v, held, side, back);
     add_boot(&to, side, back);
     if (c->horizon) add_horizon(&to, &p, c);
+    if (c->horizon) add_compass(&to, &p, c->heading + part * c->heading_by, c->needle_colour.x);
     if (c->counted) add_counters(&to, &p, c);
     add_contacts(&to, &p, c, part);
     for (int i = 0; i < c->needle_count; ++i)

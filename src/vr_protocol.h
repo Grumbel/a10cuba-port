@@ -92,7 +92,7 @@ struct vr_mailbox {
     short controls[VR_CONTROLS];
     struct vr_lamps lamps;
     struct vr_contact contacts[VR_CONTACTS];
-    short horizon[4];           /* whether known, pitch, roll (65536 for 360 degrees), 0 */
+    short horizon[4];           /* whether known, pitch, roll, compass (65536 for 360 degrees) */
 };
 
 static inline int vr_valid_eye(const struct vr_eye *eye)
