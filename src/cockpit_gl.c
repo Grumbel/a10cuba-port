@@ -6,6 +6,7 @@
  * depth. All else is made here. */
 
 #include "gl_private.h"
+#include "vr_protocol.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -26,9 +27,20 @@ typedef struct {
 struct CockpitGl {
     unsigned prog, shape_vbo, panel_vbo, texture;
     int u_matrix, u_eye, u_sun, u_gain, u_shift, u_alpha;
+    int back_verts;             /* of the shape, the last ones */
     int shape_verts, panel_verts, glass_verts;
     int width, height, top, focal;
+    float lean;
+    bool window;                /* whose panel it is */
+    unsigned own;               /* a texture for a panel without one */
     uint32_t outline;           /* a hash of the windows */
+    /* Needles go on turning until the next step of the game. */
+    unsigned needle_vbo;
+    int needle_count;
+    struct vr_needle needles[VR_NEEDLES];
+    float from[VR_NEEDLES], by[VR_NEEDLES];     /* angles */
+    uint64_t turned;            /* when they came, in ns */
+    Vec3 needle_colour;
 };
 
 static const char *COCKPIT_VS =
@@ -62,7 +74,8 @@ static const char *COCKPIT_FS =
     "  if (dot(n, eye - pos) < 0.0) n = -n;\n"
     "  float lit = max(dot(n, sun), 0.0);\n"
     "  vec3 c;\n"
-    "  if (uv.x >= 0.0) c = texture(panel, uv).rgb * colour * (0.96 + 0.1 * lit);\n"
+    "  if (uv.x < -1.5) c = colour * (0.95 + 0.2 * lit);\n"
+    "  else if (uv.x >= 0.0) c = texture(panel, uv).rgb * colour * (0.96 + 0.1 * lit);\n"
     "  else c = colour * (0.62 + 0.16 * n.y - 0.08 * n.z + 0.5 * lit) * gain + shift;\n"
     "  frag_color = vec4(c * alpha, alpha);\n"
     "}\n";
@@ -310,9 +323,10 @@ static void add_consoles(Verts *to)
     }
 }
 
+static const Vec3 SEAT = {0.22f, 0.23f, 0.19f};
+
 static void add_stick_and_seat(Verts *to)
 {
-    const Vec3 seat = {0.22f, 0.23f, 0.19f};
     flat(to, vec(-0.44f, FLOOR, -0.9f), vec(0.44f, FLOOR, -0.9f), vec(0.44f, FLOOR, 1.44f),
          vec(-0.44f, FLOOR, 1.44f), grey(0.17f));
     flat(to, vec(-0.24f, FLOOR, 1.42f), vec(0.24f, FLOOR, 1.42f), vec(0.225f, -0.23f, 1.42f),
@@ -338,10 +352,19 @@ static void add_stick_and_seat(Verts *to)
         box(to, x*0.205f, -0.80f, -0.34f, x*0.235f, -0.585f, 0.16f, grey(0.24f));
         cone(to, vec(x*0.22f, -0.59f, 0.10f), vec(x*0.22f, -0.54f, 0.155f), 0.009f, 0.009f, 10,
              vec(0.75f, 0.62f, 0.08f));
+    }
+    box(to, -0.205f, -0.78f, -0.30f, 0.205f, -0.66f, 0.17f, SEAT);
+}
+
+/* The back of the seat. The game's view to the rear leaves it out, as it would
+ * hide all. */
+static void add_seat_back(Verts *to)
+{
+    for (int s = -1; s <= 1; s += 2) {
+        float x = (float)s;
         box(to, x*0.15f, -0.55f, -0.40f, x*0.20f, 0.10f, -0.33f, grey(0.24f));
     }
-    box(to, -0.205f, -0.78f, -0.30f, 0.205f, -0.66f, 0.17f, seat);
-    box(to, -0.205f, -0.70f, -0.38f, 0.205f, -0.08f, -0.30f, seat);
+    box(to, -0.205f, -0.70f, -0.38f, 0.205f, -0.08f, -0.30f, SEAT);
     box(to, -0.12f, -0.09f, -0.37f, 0.12f, 0.16f, -0.24f, DARK);
     box(to, -0.24f, -0.80f, -0.46f, 0.24f, 0.24f, -0.38f, grey(0.24f));
 }
@@ -356,8 +379,8 @@ static const struct { float x, y, w, h, depth; } parts[] = {
     {377.5f, 587.5f, 87, 0, 11}, {393.5f, 771.5f, 76, 0, 11}, {589, 730.5f, 80, 0, 14},
     {229, 781.5f, 70, 0, 9}, {76.5f, 779, 69, 0, 9}, {803.5f, 587.5f, 83, 0, 11},
     {798, 774.5f, 83, 0, 11}, {590, 970.5f, 85, 0, 11}, {1047, 1091, 82, 0, 11},
-    {778, 932, 49, 0, 7}, {883, 932, 49, 0, 7}, {991.5f, 932, 49, 0, 7}, {1096.5f, 932, 49, 0, 7},
-    {778, 1037, 49, 0, 7}, {883, 1037, 49, 0, 7}, {778, 1141.5f, 49, 0, 7}, {883, 1141.5f, 49, 0, 7},
+    {778, 932, 52, 0, 7}, {883, 932, 52, 0, 7}, {991.5f, 932, 52, 0, 7}, {1096.5f, 932, 52, 0, 7},
+    {778, 1037, 52, 0, 7}, {883, 1037, 52, 0, 7}, {778, 1141.5f, 52, 0, 7}, {883, 1141.5f, 52, 0, 7},
     /* Knobs and round buttons. */
     {265.5f, 425, 22, 0, -9}, {201, 580, 29, 0, -13}, {98, 582, 17, 0, -4}, {304.5f, 522, 11, 0, -10},
     {666.5f, 826, 16, 0, -11}, {734.5f, 842.5f, 11, 0, -10}, {513, 1048.5f, 16, 0, -11},
@@ -395,7 +418,7 @@ typedef struct {
 static Vec3 on_panel(const Panel *p, float x, float y, float height)
 {
     float top = (float)p->c->top / p->art, down = fmaxf(0, y - FOLD) * p->size;
-    float flat_y = (top - fminf(y, FOLD)) * p->size, s = sinf(LEAN), c = cosf(LEAN);
+    float flat_y = (top - fminf(y, FOLD)) * p->size, s = sinf(p->c->lean), c = cosf(p->c->lean);
     Vec3 at = {(x - ART_WIDTH / 2.0f) * p->size, flat_y, DISTANCE};
     return y > FOLD ? plus(vec(at.x, at.y - down * c, at.z - down * s), vec(0, s, -c), height)
                     : plus(at, vec(0, 0, -1), height);
@@ -403,7 +426,7 @@ static Vec3 on_panel(const Panel *p, float x, float y, float height)
 
 static Vert art_vert(const Panel *p, float x, float y, float height, float level)
 {
-    Vec3 n = y > FOLD ? vec(0, sinf(LEAN), -cosf(LEAN)) : vec(0, 0, -1);
+    Vec3 n = y > FOLD ? vec(0, sinf(p->c->lean), -cosf(p->c->lean)) : vec(0, 0, -1);
     return (Vert){on_panel(p, x, y, height), n, x * p->art / (float)p->c->width,
                   y * p->art / (float)p->c->height, grey(level)};
 }
@@ -597,7 +620,7 @@ static void build_panel(GlView *v, const uint32_t *pixels)
     Vec3 low = on_panel(&p, 0, bottom, -0.03f);
     for (int s = -1; s <= 1; s += 2)
         flat(&to, vec((float)s * 0.27f, SILL - 0.02f, 0.785f), vec((float)s * 0.43f, SILL - 0.02f, 0.785f),
-             vec((float)s * 0.44f, low.y - 0.05f, 0.70f), vec((float)s * 0.27f, low.y - 0.05f, 0.70f),
+             vec((float)s * 0.44f, low.y - 0.05f, low.z + 0.026f), vec((float)s * 0.27f, low.y - 0.05f, low.z + 0.026f),
              grey(0.22f));
     flat(&to, vec(-0.31f, low.y, low.z), vec(0.31f, low.y, low.z), vec(0.31f, low.y - 0.02f, 0.9f),
          vec(-0.31f, low.y - 0.02f, 0.9f), grey(0.18f));
@@ -607,6 +630,76 @@ static void build_panel(GlView *v, const uint32_t *pixels)
     c->panel_verts = all ? solid : 0;
     c->glass_verts = all ? all - solid : 0;
     free(p.solid);
+}
+
+/* ---- Needles --------------------------------------------------------------- */
+
+/* The game takes a step in 50 ms. A little more, as steps can be late. */
+static float turned(const struct CockpitGl *c)
+{
+    return fminf(1, (float)(SDL_GetTicksNS() - c->turned) / 60e6f);
+}
+
+static void take_needles(struct CockpitGl *c, const GlPanel *panel)
+{
+    float part = turned(c);
+    for (int i = 0; i < panel->needle_count; ++i) {
+        const struct vr_needle *n = &panel->needles[i], *old = &c->needles[i];
+        float angle = atan2f(n->dy, n->dx), from = c->from[i] + part * c->by[i];
+        /* One that was not there does not turn. */
+        if (i >= c->needle_count || !old->length || old->x != n->x || old->y != n->y) from = angle;
+        c->from[i] = from;
+        if (panel->still) c->from[i] = from = angle;
+        c->by[i] = remainderf(angle - from, 2 * SDL_PI_F);
+        c->needles[i] = *n;
+    }
+    c->needle_count = panel->needle_count;
+    c->turned = SDL_GetTicksNS();
+    uint32_t rgb = panel->needle_colour;
+    c->needle_colour = vec((float)(rgb & 255) / 255, (float)(rgb >> 8 & 255) / 255,
+                           (float)(rgb >> 16 & 255) / 255);
+}
+
+/* How far below the panel the instrument at a place is, in metres. */
+static float dial_height(float x, float y)
+{
+    for (size_t i = 0; i < SDL_arraysize(parts); ++i) {
+        float dx = x - parts[i].x, dy = y - parts[i].y, r = parts[i].w;
+        if (!parts[i].h && parts[i].depth > 0 && dx * dx + dy * dy < r * r) return -parts[i].depth / 1000;
+    }
+    return 0;
+}
+
+/* A needle has a ridge, gets thin at the end, and turns on a cap. */
+static void add_needle(Verts *to, const Panel *p, const struct vr_needle *n, float angle, Vec3 colour)
+{
+    float cx = (float)n->x / p->art, cy = (float)n->y / p->art, dx = cosf(angle), dy = sinf(angle);
+    float near = (float)n->inner / p->art, far = (float)n->length / p->art;
+    float low = dial_height(cx, cy) + 0.0015f, high = low + 0.0008f;
+    float wide = fminf(2.6f, 1.6f + far / 60), thin = 1.0f;
+    Vert v[6];
+    for (int i = 0; i < 6; ++i) {
+        float along = i < 3 ? near : far, side = (float)(i % 3 - 1) * (i < 3 ? wide : thin);
+        v[i] = art_vert(p, cx + dx * along - dy * side, cy + dy * along + dx * side,
+                        i % 3 == 1 ? high : low, 1);
+        v[i].u = -2;
+        v[i].colour = colour;
+    }
+    put_quad(to, v[0], v[3], v[4], v[1]);
+    for (int i = 0; i < 6; ++i) v[i].colour = vec(colour.x * 0.88f, colour.y * 0.88f, colour.z * 0.88f);
+    put_quad(to, v[1], v[4], v[5], v[2]);
+    if (n->inner) return;
+    enum { SIDES = 16 };
+    float r = fminf(7, 3 + far / 16);
+    Vert middle = art_vert(p, cx, cy, high + 0.001f, 1), last = middle;
+    middle.u = -2, middle.colour = grey(0.16f);
+    for (int i = 0; i <= SIDES; ++i) {
+        float t = 2 * SDL_PI_F * (float)i / SIDES;
+        Vert now = art_vert(p, cx + r * cosf(t), cy + r * sinf(t), high + 0.0002f, 1);
+        now.u = -2, now.colour = grey(0.09f);
+        if (i) put(to, middle), put(to, last), put(to, now);
+        last = now;
+    }
 }
 
 /* ---- Drawing --------------------------------------------------------------- */
@@ -627,10 +720,14 @@ int cockpit_gl_open(GlView *v)
     c->u_alpha = gl_uniform(v, c->prog, "alpha");
     v->gl.GenBuffers(1, &c->shape_vbo);
     v->gl.GenBuffers(1, &c->panel_vbo);
+    v->gl.GenBuffers(1, &c->needle_vbo);
     Verts shape = {0};
     add_canopy(&shape);
     add_consoles(&shape);
     add_stick_and_seat(&shape);
+    int front = shape.count;
+    add_seat_back(&shape);
+    c->back_verts = shape.count - front;
     c->shape_verts = upload(v, c->shape_vbo, &shape);
     return gl_ok(v, "cockpit setup");
 }
@@ -641,9 +738,27 @@ void cockpit_gl_close(GlView *v)
     if (!c) return;
     if (c->shape_vbo) v->gl.DeleteBuffers(1, &c->shape_vbo);
     if (c->panel_vbo) v->gl.DeleteBuffers(1, &c->panel_vbo);
+    if (c->own) v->gl.DeleteTextures(1, &c->own);
+    if (c->needle_vbo) v->gl.DeleteBuffers(1, &c->needle_vbo);
     if (c->prog) v->gl.DeleteProgram(c->prog);
     free(c);
     v->cockpit = NULL;
+}
+
+static unsigned own_texture(GlView *v, const GlPanel *panel)
+{
+    struct CockpitGl *c = v->cockpit;
+    if (!c->own) v->gl.GenTextures(1, &c->own);
+    v->gl.ActiveTexture(GL_TEXTURE0);
+    v->gl.BindTexture(GL_TEXTURE_2D, c->own);
+    v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, panel->width, panel->height, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, panel->pixels);
+    v->gl.GenerateMipmap(GL_TEXTURE_2D);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return c->own;
 }
 
 void cockpit_gl_panel(GlView *v, const GlPanel *panel)
@@ -654,9 +769,12 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
      * can have text, which changes nothing here. */
     for (int i = 0; i < panel->width * panel->height; i += 7)
         hash = (hash ^ (panel->pixels[i] >> 24 == 255)) * 16777619u;
-    c->texture = panel->texture;
+    c->texture = panel->texture ? panel->texture : own_texture(v, panel);
+    take_needles(c, panel);
     if (hash == c->outline && panel->width == c->width && panel->height == c->height &&
-        panel->top == c->top && panel->focal == c->focal) return;
+        panel->top == c->top && panel->focal == c->focal && panel->window == c->window) return;
+    c->window = panel->window;
+    c->lean = panel->window ? 0 : LEAN;
     c->outline = hash;
     c->width = panel->width;
     c->height = panel->height;
@@ -665,9 +783,9 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     build_panel(v, panel->pixels);
 }
 
-bool cockpit_gl_ready(const GlView *v)
+bool cockpit_gl_ready(const GlView *v, bool window)
 {
-    return v->cockpit->panel_verts && v->cockpit->shape_verts;
+    return v->cockpit->window == window && v->cockpit->panel_verts && v->cockpit->shape_verts;
 }
 
 static void draw(GlView *v, unsigned vbo, int first, int count)
@@ -680,6 +798,19 @@ static void draw(GlView *v, unsigned vbo, int first, int count)
     v->gl.VertexAttribPointer(2, 2, GL_FLOAT, 0, stride, (const void *)offsetof(Vert, u));
     v->gl.VertexAttribPointer(3, 3, GL_FLOAT, 0, stride, (const void *)offsetof(Vert, colour));
     v->gl.DrawArrays(GL_TRIANGLES, first, count);
+}
+
+static void draw_needles(GlView *v)
+{
+    struct CockpitGl *c = v->cockpit;
+    Verts to = {0};
+    float art = (float)c->width / ART_WIDTH, part = turned(c);
+    Panel p = {.c = c, .art = art, .size = DISTANCE / (float)c->focal * art};
+    for (int i = 0; i < c->needle_count; ++i)
+        if (c->needles[i].length)
+            add_needle(&to, &p, &c->needles[i], c->from[i] + part * c->by[i], c->needle_colour);
+    if (to.count) draw(v, c->needle_vbo, 0, upload(v, c->needle_vbo, &to));
+    else free(to.data);
 }
 
 void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun, Vec3 gain, Vec3 shift)
@@ -720,8 +851,9 @@ void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun,
         (i < 4 ? v->gl.EnableVertexAttribArray : v->gl.DisableVertexAttribArray)(i);
     v->gl.Clear(GL_DEPTH_BUFFER_BIT);
     v->gl.Enable(GL_DEPTH_TEST);
-    draw(v, c->shape_vbo, 0, c->shape_verts);
+    draw(v, c->shape_vbo, 0, c->shape_verts - (seat[8] < -0.3f ? c->back_verts : 0));
     draw(v, c->panel_vbo, 0, c->panel_verts);
+    draw_needles(v);
     /* The glass of the HUD, where the picture is black. */
     v->gl.Enable(GL_BLEND);
     v->gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

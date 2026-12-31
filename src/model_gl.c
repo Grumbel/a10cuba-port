@@ -224,6 +224,9 @@ static int load_procs(GlView *v, int need_vao)
     LOAD(BindRenderbuffer, "glBindRenderbuffer");
     LOAD(RenderbufferStorage, "glRenderbufferStorage");
     LOAD(FramebufferRenderbuffer, "glFramebufferRenderbuffer");
+    LOAD_OPT(RenderbufferStorageMultisample, "glRenderbufferStorageMultisample");
+    LOAD_OPT(BlitFramebuffer, "glBlitFramebuffer");
+    LOAD_OPT(GenerateMipmap, "glGenerateMipmap");
     LOAD(DeleteRenderbuffers, "glDeleteRenderbuffers");
     LOAD_OPT(GenVertexArrays, "glGenVertexArrays");
     LOAD_OPT(BindVertexArray, "glBindVertexArray");
@@ -383,6 +386,43 @@ static int ensure_fbo(GlView *v, int width, int height)
     v->fbo_w = width;
     v->fbo_h = height;
     return gl_ok(v, "framebuffer");
+}
+
+/* A framebuffer of the same size with smooth edges, for resolve(). */
+static bool bind_smooth(GlView *v, int width, int height)
+{
+    if (v->no_smooth) return false;
+    if (!v->smooth_fbo) {
+        v->gl.GenFramebuffers(1, &v->smooth_fbo);
+        v->gl.GenRenderbuffers(1, &v->smooth_colour);
+        v->gl.GenRenderbuffers(1, &v->smooth_depth);
+    }
+    v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->smooth_fbo);
+    if (v->smooth_w == width && v->smooth_h == height) return true;
+    v->gl.BindRenderbuffer(GL_RENDERBUFFER, v->smooth_colour);
+    v->gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA16F, width, height);
+    v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                  v->smooth_colour);
+    v->gl.BindRenderbuffer(GL_RENDERBUFFER, v->smooth_depth);
+    v->gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, 4, v->depth_format, width, height);
+    v->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+                                  v->smooth_depth);
+    v->smooth_w = width;
+    v->smooth_h = height;
+    if (v->gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+        gl_ok(v, "smooth edges") == 0) return true;
+    fprintf(stderr, "OpenGL: no buffer for smooth edges\n");
+    v->no_smooth = true;
+    v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
+    return false;
+}
+
+static void resolve(GlView *v)
+{
+    v->gl.BindFramebuffer(GL_READ_FRAMEBUFFER, v->smooth_fbo);
+    v->gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, v->fbo);
+    v->gl.BlitFramebuffer(0, 0, v->fbo_w, v->fbo_h, 0, 0, v->fbo_w, v->fbo_h,
+                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
 }
 
 static void bind_mesh_attribs(GlView *v, unsigned vbo)
@@ -831,6 +871,11 @@ void gl_view_destroy(GlView *view)
     }
     if (view->depth && view->gl.DeleteRenderbuffers) {
         view->gl.DeleteRenderbuffers(1, &view->depth);
+    }
+    if (view->smooth_fbo) {
+        view->gl.DeleteRenderbuffers(1, &view->smooth_colour);
+        view->gl.DeleteRenderbuffers(1, &view->smooth_depth);
+        view->gl.DeleteFramebuffers(1, &view->smooth_fbo);
     }
     if (view->fbo && view->gl.DeleteFramebuffers) {
         view->gl.DeleteFramebuffers(1, &view->fbo);
@@ -1371,6 +1416,7 @@ int gl_flight_scene_eye(GlView *v, int width, const GlEye *eye)
 
 void gl_flight_panel(GlView *v, const GlPanel *panel)
 {
+    if (panel->window) SDL_GL_MakeCurrent(v->window, v->ctx);
     cockpit_gl_panel(v, panel);
     v->gl.BindBuffer(GL_ARRAY_BUFFER, 0);
 }
@@ -1382,7 +1428,12 @@ void gl_flight_cockpit(GlView *v, bool on)
 
 bool gl_flight_has_cockpit(const GlView *v)
 {
-    return v->cockpit_on && cockpit_gl_ready(v);
+    return v->cockpit_on && cockpit_gl_ready(v, false);
+}
+
+void gl_flight_window_cockpit(GlView *v, bool on)
+{
+    v->window_cockpit = on;
 }
 
 void gl_flight_hud_eye(GlView *v, const float matrix[16], const float glass[3],
@@ -1480,11 +1531,24 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     v->gl.ActiveTexture(GL_TEXTURE0);
     if (ensure_fbo(v, dw, dh) != 0) return -1;
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
+    /* Our cockpit is in the picture of the world. The game's layers over that
+     * only have its texts then. */
+    bool cockpit = v->scene_on && scene_gl_has_cockpit(v);
+    bool smooth = cockpit && bind_smooth(v, dw, dh);
+    unsigned char *texts = cockpit ? malloc((size_t)width * (size_t)height) : NULL;
+    if (texts) {
+        for (int i = 0; i < width * height; ++i) texts[i] = mask[i] == LIVE_OVERLAY ? LIVE_OVERLAY : 0;
+        mask = texts;
+    }
     v->gl.Viewport(0, 0, dw, dh);
     v->gl.ClearColor(0, 0, 0, 0);
     v->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (v->scene_on) {
-        if (scene_gl_draw(v, width, height, words) != 0) return -1;
+        if (scene_gl_draw(v, width, height, words) != 0) {
+            free(texts);
+            return -1;
+        }
+        if (smooth) resolve(v);
     } else {
         if (flight_mesh(v, &v->stream, width, height, words, count) != 0)
             return -1;
@@ -1517,6 +1581,7 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
         v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED,
                          GL_UNSIGNED_BYTE, i == 0 ? pixels : mask);
     }
+    free(texts);
     draw_quad(v, -1, -1, 1, 1, 0, 0, 1, 1);
     if (v->scene_on) hud_gl_draw(v, width, height, palette);
     flight_end(v);

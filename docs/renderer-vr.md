@@ -875,11 +875,25 @@ the look of the game: brown frames, grey panels, white knobs.
   once in a flight. This takes about 45 ms.
 * Everything but the picture has the light of the sun and the colours of the
   time of day.
+* The needles are ours. The runner takes the angle that the game has for each
+  (`src/pe32_panel.c`: methods 0x4cbc0, 0x4d080, 0x4d2f0 and 0x4ce30, and
+  0x4ccd0 for the altimeter), which is more exact than the pixels of its line
+  (0x6eb00), and leaves that line out of the picture. The mailbox has the list.
+  The host turns them on between two steps of the game.
+* The back of the seat is left out in the game's own view to the rear.
 * Side consoles, throttles, stick, pedals and seat are only to look at. The
   game has no instruments there, and they do not move yet.
 * An eye of 2160x2160 takes 0.6 ms more on a Radeon RX 6700.
 * Eyes are drawn with four samples per pixel (`vr-smooth-edges`), at no
   measurable cost there. The picture of the instruments has mipmaps.
+
+The window can show it, too (`cockpit = 1`, `--cockpit-3d`), while the headset
+is off. It has the projection of the game's view. There the panel does not
+lean: everything is where the game expects the mouse. The runner sends the
+panel through the pipe (`src/panel_frame.h`), only the rows that have changed.
+The needles are missing only in that second panel, never in the game's own
+picture. The window has four samples per pixel then. 1920x1080 takes 3.1 ms
+instead of 1.9 ms on the same card.
 
 ### Verification and limits
 
@@ -957,8 +971,9 @@ effects need more flight testing.
 - [ ] Rebuild the entire renderer in OpenGL. The [scene
   renderer](#scene-renderer) draws the world from sky to ground, the
   canopy and the HUD. Still to do:
-  - [ ] Cockpit instruments: sharp needles, drums and lamps of our own.
+  - [x] Needles of our own.
+  - [ ] Cockpit instruments: horizon, drums and lamps of our own.
   - [ ] Stick and throttles of the [cockpit in 3D](#the-cockpit-in-3d) that
-    move, and the cockpit on the desktop.
+    move.
 - [ ] Enhance atmospheric perspective with distance-dependent haze and
   colour.

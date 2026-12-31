@@ -17,6 +17,7 @@ static const struct {
     [SET_WINDOW_HEIGHT] = {"window-height", 0, 0, 16384},
     [SET_VSYNC] = {"vsync", 1, 0, 1},
     [SET_POLYGONS] = {"3d-view", 2, 0, 2},
+    [SET_COCKPIT] = {"cockpit", 0, 0, 1},
     [SET_VOLUME] = {"master-volume", 100, 0, 100},
     [SET_MUTE] = {"mute", 0, 0, 1},
     [SET_VR_MIRROR] = {"vr-mirror", 0, 0, 3},

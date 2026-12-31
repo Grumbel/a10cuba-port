@@ -195,6 +195,10 @@ detail and with its own depth, culling and lighting. The simulation only
 says what is where. Sky, ground plane, canopy and instruments still come
 from the game. See the [notes](docs/renderer-vr.md#scene-renderer).
 
+The new renderer also has a cockpit in 3D with the look of the original. The
+headset shows it by default. For the monitor choose **Graphics > Cockpit > 3D**
+in the menu (**Alt+M**) or start with `--cockpit-3d`.
+
 `--opengl` ("OpenGL" in the menu) draws the polygons that the game selects
 instead. All three work in the headset as well.
 

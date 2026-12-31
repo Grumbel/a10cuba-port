@@ -24,6 +24,11 @@ struct vr_eye {
     int focal;           /* pixels, positive multiple of four */
 };
 
+/* A needle of an instrument in pixels of the art, from INNER to LENGTH away
+ * from its centre. The direction is Q14, right and down. */
+enum { VR_NEEDLES = 40 };
+struct vr_needle { short x, y, dx, dy, inner, length; };
+
 struct vr_mailbox {
     unsigned state;
     struct vr_eye eyes[2];
@@ -40,6 +45,10 @@ struct vr_mailbox {
     unsigned char panel[VR_WIDTH * VR_PANEL_HEIGHT];
     unsigned char mask[VR_WIDTH * VR_PANEL_HEIGHT];
     int panel_width, panel_height, panel_top, panel_focal;
+    /* The host can ask for the needles, which are not in the art then. Each
+     * keeps its place in the list. One without a length is not shown. */
+    int want_needles, needle_count;
+    struct vr_needle needles[VR_NEEDLES];
 };
 
 static inline int vr_valid_eye(const struct vr_eye *eye)

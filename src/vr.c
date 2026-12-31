@@ -435,7 +435,9 @@ static void update_panel(void)
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
     if (vr.scene) {
         GlPanel to = {.texture = vr.panel, .width = w, .height = h, .top = vr.panel_top,
-                      .focal = vr.panel_focal, .pixels = panel};
+                      .focal = vr.panel_focal, .pixels = panel,
+                      .needles = vr.box->needles, .needle_colour = palette[0xc0],
+                      .needle_count = SDL_clamp(vr.box->needle_count, 0, VR_NEEDLES)};
         gl_flight_panel(vr.flight, &to);
     }
 }
@@ -604,6 +606,7 @@ static int update_views(void)
         return 1;
     }
     memcpy(box->eyes, vr.current, sizeof box->eyes);
+    box->want_needles = vr.ready && vr.scene && gl_flight_has_cockpit(vr.flight);
     __atomic_store_n(&box->state, VR_REQUEST, __ATOMIC_RELEASE);
     return 1;
 }

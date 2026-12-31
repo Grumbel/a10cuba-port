@@ -22,6 +22,7 @@
 #include "pe32_stubs.h"
 #include "pe32_hud.h"
 #include "pe32_panel.h"
+#include "panel_frame.h"
 #include "pe32_scene.h"
 #include "arenas.h"
 #include "pe32_arena.h"
@@ -1399,6 +1400,7 @@ static void __attribute__((fastcall)) stereo_gear(u8 *aircraft)
 }
 
 static int scene_wanted(void);
+static int cockpit_wanted(void);
 
 /* Both eyes need the panel mask polygons, but the instrument update at
  * vtable +0x10 must only run once. Its pixels persist across span fills. */
@@ -1406,9 +1408,10 @@ static void __attribute__((fastcall)) stereo_instruments(u8 *panel)
 {
     if (!stereo.second_pass) {
         sim_method update = (sim_method)read32((u8 *)read32(panel) + 0x10);
+        int headset = vr && vr_desktop;
         pe32_panel_before(panel);
         update(panel);
-        pe32_panel_after(panel, vr && vr_desktop);
+        pe32_panel_after(panel, headset || cockpit_wanted(), headset ? vr->want_needles : 1);
         if (scene_wanted()) pe32_hud_read();
     }
 }
@@ -1470,6 +1473,8 @@ static struct {
     int wide_coords, world_exponent, ground;
     int off;                /* the host shows the software picture */
     int scene;              /* it wants the world as well */
+    int cockpit;            /* and the instruments: 1: those that change, 2: all */
+    int has_panel;          /* in this view */
     u32 count, words[LIVE_WORDS];
     u32 saved, clipped[LIVE_WORDS];
     u32 width, height;
@@ -1792,8 +1797,14 @@ static int scene_wanted(void)
     return live.scene;
 }
 
+static int cockpit_wanted(void)
+{
+    return live.scene && live.cockpit;
+}
+
 static void live_scene(const u8 *view, const u8 *camera)
 {
+    live.has_panel = read32(view + 0x4c) != 0;
     if (live.scene && live.target) pe32_scene_read(live.image, view, camera, live.target);
 }
 
@@ -1887,6 +1898,8 @@ static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, 
                                 MAP_PRIVATE | MAP_ANONYMOUS, -1);
         if ((u32)code > 0xfffff000u || pe32_hud_install(dll->image, code) != 0) return -1;
         if (!vr) hook_instruments(dll->image);
+        if (!vr && pe32_panel_install(dll->image) < 0)
+            print_error("PE32: unexpected instrument panel, there is no 3D cockpit\n");
     }
     live.image = dll->image;
     live.width = opengl ? (width ? width : 640) : 0;
@@ -1931,37 +1944,70 @@ static void capture_mask(u8 *image, u8 *p, const u8 *pixels, u32 pitch,
     }
 }
 
+/* All instruments for a cockpit in 3D in the window (panel_frame.h). */
+static void send_panel(const u8 *pixels, u32 pitch, const u8 *mask, u32 width, u32 height)
+{
+    static u8 now[2][VR_WIDTH * VR_PANEL_HEIGHT] __attribute__((aligned(16)));
+    static u8 sent[2][VR_WIDTH * VR_PANEL_HEIGHT] __attribute__((aligned(16)));
+    static u32 message[3 + PANEL_WORD_LIMIT];
+    static u32 last_art, last_rows;
+    u32 margin = a10_cockpit_margin(width, height), art = width - 2 * margin;
+    struct pe32_panel_view all;
+    u32 rows = pe32_panel_merge(pixels, pitch, mask, width, height, margin, now[0], now[1]);
+    if (!rows || art % 4 || !pe32_panel_get(&all)) return;
+    int every = live.cockpit == 2 || art != last_art || rows != last_rows;
+    live.cockpit = 1;
+    last_art = art;
+    last_rows = rows;
+    u32 *head = message + 3, *to = head + PANEL_HEAD;
+    head[PANEL_COLUMNS] = art;
+    head[PANEL_ROWS] = rows;
+    head[PANEL_DOWN] = (u32)all.down;
+    copy_bytes((u8 *)to, (const u8 *)all.needles, (u32)all.needle_count * sizeof *all.needles);
+    to += (u32)all.needle_count * sizeof *all.needles / 4;
+    u32 *changed = to;
+    for (u32 i = 0; i < (rows + 31) / 32; ++i) *to++ = 0;
+    for (u32 y = 0; y < rows; ++y) {
+        int same = !every;
+        for (int k = 0; k < 2 && same; ++k) {
+            const u32 *a = (const u32 *)(now[k] + y * art), *b = (const u32 *)(sent[k] + y * art);
+            for (u32 i = 0; i < art / 4 && same; ++i) same = a[i] == b[i];
+        }
+        if (same) continue;
+        changed[y / 32] |= 1u << y % 32;
+        for (int k = 0; k < 2; ++k) {
+            copy_bytes(sent[k] + y * art, now[k] + y * art, art);
+            copy_bytes((u8 *)to, now[k] + y * art, art);
+            to += art / 4;
+        }
+    }
+    message[0] = PANEL_FRAME;
+    message[1] = (u32)(to - head);
+    message[2] = (u32)all.needle_count;
+    write_all(frame_fd, message, (u32)(to - message) * sizeof *message);
+}
+
 /* Hand the cockpit art, centred in the frame of the given width, and its
  * part of the frame's mask to the host together with both eyes. */
 static void vr_finish(const u8 *palette, const u8 *pixels, u32 pitch, const u8 *mask,
                       u32 width, u32 height)
 {
     copy_bytes(vr->palette, palette, sizeof vr->palette);
+    vr->needle_count = 0;
     if (vr->panel_focal) {
         u32 margin = a10_cockpit_margin(width, height);
         u32 art = width - 2 * margin;
         struct pe32_panel_view all;
-        u32 top = 0, rows = height;
-        int whole = pe32_panel_get(&all) && (u32)all.width == art &&
-                    (u32)all.top + height <= (u32)all.height;
-        if (whole) {
-            top = (u32)all.top;
-            rows = (u32)all.height;
+        u32 rows = pe32_panel_merge(pixels, pitch, mask, width, height, margin, vr->panel, vr->mask);
+        if (rows && pe32_panel_get(&all)) {
             vr->panel_top += all.down;
-            copy_bytes(vr->panel, all.pixels, art * rows);
-            copy_bytes(vr->mask, all.mask, art * rows);
-        }
-        for (u32 y = 0; y < height; ++y) {
-            u8 *to = vr->panel + (top + y) * art, *kind = vr->mask + (top + y) * art;
-            const u8 *from = pixels + y * pitch + margin, *shown = mask + y * width + margin;
-            /* What the game shows is always right, except for the outline of
-             * the panel: that is a polygon, and it shakes. The lower view has
-             * no glass. */
-            for (u32 x = 0; x < art; ++x) {
-                if (whole && shown[x] == LIVE_WORLD) continue;
-                if (whole && (shown[x] == LIVE_PANEL) != (kind[x] == LIVE_PANEL)) continue;
-                to[x] = from[x];
-                kind[x] = shown[x];
+            vr->needle_count = all.needle_count;
+            for (int i = 0; i < all.needle_count; ++i) vr->needles[i] = all.needles[i];
+        } else {
+            rows = height;
+            for (u32 y = 0; y < height; ++y) {
+                copy_bytes(vr->panel + y * art, pixels + y * pitch + margin, art);
+                copy_bytes(vr->mask + y * art, mask + y * width + margin, art);
             }
         }
         vr->panel_width = (int)art;
@@ -2107,6 +2153,7 @@ static void host_input_poll(void)
                     live.scene = rec[i / 4 + 2] == 2;
                     pe32_scene_reset();
                 }
+                if (rec[i / 4 + 1] == OPTION_COCKPIT) live.cockpit = rec[i / 4 + 2] ? 2 : 0;
                 if (rec[i / 4 + 1] == OPTION_SAVE) save_wanted = 1;
                 if (rec[i / 4 + 1] == OPTION_MAP) pe32_map_open(rec[i / 4 + 2] != 0);
                 continue;
@@ -2307,6 +2354,8 @@ static void host_present(const struct pe32_ddraw_frame *frame)
     const u32 *scene = pe32_scene_message(&scene_size);
     if (scene && polygons) write_all(frame_fd, scene, scene_size * sizeof *scene);
     else if (scene) pe32_scene_reset();     /* the host lacks its meshes */
+    if (scene && polygons && !vr_desktop && cockpit_wanted() && live.has_panel)
+        send_panel(pixels, pitch, mask, width, frame->height);
     write_all(frame_fd, header, sizeof header);
     write_all(frame_fd, palette, sizeof palette);
     for (y = 0; y < frame->height; y++) {
