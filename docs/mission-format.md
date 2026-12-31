@@ -451,7 +451,7 @@ that loads this text back into a `.db` is still to be built.
   `token`/`tok1`/`tok2`, `discovered`, `skipTo`, `time` vs `wait`.
 - Leaf `count` and the LOD `u16` at offset 2 are preserved in the text dump
   and still have no name.
-- `.dmo` demo and `.rec` recording formats (not analysed). `LoadOuts/*.lod`
+- `.dmo` and `.rec` are input logs, see [recordings.md](recordings.md). `LoadOuts/*.lod`
   is a separate 11-byte weapon header, a fuel dword and an MFC briefing
   string; see [ui-reconstruction.md](ui-reconstruction.md).
 - Editor: `a10export.py` writes the text form. No serialiser/repacker exists

@@ -31,7 +31,7 @@ Both paths require your own game files.
 - The launcher and surrounding UI are unfinished and have had little testing beyond basic runs.
 - Wine support is x86-64 Linux only and needs a graphical display.
 - The native runner still uses the original EXE and simulation DLL. Some Windows APIs are stubs.
-- The mission format is only partly understood (position units and axes, mission-to-`missN` mapping, some tokens; `.dmo`/`.rec` unanalysed). Every byte of the six shipped databases is claimed by the reader. Mesh LOD geometry, footer colours, the A-10 damage meshes and the landing gear are decoded; see [docs/mission-format.md](docs/mission-format.md).
+- The mission format is only partly understood (position units and axes, mission-to-`missN` mapping, some tokens; `.dmo`/`.rec` are input logs, see [docs/recordings.md](docs/recordings.md)). Every byte of the six shipped databases is claimed by the reader. Mesh LOD geometry, footer colours, the A-10 damage meshes and the landing gear are decoded; see [docs/mission-format.md](docs/mission-format.md).
 - `tools/a10export.py` writes a text dump. That text cannot be loaded back into the game. The Tactical Map writes `.db` files, but only changes flight paths.
 
 ## Reference material
