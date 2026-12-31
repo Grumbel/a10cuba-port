@@ -512,6 +512,11 @@ is the scene manager. It has all objects from before culling:
   trails that are too short.
 - Objects whose distance (`+0x34`) exceeds their range (`+0x38`) are left
   out, unless they are part of another (`+0x76`).
+- `FUN_1006f910` strews the dots on the water and the bushes around the camera,
+  but only makes those that the camera of the game sees. The runner jumps over
+  that test at `0x70718` (`keep_scenery`), so they are all round, up to the
+  same distance. In mission 1 that is 443 objects instead of 163. Recordings from
+  before still match.
 - Colour numbers (`FUN_1007ac60`) first count through the database's table
   (object at `0xb1ab8`: count `+0x410`, table `+0x414`), then through
   `0x400` more at `+0x524`, where the colours of the terrain are. Higher

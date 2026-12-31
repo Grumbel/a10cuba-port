@@ -1948,6 +1948,21 @@ static void __attribute__((fastcall)) desktop_shell(u8 *model)
     ((sim_method)(live.image + 0x1f900))(model);
 }
 
+/* FUN_1006f910 only makes the scenery (dots on the water, bushes) that the camera
+ * of the game sees, and takes the rest away. A head can turn elsewhere. Leave
+ * only its limit for the distance: jump over the test of the direction. */
+static void keep_scenery(u8 *image)
+{
+    u8 *test = image + 0x70718;
+    if (test[0] != 0x2b || test[1] != 0x3d || read32(test + 2) != (u32)image + 0xb1934 ||
+        read32(image + 0x70814) != 0xc1f61e7e) {
+        print_error("PE32: unexpected scenery, there is some only ahead\n");
+        return;
+    }
+    test[0] = 0xe9;
+    write32(test + 1, 0x70816 - 0x7071d);
+}
+
 static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, int opengl)
 {
     /* Leave the panel mask at 0x7cf66 to the span resolver. Rasterizing
@@ -1983,6 +1998,7 @@ static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, 
         void *code = map_memory(0, PE32_HUD_CODE, PROT_READ | PROT_WRITE | PROT_EXEC,
                                 MAP_PRIVATE | MAP_ANONYMOUS, -1);
         if ((u32)code > 0xfffff000u || pe32_hud_install(dll->image, code) != 0) return -1;
+        keep_scenery(dll->image);
         if (!vr) hook_instruments(dll->image);
         if (!vr && pe32_panel_install(dll->image) < 0)
             print_error("PE32: unexpected instrument panel, there is no 3D cockpit\n");
