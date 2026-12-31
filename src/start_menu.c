@@ -7,6 +7,7 @@
 
 #include "app.h"
 #include "app_hooks.h"
+#include "arenas.h"
 #include "briefing.h"
 #include "text.h"
 #include "ui_screens.h"
@@ -16,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { WIDTH = 640, HEIGHT = 400, GAMES = 4, MAX_MISSIONS = 16,
+enum { WIDTH = 640, HEIGHT = 400, GAMES = 5, ARENAS = 4, MAX_MISSIONS = 16,
        ROW = 16, TEXT_ROWS = 20 };
 
 /* Sizes in the 640x400 units of this screen. */
@@ -66,6 +67,7 @@ static const char *const cuba_titles[MAX_MISSIONS] = {
 
 const char *start_menu_title(int mission)
 {
+    if (arena_of(mission - 1) >= 0) return arena_title(mission - 1);
     return mission >= 1 && mission <= MAX_MISSIONS ? cuba_titles[mission - 1] : "";
 }
 
@@ -89,6 +91,12 @@ static const char need_both[] =
 static Game *current(Menu *m)
 {
     return &m->games[m->game];
+}
+
+/* The game needs the files of A-10 Attack!. */
+static bool from_mac(const Menu *m)
+{
+    return m->game != 0 && m->game != ARENAS;
 }
 
 static char *load_text(const Menu *m, const char *game, const char *file)
@@ -130,8 +138,8 @@ static void show_mission(Menu *m)
         m->log[0] = 0;
     }
     if (!g->ready || !m->games[0].ready) {
-        SDL_asprintf(&m->briefing, "%s%s", m->game && !g->ready ? need_mac : need_cuba,
-                     m->game && !g->ready && !m->games[0].ready ? need_both : "");
+        SDL_asprintf(&m->briefing, "%s%s", from_mac(m) && !g->ready ? need_mac : need_cuba,
+                     from_mac(m) && !g->ready && !m->games[0].ready ? need_both : "");
     } else if (m->game == 0) {
         snprintf(name, sizeof name, "%s/ui/bmp/MISDESC%d.bmp", m->data, g->selected);
         SDL_Surface *surface = SDL_LoadBMP(name);
@@ -142,6 +150,8 @@ static void show_mission(Menu *m)
         SDL_DestroySurface(surface);
         if (m->picture) SDL_SetTextureScaleMode(m->picture, SDL_SCALEMODE_LINEAR);
         else if (!m->briefing) m->briefing = SDL_strdup(g->titles[g->selected]);
+    } else if (m->game == ARENAS) {
+        m->briefing = SDL_strdup(arena_briefing(ARENA_FIRST + g->selected));
     } else {
         char file[24];
         snprintf(file, sizeof file, "briefing%d.txt", g->selected + 1);
@@ -155,7 +165,7 @@ static void refresh(Menu *m)
 {
     static const char *const names[GAMES][2] = {
         {"cuba", "A-10 Cuba!"}, {"germany", "Germany"}, {"redflag", "Red Flag"},
-        {"quickstart", "Quick Start"}};
+        {"quickstart", "Quick Start"}, {"arenas", "Network arenas"}};
     char path[4096];
     for (int i = 0; i < GAMES; ++i) {
         Game *g = &m->games[i];
@@ -167,6 +177,12 @@ static void refresh(Menu *m)
             g->ready = SDL_GetPathInfo(path, NULL);
             for (; g->ready && g->count < MAX_MISSIONS; ++g->count) {
                 snprintf(g->titles[g->count], sizeof g->titles[0], "%s", cuba_titles[g->count]);
+            }
+        } else if (i == ARENAS) {
+            g->ready = m->games[0].ready;
+            for (; g->ready && g->count < ARENA_COUNT; ++g->count) {
+                snprintf(g->titles[g->count], sizeof g->titles[0], "%s",
+                         arena_title(ARENA_FIRST + g->count));
             }
         } else {
             char *text = load_text(m, g->name, "titles.txt");
@@ -327,6 +343,12 @@ static bool can_fly(Menu *m)
     return !m->process && m->games[0].ready && current(m)->ready;
 }
 
+/* The arenas have no units, so there are no flight paths. */
+static bool can_plan(Menu *m)
+{
+    return can_fly(m) && m->game != ARENAS;
+}
+
 static void draw(Menu *m)
 {
     Game *g = current(m);
@@ -368,7 +390,7 @@ static void draw(Menu *m)
         }
     }
     push_button(m, 10, 124, "Add game file", !m->process, DO_ADD);
-    push_button(m, 334, 150, "Edit flight paths", can_fly(m), DO_PLAN);
+    push_button(m, 334, 150, "Edit flight paths", can_plan(m), DO_PLAN);
     push_button(m, 494, 136, "Fly", can_fly(m), DO_FLY);
     if ((m->log[0] || m->process) && !m->failed) {
         color(m, 190, 220, 190);
@@ -406,7 +428,7 @@ static void act(Menu *m, Action action, int arg)
         return;
     case DO_PLAN:
     case DO_FLY:
-        if (can_fly(m)) {
+        if (action == DO_PLAN ? can_plan(m) : can_fly(m)) {
             m->result = action;
             m->running = false;
         }
@@ -518,7 +540,10 @@ int start_menu_run(const struct start_options *o, struct start_choice *choice)
     if (!file_event) file_event = SDL_RegisterEvents(1);
     m.file_event = file_event;
     m.game = SDL_clamp(choice->game, 0, GAMES - 1);
-    m.games[m.game].selected = SDL_max(choice->mission - 1, 0);
+    /* The list in the game has both kinds of A-10 Cuba! missions. */
+    if (!from_mac(&m) && choice->mission) m.game = arena_of(choice->mission - 1) < 0 ? 0 : ARENAS;
+    m.games[m.game].selected =
+        SDL_max(choice->mission - 1 - (m.game == ARENAS ? ARENA_FIRST : 0), 0);
     SDL_ShowCursor();
     refresh(&m);
     if (o->message && o->message[0]) {
@@ -544,8 +569,8 @@ int start_menu_run(const struct start_options *o, struct start_choice *choice)
     app.busy = false;
     if (m.process) SDL_DestroyProcess(m.process);
     choice->game = m.game;
-    choice->theater = m.game ? current(&m)->name : NULL;
-    choice->mission = current(&m)->selected + 1;
+    choice->theater = from_mac(&m) ? current(&m)->name : NULL;
+    choice->mission = current(&m)->selected + 1 + (m.game == ARENAS ? ARENA_FIRST : 0);
     choice->plan = m.result == DO_PLAN;
     SDL_free(m.briefing);
     SDL_DestroyTexture(m.picture);

@@ -214,6 +214,14 @@ with os.fdopen(3, "wb") as pipe:
                                 "wait 2\nkey Return\nwait 5\nquit\n")
         self.assertEqual(flights, [("flown-germany", "5")])
 
+    def test_network_arenas(self):
+        self.install()
+        # The last game on the list; it has no flight paths to edit.
+        self.assertEqual(
+            self.run_host("key Left\nkey Down\nkey Down\nkey Down\nkey Down\n"
+                          "key E\nwait 3\nkey Return\nwait 5\nquit\n"),
+            [("game", "20")])
+
     def test_command_line(self):
         self.install()
         fly = "wait 5\nquit\n"
@@ -221,6 +229,8 @@ with os.fdopen(3, "wb") as pipe:
                                        "2"), [("flown-germany", "6")])
         self.assertEqual(self.run_host(fly, "--mission", "3"), [("game", "3")])
         self.assertEqual(self.run_host(fly, "--no-menu"), [("game", None)])
+        self.assertEqual(self.run_host(fly, "--mission", "20"), [("game", "20")])
+        self.run_host(fly, "--mission", "21", status=2)
         self.run_host(fly, "--theater", "germany", "--mission", "4", status=2)
         self.run_host(fly, "--plan", "--mission", "17", status=2)
         # Asked for on the command line, the headset must work.

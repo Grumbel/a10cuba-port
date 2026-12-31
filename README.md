@@ -17,6 +17,7 @@ Both paths require your own game files.
 - Reading the mission databases (`Missions/*.db`) with `tools/a10db.py`, and dumping a whole database to text with `tools/a10export.py` (symbols, colours, every node, placements, tokens and mesh LODs). The format is documented in [docs/mission-format.md](docs/mission-format.md); `.lod` loadouts are in [docs/ui-reconstruction.md](docs/ui-reconstruction.md).
 - Converting the databases of the Mac game A-10 Attack! to the same layout with `tools/a10mac.py`. See [docs/mac-attack.md](docs/mac-attack.md) for the Mac files, the Tactical Map and emulation options.
 - Flying the Germany, Red Flag and Quick Start missions of A-10 Attack! in the native port as well as A-10 Cuba! itself. `nix run .#a10cuba` opens a [start screen](docs/launcher.md) that says which game files are needed and unpacks them.
+- Flying the four [network arenas](docs/arenas.md) alone, among them Space Hogs with its asteroids: "Network arenas" on the start screen, or `--mission 17` to `20`.
 - Editing flight paths on a [Tactical Map](docs/tactical-map.md) before a mission, from the start screen, the menu or with `nix run .#a10cuba -- --plan`, and giving friendly aircraft new waypoints or watching other units while it runs (Alt+T).
 - Saving the state of a mission and [going back to it](docs/savestates.md) (Alt+S, Alt+L).
 - Its own screens use the B612 fonts (`share/fonts`, SIL Open Font License 1.1).

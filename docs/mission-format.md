@@ -435,8 +435,8 @@ that loads this text back into a `.db` is still to be built.
 
 ## Open items
 
-- Which missions `qs12`, `qs13`, `net14`..`net17` serve, and which terrain DB
-  each mode uses.
+- Which missions `qs12` and `qs13` serve. (`net14`..`net17` are the
+  [network arenas](arenas.md).)
 - Leaf `+8` and `+0x10` (a bound the loader
   overwrites with `1000000000` for `alwaysActive` leaves).
 - The live aircraft record beyond the fields named above (`+0x88` class and

@@ -6,6 +6,7 @@
 #include "text.h"
 
 #include "app_hooks.h"
+#include "arenas.h"
 #include "ui_layout.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -97,21 +98,32 @@ static const char *theater_text(const char *file)
     return text;
 }
 
-/* Title of a mission list entry, or null for Cuba's own. */
-static const char *theater_title(int index)
+/* Title of a mission list entry, or null if there are pictures for it. */
+static const char *entry_title(int index)
 {
-    static char titles[16][40];
-    static int count = -1;
-    if (count < 0) {
-        const char *p = ui_theater_dir ? theater_text("titles.txt") : "";
+    static char titles[12][40], from[4096];
+    static int count;
+    if (!ui_theater_dir) return arena_title(index);
+    if (strcmp(from, ui_theater_dir)) {     /* another theater than before */
+        const char *p = theater_text("titles.txt");
         for (count = 0; *p && count < 12; ++count) {
             size_t n = strcspn(p, "\n");
             snprintf(titles[count], sizeof titles[0], "%.*s", (int)n, p);
             p += n + (p[n] == '\n');
         }
+        snprintf(from, sizeof from, "%s", ui_theater_dir);
     }
     index -= UI_TRAINING_COUNT;
     return index >= 0 && index < count ? titles[index] : NULL;
+}
+
+/* The briefing of an entry that has a title. */
+static const char *entry_text(int index)
+{
+    char file[24];
+    if (!ui_theater_dir) return arena_briefing(index);
+    snprintf(file, sizeof file, "briefing%d.txt", index - UI_TRAINING_COUNT + 1);
+    return theater_text(file);
 }
 
 /* TEXT in a box, as large as it fits. */
@@ -196,8 +208,8 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
         free_assets(&a);
         return -1;
     }
-    if (theater_title(UI_TRAINING_COUNT)) {
-        for (st.count = UI_TRAINING_COUNT; theater_title(st.count); ++st.count) {}
+    if (entry_title(UI_TRAINING_COUNT)) {
+        for (st.count = UI_TRAINING_COUNT; entry_title(st.count); ++st.count) {}
     }
     ui_mission_select(&st, initial);
     *value = -1;
@@ -227,7 +239,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                 case SDLK_W:
                     *value = 0x100 | st.selected; result = 1; running = 0; break;
                 case SDLK_M:
-                    if (!theater_title(st.selected) && !map_screen(&a, st.selected)) { result = 0; running = 0; }
+                    if (!entry_title(st.selected) && !map_screen(&a, st.selected)) { result = 0; running = 0; }
                     break;
                 default: break;
                 }
@@ -243,7 +255,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                 case SDL_GAMEPAD_BUTTON_NORTH:
                     *value = 0x100 | st.selected; result = 1; running = 0; break;
                 case SDL_GAMEPAD_BUTTON_WEST:
-                    if (!theater_title(st.selected) && !map_screen(&a, st.selected)) { result = 0; running = 0; }
+                    if (!entry_title(st.selected) && !map_screen(&a, st.selected)) { result = 0; running = 0; }
                     break;
                 default: break;
                 }
@@ -279,7 +291,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
                     } else if (button == UI_BTN_CANCEL) {
                         *value = -1; result = 1; running = 0;
                     } else if (button == UI_BTN_MAP) {
-                        if (!theater_title(st.selected) && !map_screen(&a, st.selected)) { result = 0; running = 0; }
+                        if (!entry_title(st.selected) && !map_screen(&a, st.selected)) { result = 0; running = 0; }
                     } else if (button == UI_BTN_WEAPONS) {
                         *value = 0x100 | st.selected; result = 1; running = 0;
                     }
@@ -291,7 +303,7 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
         draw(&a, "142", 0, 0);
         for (row = 0; row < UI_LIST_ROWS && st.top + row < (st.count ? st.count : UI_MISSION_COUNT); row++) {
             int index = st.top + row;
-            const char *title = theater_title(index);
+            const char *title = entry_title(index);
             if (title) {
                 SDL_FRect line = {(float)ui_mission_list.x,
                                   (float)(ui_mission_list.y + row * UI_LIST_ROW_H),
@@ -308,11 +320,9 @@ int ui_mission_screen(SDL_Renderer *renderer, const char *ui_dir, int initial,
             draw_row(&a, index == st.selected ? "MISLISTSELDS" : "MISLISTDS", index,
                      ui_mission_list.x, ui_mission_list.y + row * UI_LIST_ROW_H);
         }
-        if (theater_title(st.selected)) {
-            char file[24];
-            snprintf(file, sizeof file, "briefing%d.txt", st.selected - UI_TRAINING_COUNT + 1);
+        if (entry_title(st.selected)) {
             SDL_SetRenderDrawColor(renderer, 0, 200, 0, 255);
-            text_box(renderer, theater_text(file), (float)ui_mission_briefing.x + 5,
+            text_box(renderer, entry_text(st.selected), (float)ui_mission_briefing.x + 5,
                      (float)ui_mission_briefing.y + 5, (float)ui_mission_briefing.w - 10,
                      (float)ui_mission_briefing.h - 10);
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
@@ -356,6 +366,7 @@ int ui_weapons_default(const char *game_dir, int mission, int sel[UI_STATIONS],
     }
     *fuel = 0;
     snprintf(path, sizeof path, "%s/LoadOuts/Default.lod", game_dir);
+    if (arena_of(mission) >= 0) mission = ARENA_ROW;    /* started in its place */
     if (mission >= UI_TRAINING_COUNT) {         /* DefaultNNName.lod */
         snprintf(prefix, sizeof prefix, "Default%02d", mission - UI_TRAINING_COUNT + 1);
         snprintf(path, sizeof path, "%s/LoadOuts", game_dir);
@@ -547,12 +558,11 @@ static void pause_draw(struct ui_assets *a, int mission, int focus, int hover,
     SDL_RenderClear(r);
     draw(a, "144", 0, 0);
     snprintf(name, sizeof name, "MISMAP%d", mission);
-    if (theater_title(mission)) {       /* there is no picture of the Mac maps */
+    if (entry_title(mission)) {       /* no picture of the Mac maps and the arenas */
         SDL_SetRenderDrawColor(r, 0, 200, 0, 255);
         text_draw(r, (float)ui_map_view.x + 16, (float)ui_map_view.y + 20, 14, FONT_BOLD,
-                  theater_title(mission));
-        snprintf(text, sizeof text, "briefing%d.txt", mission - UI_TRAINING_COUNT + 1);
-        text_box(r, theater_text(text), (float)ui_map_view.x + 16, (float)ui_map_view.y + 36,
+                  entry_title(mission));
+        text_box(r, entry_text(mission), (float)ui_map_view.x + 16, (float)ui_map_view.y + 36,
                  (float)ui_map_view.w - 32, (float)ui_map_view.h - 44);
     } else {
         draw(a, name, ui_map_view.x, ui_map_view.y);

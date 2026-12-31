@@ -61,6 +61,7 @@ static struct timer timers[MAX_TIMERS];
 static pe32_u32 queue_head, queue_tail;
 #define LB_GETCURSEL_MSG 0x188u
 static int mission_choice = -1, mission_pick = -1;
+static int (*row_hook)(int mission);
 #define CB_GETCURSEL_MSG 0x147u
 static int cb_answer[11], cb_next, cb_answers_valid;
 /* Station k's entry index from the native weapons screen. */
@@ -308,6 +309,12 @@ void pe32_wnd_refresh_cursor(void)
 #endif
 }
 
+/* Row of the game's own list for a mission; it lacks the arenas. */
+static int mission_row(int mission)
+{
+    return row_hook ? row_hook(mission) : mission;
+}
+
 static pe32_u32 PE32_WINAPI user_send_message_a(pe32_u32 hwnd, pe32_u32 msg,
                                                 pe32_u32 wparam, pe32_u32 lparam)
 {
@@ -315,7 +322,7 @@ static pe32_u32 PE32_WINAPI user_send_message_a(pe32_u32 hwnd, pe32_u32 msg,
     /* The mission dialog asks an unattached list control (hwnd 0) for its
      * selection; answer with the mission chosen on the command line. */
     if (!w && msg == LB_GETCURSEL_MSG && mission_pick >= 0) {
-        return (pe32_u32)mission_pick;
+        return (pe32_u32)mission_row(mission_pick);
     }
     /* OK in the weapons dialog reads the eleven station combos the same way;
      * answer with the loadout chosen on the native screen. */
@@ -531,7 +538,8 @@ static void drive_dialog(void)
                 windows[k].cls && str_eq_ci(windows[k].cls->name, "LISTBOX") &&
                 pe32_wnd_listbox_count(lb) > 0) {
                 int count = pe32_wnd_listbox_count(lb);
-                int pick = mission_choice < count ? mission_choice : count - 1;
+                int row = mission_row(mission_choice);
+                int pick = row < count ? row : count - 1;
                 pe32_wnd_listbox_select(lb, pick);
                 /* LBN_SELCHANGE so the dialog updates its details. */
                 pe32_wnd_post(modal_dialog, WM_COMMAND,
@@ -1232,6 +1240,7 @@ static pe32_u32 PE32_WINAPI user_set_focus(pe32_u32 hwnd)
  * the focus/active window. */
 /* Zero-based index of the mission to pick when auto-accepting the list. */
 void pe32_wnd_set_mission(int index) { mission_choice = index; mission_pick = index; }
+void pe32_wnd_set_rows(int (*row)(int mission)) { row_hook = row; }
 
 void pe32_wnd_set_game_window(pe32_u32 hwnd)
 {

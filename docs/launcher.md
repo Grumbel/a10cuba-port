@@ -50,6 +50,7 @@ screen.
   [Mac game](mac-attack.md#flying-the-theaters-in-the-native-port).
 - `--mission N` picks list entry N (1-16: Training 1-4, then Missions 01-12,
   so 5 is Airstrike and 16 is Canyon Run) and skips the mission screen.
+  17-20 are the [network arenas](arenas.md), flown alone.
   Without it the runner shows a native mission screen (`src/ui_screens.c`)
   instead of the original dialog; the other menu dialogs are auto-accepted.
 - Native screens use bitmaps extracted from the exe by

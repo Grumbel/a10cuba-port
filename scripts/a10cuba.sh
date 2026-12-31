@@ -46,7 +46,7 @@ usage() {
     '' \
     'Missions:' \
     '  --mission N        start list entry N right away (1-16: 4 training' \
-    '                     missions, then 12)' \
+    '                     missions, then 12; 17-20: the network arenas, alone)' \
     '  --plan             edit the flight paths on a map first; its Fly button' \
     '                     starts the mission. The plan is kept for next time' \
     '  --plan-new         the same, but start again from the original paths' \

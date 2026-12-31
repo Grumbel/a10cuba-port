@@ -23,6 +23,8 @@
 #include "pe32_hud.h"
 #include "pe32_panel.h"
 #include "pe32_scene.h"
+#include "arenas.h"
+#include "pe32_arena.h"
 #include "pe32_theater.h"
 #include "pe32_user.h"
 #include "pe32_wnd.h"
@@ -2356,7 +2358,8 @@ static const char runner_usage[] =
     "Without options it maps the modules and reports their layout.\n"
     "  --link            also bind imports and report missing Win32 APIs\n"
     "  --run-entry       link and run the EXE\n"
-    "  --mission N       start mission N (1-16) without the mission screen\n"
+    "  --mission N       start mission N without the mission screen. 1-16 are\n"
+    "                    in the game's list, 17-20 the network arenas\n"
     "  --opengl          stream live polygons to the SDL host\n"
     "  --stereo          draw side by side (--screen is per eye)\n"
     "  --vr-fd FD        shared OpenXR mailbox from the SDL host, which can ask\n"
@@ -2378,7 +2381,7 @@ static const char runner_usage[] =
 int pe32_main(int argc, char **argv)
 {
     struct pe32_module modules[2] = { {0}, {0} };
-    int module_count = 0, link = 0, execute = 0, i;
+    int module_count = 0, link = 0, execute = 0, mission = -1, i;
     int opengl = 0, resizable = 0, stereo_enabled = 0, eye_offset = A10_EYE_OFFSET;
     unsigned screen_width = 0, screen_height = 0;
     saved_argc = argc;
@@ -2443,7 +2446,8 @@ int pe32_main(int argc, char **argv)
         } else if (strings_equal(argv[i], "--audio-fd") && i + 1 < argc) {
             audio_fd = (s32)parse_number(argv[++i]);
         } else if (strings_equal(argv[i], "--mission") && i + 1 < argc) {
-            pe32_wnd_set_mission((int)parse_number(argv[++i]) - 1);
+            mission = (int)parse_number(argv[++i]) - 1;
+            pe32_wnd_set_mission(mission);
         } else if (strings_equal(argv[i], "--input-fd") && i + 1 < argc) {
             input_fd = (s32)parse_number(argv[++i]);
             pe32_sys_prefer_joystick();
@@ -2518,6 +2522,12 @@ int pe32_main(int argc, char **argv)
     if (module_count == 2) {
         /* Only missions of the Mac game need it: another DLL still runs. */
         (void)pe32_theater_install(modules[1].image, modules[1].size);
+        if (pe32_arena_install(modules[0].image, modules[0].size) == 0) {
+            pe32_wnd_set_rows(pe32_arena_select);
+        } else if (arena_of(mission) >= 0) {
+            print_error("PE32: unexpected A10Cuba.exe, cannot start the network arenas\n");
+            return 1;
+        }
     }
     if (screen_width && apply_screen(&modules[0], screen_width, screen_height) < 0) {
         return 1;

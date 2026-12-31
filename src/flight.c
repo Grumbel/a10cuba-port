@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include "flight.h"
 
+#include "arenas.h"
 #include "app.h"
 #include "app_hooks.h"
 #include "gamepad_map.h"
@@ -704,7 +705,8 @@ static enum received receive(void)
             !read_full(run.frames_fd, run.mask, size)) return bad("invalid OpenGL frame");
     }
     app.menu.flying = true;
-    app.menu.can_map = run.mission > 0 && !run.map;
+    /* The map has nothing to show of the network arenas. */
+    app.menu.can_map = run.mission > 0 && !run.map && arena_of(run.mission - 1) < 0;
     app.menu.can_save = !run.map;
     return GOT_FRAME;
 }

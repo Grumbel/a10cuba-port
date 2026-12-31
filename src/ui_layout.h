@@ -27,7 +27,7 @@ enum ui_mission_button {
     UI_BTN_COUNT
 };
 
-#define UI_MISSION_COUNT 16     /* 4 training missions and 12 campaign missions */
+#define UI_MISSION_COUNT 20     /* 4 training and 12 campaign missions, 4 arenas */
 #define UI_TRAINING_COUNT 4
 #define UI_LIST_ROW_W 271
 #define UI_LIST_ROW_H 17

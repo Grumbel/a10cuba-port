@@ -4,6 +4,7 @@
 /* The game as the player sees it: start screen, Tactical Map and flight in one
  * window (app.h). scripts/a10cuba.sh finds the files and starts this. */
 
+#include "arenas.h"
 #include "app.h"
 #include "app_hooks.h"
 #include "flight.h"
@@ -66,7 +67,8 @@ static int usage(const char *program, int status)
             "  --game-dir DIR     directory with A10Cuba.exe and A10Sim.dll\n"
             "                     (default $A10_CUBA_DATA_DIR or ./data/disc/A-10Cuba)\n"
             "  --mission N        start mission N right away (1-16: 4 training\n"
-            "                     missions, then 12). With --theater from 1\n"
+            "                     missions, then 12; 17-20: the network arenas,\n"
+            "                     alone). With --theater from 1\n"
             "  --theater NAME     Mac missions: germany, redflag or quickstart\n"
             "  --plan             edit the flight paths first\n"
             "  --plan-new         the same, from the original paths\n"
@@ -232,6 +234,8 @@ static bool play(struct flight_options *flight, bool start)
             next = choice.plan ? APP_PLAN : APP_GO_ON;
         }
         if (next == APP_PLAN) {
+            /* The arenas have no flight paths: open the map with a mission. */
+            if (!game.theater && arena_of(game.mission - 1) >= 0) game.mission = 0;
             const char *base = prepare_game();
             app.request = APP_GO_ON;
             app.menu.can_plan = false;
@@ -257,7 +261,9 @@ static bool play(struct flight_options *flight, bool start)
             flight->keep_loadout = next == APP_RESTART;
             app.request = APP_GO_ON;
             app.menu.can_start = has_start;
+            app.menu.can_plan = game.data && (game.theater || arena_of(game.mission - 1) < 0);
             ok = flight_run(flight, &flown);
+            app.menu.can_plan = game.data != NULL;
             if (!ok) SDL_strlcpy(game.problem, SDL_GetError(), sizeof game.problem);
             game.mission = flown;
         }
@@ -405,6 +411,10 @@ int main(int argc, char **argv)
             return 2;
         }
         game.mission += TRAINING;
+    }
+    if (!demo && !game.theater && game.mission > ARENA_FIRST + ARENA_COUNT) {
+        fprintf(stderr, "There are missions 1 to %d.\n", ARENA_FIRST + ARENA_COUNT);
+        return 2;
     }
     if (game.plan && game.mission && game.mission > TRAINING + CAMPAIGN) {
         fprintf(stderr, "Only list entries 1 to 16 can be planned.\n");

@@ -30,6 +30,9 @@ void pe32_wnd_refresh_cursor(void);
 pe32_u32 pe32_wnd_input_target(void);
 void pe32_wnd_set_game_window(pe32_u32 hwnd);
 void pe32_wnd_set_mission(int index);
+/* Called with a mission before the game reads which row is selected; returns
+ * that row. */
+void pe32_wnd_set_rows(int (*row)(int mission));
 /* Native screen hook: screen id and argument in, result out (>= 0 a choice,
  * -1 cancelled, -2 no native screen available). */
 typedef int (*pe32_wnd_ui_fn)(int screen, int arg);
