@@ -50,7 +50,8 @@ static int usage(const char *program, int status)
             "  --scale N          window size 640x480 * N (default 2)\n"
             "  --new-renderer     draw the world from its meshes in OpenGL 3.3 (default\n"
             "                     where available)\n"
-            "  --cockpit-3d       the cockpit in 3D, with the new renderer\n"
+            "  --cockpit-3d       the cockpit in 3D, with the new renderer (default)\n"
+            "  --cockpit-2d       the game's own cockpit in the window\n"
             "  --opengl           draw the polygons that the game selects in OpenGL\n"
             "  --original         the game's own 3D view\n"
             "  --stereo           side-by-side views (default 1280x480, scale 1)\n"
@@ -459,6 +460,7 @@ int main(int argc, char **argv)
             else if (!strcmp(a, "--original")) options.original = true;
             else if (!strcmp(a, "--new-renderer")) options.scene = options.opengl = true;
             else if (!strcmp(a, "--cockpit-3d")) options.cockpit = true;
+            else if (!strcmp(a, "--cockpit-2d")) options.flat_cockpit = true;
             else if (!strcmp(a, "--stereo")) stereo = true;
             else if (!strcmp(a, "--fullscreen")) options.fullscreen = true;
             else if (!strcmp(a, "--plan")) game.plan = true;

@@ -340,10 +340,10 @@ class SceneTests(unittest.TestCase):
             env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy")
             paths = [Path(directory, f"{i}.bmp") for i in range(2)]
             hosts = [subprocess.Popen(
-                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1", option,
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1", *options,
                  "--screen", "1280x960", "--max-frames", "24", "--snapshot", path],
                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                for option, path in zip(("--opengl", "--new-renderer"), paths)]
+                for options, path in zip((["--opengl"], ["--new-renderer", "--cockpit-2d"]), paths)]
             for host in hosts:
                 self.assertEqual(host.wait(45), 0)
             (size, old), (new_size, new) = map(picture, paths)
@@ -364,7 +364,7 @@ class SceneTests(unittest.TestCase):
                 [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1", "--new-renderer",
                  "--screen", "1920x1080", "--max-frames", "24", "--snapshot", path, *option],
                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                for option, path in zip(([], ["--cockpit-3d"]), paths)]
+                for option, path in zip((["--cockpit-2d"], ["--cockpit-3d"]), paths)]
             for host in hosts:
                 self.assertEqual(host.wait(45), 0)
             (size, old), (new_size, new) = map(picture, paths)
@@ -398,7 +398,7 @@ class SceneTests(unittest.TestCase):
             env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
                        XDG_CONFIG_HOME=directory)
             hosts, paths = [], []
-            for name, option in (("old", []), ("new", ["--cockpit-3d"])):
+            for name, option in (("old", ["--cockpit-2d"]), ("new", ["--cockpit-3d"])):
                 paths.append([Path(directory, f"{name}{i}.bmp") for i in range(3)])
                 script = Path(directory, name)
                 script.write_text("wait 14\nkeydown a\nwait 2\nkeyup a\nwait 2\nmove 1500 1100\n" +
@@ -497,9 +497,9 @@ class SceneTests(unittest.TestCase):
             env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
                        XDG_CONFIG_HOME=directory)
             runs, paths = [], []
-            for cockpit in (["--cockpit-3d"], []):
-                shots = [Path(directory, f"{len(cockpit)}{i}.bmp") for i in range(3)]
-                script = Path(directory, f"script{len(cockpit)}")
+            for cockpit in (["--cockpit-3d"], ["--cockpit-2d"]):
+                shots = [Path(directory, f"{cockpit[0]}{i}.bmp") for i in range(3)]
+                script = Path(directory, f"script{cockpit[0]}")
                 click = "button down\nwait 3\nbutton up\n"
                 script.write_text(f"wait 14\nsnapshot {shots[0]}\nkeydown Left Ctrl\nwait 6\nmove 747 529\nwait 6\n"
                                   f"{click}wait 60\nsnapshot {shots[1]}\n"
@@ -657,7 +657,7 @@ class SceneTests(unittest.TestCase):
             runner.chmod(0o755)
             press = "keydown {0}\nwait 2\nkeyup {0}\nwait 4\n"
             hosts, paths = [], []
-            for i, options in enumerate((["--original"], ["--new-renderer"], ["--new-renderer", "--cockpit-3d"])):
+            for i, options in enumerate((["--original"], ["--new-renderer", "--cockpit-2d"], ["--new-renderer"])):
                 paths.append(Path(directory, f"{i}.bmp"))
                 script = Path(directory, f"script{i}")
                 script.write_text("wait 20\n" + press.format("m") + press.format("F3") +

@@ -195,12 +195,12 @@ Where OpenGL 3.3 is available, the new renderer (`--new-renderer`) is the
 default. The menu switches between them in flight. The port draws terrain,
 buildings, vehicles, shadows and effects from their meshes, always in full
 detail and with its own depth, culling and lighting. The simulation only
-says what is where. Sky, ground plane, canopy and instruments still come
-from the game. See the [notes](docs/renderer-vr.md#scene-renderer).
+says what is where. Sky, ground, canopy and HUD are the port's own, too. See the [notes](docs/renderer-vr.md#scene-renderer).
 
-The new renderer also has a cockpit in 3D with the look of the original. The
-headset shows it by default. For the monitor choose **Graphics > Cockpit > 3D**
-in the menu (**Alt+M**) or start with `--cockpit-3d`.
+The new renderer also has a cockpit in 3D with the look of the original. It is
+the default on the monitor and in the headset. For the game's own instrument
+panel on the monitor choose **Graphics > Cockpit > original** in the menu
+(**Alt+M**) or start with `--cockpit-2d`.
 
 `--opengl` ("OpenGL" in the menu) draws the polygons that the game selects
 instead. All three work in the headset as well.

@@ -1052,8 +1052,8 @@ the look of the game: brown frames, grey panels, white knobs.
 * Eyes are drawn with four samples per pixel (`vr-smooth-edges`), at no
   measurable cost there. The picture of the instruments has mipmaps.
 
-The window can show it, too (`cockpit = 1`, `--cockpit-3d`), while the headset
-is off. It has the projection of the game's view. There the panel does not
+The window shows it, too, while the headset is off (`cockpit = 0` or
+`--cockpit-2d` for the game's own). It has the projection of the game's view. There the panel does not
 lean: everything is where the game expects the mouse. The runner sends what
 the instruments show through the pipe (`src/panel_frame.h`), about 1 kB.
 The needles are missing only in that second panel, never in the game's own
