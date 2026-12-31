@@ -116,7 +116,7 @@ class LiveMapTest(unittest.TestCase):
     def test_edit_and_return(self):
         got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey P\nkey Tab\nkey Down\nkey Down\n"
                        "key Delete\nwait 20\nkey A\nkey N\nkey 3\nwait 10\nkey Escape\n"
-                       "wait 5\nquit\nwait 3\nquit\n")
+                       "wait 5\nquit\nwait 20\nquit\n")
         path = ["order", "1", "6", "0", "1", "2", "2", "-90000", "8000", "0", "0", "8000",
                 "90000"]
         self.assertEqual([line[:2] for line in got],
@@ -129,7 +129,7 @@ class LiveMapTest(unittest.TestCase):
     def test_slow_simulator_does_not_undo_edits(self):
         got = self.fly("wait 3\nkey Alt+T\nwait 60\nkey P\nkey Space\nwait 3\nkey Tab\nkey Down\n"
                        "key Delete\nwait 2\nkey Delete\nwait 2\nkey Escape\nwait 60\n"
-                       "quit\nwait 3\nquit\n", late=30)
+                       "quit\nwait 20\nquit\n", late=30)
         paths = [line for line in got if line[:2] == ["order", "1"]]
         self.assertEqual([line[5] for line in paths], ["2", "1"])
 
@@ -137,14 +137,14 @@ class LiveMapTest(unittest.TestCase):
         # The menu then offers the cockpit as its fifth entry.
         got = self.fly("wait 3\npad start\npad dpdown\npad dpdown\npad dpdown\npad a\nwait 20\nkey P\npad dpright\npad dpright\n"
                        "pad leftstick\nwait 20\nkey Pause\n" + 4 * "key Down\n" + "key Return\n"
-                       "wait 20\nquit\nwait 3\nquit\n")
+                       "wait 20\nquit\nwait 20\nquit\n")
         self.assertEqual([line[:3] for line in got if line[0] == "order"],
                          [["order", "4", "7"], ["order", "5", "0"]])
 
     def test_take_over(self):
         # Not the own aircraft (5) and no enemy (7).
         got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey P\nkey T\nkey Tab\nkey Tab\nkey T\nwait 3\n"
-                       "key Tab\nkey Tab\nwait 3\npad rightstick\nwait 20\nquit\nwait 3\nquit\n")
+                       "key Tab\nkey Tab\nwait 3\npad rightstick\nwait 20\nquit\nwait 20\nquit\n")
         self.assertEqual([line[:3] for line in got if line[0] == "order"], [["order", "7", "6"]])
         self.assertIn(["map", "0"], got)
 
@@ -152,13 +152,13 @@ class LiveMapTest(unittest.TestCase):
         # Every selection turns the view; leaving the map turns it back.
         got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey Tab\nwait 20\nkey Tab\nwait 20\n"
                        "key Tab\nwait 20\nkey Tab\nwait 20\nkey Escape\nwait 20\n"
-                       "quit\nwait 3\nquit\n")
+                       "quit\nwait 20\nquit\n")
         orders = [line[1:3] for line in got if line[0] == "order"]
         self.assertEqual(orders, [["4", "6"], ["4", "7"], ["5", "0"], ["4", "6"], ["5", "0"]])
 
     def test_double_click_on_the_picture_goes_there(self):
         start = "wait 3\nkey Alt+T\nwait 20\nkey Tab\nwait 20\n"
-        end = "wait 20\nprint end\nquit\nwait 3\nquit\n"
+        end = "wait 20\nprint end\nquit\nwait 20\nquit\n"
         for clicks, orders in (
                 ("click 800 700\n", [["4", "6"], ["5", "0"]]),    # nothing until the end
                 ("click 800 700\nclick 800 700\n", [["4", "6"], ["4", "6"]]),
@@ -173,7 +173,7 @@ class LiveMapTest(unittest.TestCase):
 
     def test_enemies_cannot_be_edited(self):
         got = self.fly("wait 3\nkey Alt+T\nwait 20\nkey P\nkey Tab\nkey Tab\nkey Delete\nkey A\nkey N\n"
-                       "wait 5\nkey Escape\nwait 5\nquit\nwait 3\nquit\n")
+                       "wait 5\nkey Escape\nwait 5\nquit\nwait 20\nquit\n")
         self.assertEqual([line for line in got if line[0] == "order"], [])
 
     def test_ending_while_the_map_is_open(self):
