@@ -27,6 +27,7 @@ struct pe32_panel_view {
     const uint8_t *pixels, *mask;       /* mask: live_frame.h */
     int needle_count;
     const struct vr_needle *needles;
+    short switches[VR_SWITCHES];
 };
 /* The result of the last update. 0 if there is none. */
 int pe32_panel_get(struct pe32_panel_view *view);

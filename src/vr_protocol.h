@@ -29,6 +29,11 @@ struct vr_eye {
 enum { VR_NEEDLES = 40 };
 struct vr_needle { short x, y, dx, dy, inner, length; };
 
+/* The controls that the game can move, in the order of their positions there.
+ * One that is unknown has -1. */
+enum { SWITCH_HUD_MODE, SWITCH_RELEASE_MODE, SWITCH_FUEL_DOOR, SWITCH_GUN_RATE, SWITCH_MASTER_ARM,
+       VR_SWITCHES = 6 };
+
 struct vr_mailbox {
     unsigned state;
     struct vr_eye eyes[2];
@@ -49,6 +54,7 @@ struct vr_mailbox {
      * keeps its place in the list. One without a length is not shown. */
     int want_needles, needle_count;
     struct vr_needle needles[VR_NEEDLES];
+    short switches[VR_SWITCHES];
 };
 
 static inline int vr_valid_eye(const struct vr_eye *eye)

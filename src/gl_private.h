@@ -244,6 +244,7 @@ void scene_gl_turn(const GlView *v, float turn[16]);
 int cockpit_gl_open(GlView *v);
 void cockpit_gl_close(GlView *v);
 void cockpit_gl_panel(GlView *v, const GlPanel *panel);
+void cockpit_gl_clean(uint32_t *pixels, int width, int height);
 /* Whether there is a panel for the window or for the headset. */
 bool cockpit_gl_ready(const GlView *v, bool window);
 /* Over everything. The rows of SEAT lead from the cockpit to the eye's seat

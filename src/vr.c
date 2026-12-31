@@ -421,6 +421,7 @@ static void update_panel(void)
         overlay[i] = mask == LIVE_OVERLAY ? color : 0;
         panel[i] = mask == LIVE_PANEL ? color : mask == LIVE_GLASS ? 0x20000000u : 0;
     }
+    if (vr.scene && gl_flight_has_cockpit(vr.flight)) gl_flight_clean_panel(panel, w, h);
     glBindTexture(GL_TEXTURE_2D, vr.panel);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, panel);
     if (vr.scene) {
@@ -437,6 +438,7 @@ static void update_panel(void)
         GlPanel to = {.texture = vr.panel, .width = w, .height = h, .top = vr.panel_top,
                       .focal = vr.panel_focal, .pixels = panel,
                       .needles = vr.box->needles, .needle_colour = palette[0xc0],
+                      .switches = vr.box->switches,
                       .needle_count = SDL_clamp(vr.box->needle_count, 0, VR_NEEDLES)};
         gl_flight_panel(vr.flight, &to);
     }

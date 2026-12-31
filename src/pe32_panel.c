@@ -33,6 +33,10 @@ static const struct { u32 slot, method; u8 inner, swapped; } TURNS[] = {
 };
 static const u32 LINES[] = {0x4cc46, 0x4ccad, 0x4ceb4, 0x4d132, 0x4d39e}, PLACES[] = {0x4e347, 0x4e35f};
 
+/* Pictures with several states, in the order of vr_protocol.h. */
+enum { LAMP_CLASS = 0x9b7b8, STATE = 8 };
+static const u16 SWITCHES[] = {0x5b6, 0x5ee, 0x65e, 0x67a, 0x6b2};
+
 static struct {
     int hidden;                 /* in our picture. -1: this cannot be done */
     int count;
@@ -334,6 +338,11 @@ int pe32_panel_get(struct pe32_panel_view *view)
     view->mask = whole.mask;
     view->needle_count = needles.hidden > 0 ? needles.count : 0;
     view->needles = needles.list;
+    for (u32 i = 0; i < VR_SWITCHES; ++i) {
+        const u8 *lamp = whole.panel + (i < sizeof SWITCHES / 2 ? SWITCHES[i] : 0);
+        view->switches[i] = (short)(load(lamp) == (u32)whole.image + LAMP_CLASS ?
+                                    load16(lamp + STATE) : -1);
+    }
     for (int i = 0; i < needles.count; ++i)
         needles.list[i].length = (short)(load16(needles.objects[i] + SHOWN) ?
                                          load16(needles.objects[i] + LENGTH) : 0);

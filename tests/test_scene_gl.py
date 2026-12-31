@@ -332,6 +332,34 @@ class SceneTests(unittest.TestCase):
         self.assertLess(differ(range(260, 1660, 4), range(640, 1070, 4)), 0.15)
         self.assertGreater(differ(range(535, 556, 2), range(15, 40, 3)), 0.8)
 
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_levers_in_the_window(self):
+        """The 3D levers follow the master arm and the gun rate."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(3)]
+            press = "keydown {0}\nwait 2\nkeyup {0}\nwait 10\n"
+            script = Path(directory, "script")
+            script.write_text("wait 14\n" + press.format("2") + f"snapshot {paths[0]}\nwait 2\n" +
+                              press.format("m") + f"snapshot {paths[1]}\nwait 2\n" +
+                              press.format("c") + f"snapshot {paths[2]}\nwait 2\nquit\n")
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
+                 "--cockpit-3d", "--screen", "1920x1440", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            pictures = [picture(path)[1] for path in paths]
+
+        def changed(first, xs):
+            places = [(x, y) for y in range(960, 1040, 2) for x in xs]
+            return sum(max(abs(a - b) for a, b in zip(pictures[first](*p), pictures[first + 1](*p))) > 40
+                       for p in places)
+        master, rate = range(80, 160, 2), range(700, 770, 2)
+        self.assertGreater(changed(0, master), 60)
+        self.assertLess(changed(0, rate), 5)
+        self.assertGreater(changed(1, rate), 60)
+        self.assertLess(changed(1, master), 5)
+
 
 if __name__ == "__main__":
     if "--frame-fd" in sys.argv:

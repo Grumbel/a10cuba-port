@@ -880,6 +880,15 @@ the look of the game: brown frames, grey panels, white knobs.
   0x4ccd0 for the altimeter), which is more exact than the pixels of its line
   (0x6eb00), and leaves that line out of the picture. The mailbox has the list.
   The host turns them on between two steps of the game.
+* Levers and knobs are ours, too. The runner takes the position of the master
+  arm, gun rate, fuel door, HUD mode and release mode from the panel object
+  (pictures of class 0x9b7b8 at +0x6b2, +0x67a, +0x65e, +0x5b6 and +0x5ee, with
+  the position at +8). The host paints over them in the picture with a plain
+  part of the panel (`CONTROLS`) and moves its own in 0.1 s. The fire
+  extinguisher and both fuzing knobs never move in the game.
+* `add_surroundings` joins the panel with the walls and the rails: a round lip
+  along the glare shield without the steps of its pixels, boards at both sides
+  in the colour of the panel, and a seam at its edge.
 * The back of the seat is left out in the game's own view to the rear.
 * Side consoles, throttles, stick, pedals and seat are only to look at. The
   game has no instruments there, and they do not move yet.

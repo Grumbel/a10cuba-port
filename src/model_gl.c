@@ -1421,6 +1421,11 @@ void gl_flight_panel(GlView *v, const GlPanel *panel)
     v->gl.BindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+void gl_flight_clean_panel(uint32_t *pixels, int width, int height)
+{
+    cockpit_gl_clean(pixels, width, height);
+}
+
 void gl_flight_cockpit(GlView *v, bool on)
 {
     v->cockpit_on = on;

@@ -644,6 +644,7 @@ struct panel {
     int width, height, down, needle_count;
     bool fresh;                 /* it came with the next frame */
     struct vr_needle needles[VR_NEEDLES];
+    short switches[VR_SWITCHES];
     uint8_t pixels[VR_WIDTH * VR_PANEL_HEIGHT], mask[VR_WIDTH * VR_PANEL_HEIGHT];
     uint32_t rgba[VR_WIDTH * VR_PANEL_HEIGHT];
     uint32_t words[PANEL_WORD_LIMIT];
@@ -667,6 +668,7 @@ static bool read_panel(uint32_t count, uint32_t needles)
     p->height = (int)h;
     p->down = (int32_t)in[PANEL_DOWN];
     p->needle_count = (int)needles;
+    memcpy(p->switches, in + PANEL_SWITCHES, sizeof p->switches);
     memcpy(p->needles, in + PANEL_HEAD, needles * sizeof *p->needles);
     const uint32_t *row = changed + flags;
     for (uint32_t y = 0; y < h; ++y) {
@@ -693,7 +695,8 @@ static void use_panel(void)
                   .top = -(int16_t)(run.words[0] >> 16) / 4 + p->down,
                   .focal = (int)SDL_lroundf(fabsf((float)(int16_t)run.words[1] * near_z * 0.25f)),
                   .pixels = p->rgba, .needles = p->needles, .needle_count = p->needle_count,
-                  .needle_colour = palette[0xc0]};
+                  .needle_colour = palette[0xc0], .switches = p->switches};
+    gl_flight_clean_panel(p->rgba, p->width, p->height);
     p->fresh = false;
     if (to.focal > 0) gl_flight_panel(app.gl, &to);
 }
