@@ -16,7 +16,7 @@ static const struct {
     [SET_WINDOW_WIDTH] = {"window-width", 0, 0, 16384},     /* 0: --scale */
     [SET_WINDOW_HEIGHT] = {"window-height", 0, 0, 16384},
     [SET_VSYNC] = {"vsync", 1, 0, 1},
-    [SET_POLYGONS] = {"opengl", 1, 0, 2},
+    [SET_POLYGONS] = {"3d-view", 2, 0, 2},
     [SET_VOLUME] = {"master-volume", 100, 0, 100},
     [SET_MUTE] = {"mute", 0, 0, 1},
     [SET_VR_MIRROR] = {"vr-mirror", 0, 0, 3},
@@ -37,7 +37,9 @@ void settings_load(struct settings *s, const char *path)
             size_t n = strlen(line);
             /* A line without an end is cut off or longer than any of ours. */
             damaged = !n || (line[n - 1] != '\n' && !feof(in));
-            if (sscanf(line, " %63[a-z-] = %d", key, &value) != 2) continue;
+            if (sscanf(line, " %63[a-z0-9-] = %d", key, &value) != 2) continue;
+            /* Before the scene renderer. Keep only a choice against OpenGL. */
+            if (!strcmp(key, "opengl") && value == 0) s->kept[SET_POLYGONS] = 0;
             for (int i = 0; i < SET_COUNT; ++i) {
                 if (!strcmp(key, table[i].key) && value >= table[i].low && value <= table[i].high)
                     s->kept[i] = value;

@@ -42,11 +42,12 @@ def thing(slot, kind, x, y, z, axes=AHEAD):
 
 
 def scene(meshes, objects):
-    colours = [200 | 100 << 8 | 40 << 16 | 1 << 24, 0 | 80 << 8 | 160 << 16]
+    colours = [200 | 100 << 8 | 40 << 16 | 1 << 24, 0 | 80 << 8 | 160 << 16,
+               200 | 100 << 8 | 40 << 16 | 2 << 24]
     body = (shorts(*(a * 16384 for a in AHEAD)) + shorts(0, 0, -16384) +
             struct.pack("<3I", len(colours), len(meshes), len(objects)) +
-            struct.pack("<4I", 0, 256, 20 << 16, 128) +
-            struct.pack("<2I", *colours) + b"".join(meshes) + b"".join(objects))
+            struct.pack("<8I", 0, 256, 20 << 16, 128, 0, 128, 0, 64) +
+            struct.pack(f"<{len(colours)}I", *colours) + b"".join(meshes) + b"".join(objects))
     return struct.pack("<3I", SCENE, len(body) // 4, len(objects)) + body
 
 
@@ -74,7 +75,7 @@ def send_frames():
     # Squares of 32 pixels around x = 160 + 0.16 * x, y = 120 - 0.16 * y.
     first = scene(
         [mesh(7, LIT, 0), mesh(8, UNLIT, 1), mesh(9, BOTH_SIDES, 0, normal=(0, 0, 1)),
-         mesh(10, UNLIT, 1, size=50)],
+         mesh(10, UNLIT, 1, size=50), mesh(11, LIT, 2)],
         [thing(8, TERRAIN, 0, 300, 1000)])
     second = scene(
         [mesh(8, UNLIT, 1)],            # again, into the same place
@@ -84,14 +85,15 @@ def send_frames():
          thing(9, SOLID, 300, 0, 1000),         # in the shade
          thing(8, SOLID, 600, 0, 1000), thing(7, SOLID, 601, 0, 1002),  # hidden
          thing(7, BILLBOARD, 600, 300, 1000),
+         thing(11, SOLID, -600, 300, 1000),     # glows
          thing(8, SOLID, 0, 0, -1000),          # behind the eye
          thing(8, SHADOW, 0, 700, 1000)])       # under the cockpit
     bad = os.environ["A10_TEST_SCENE"]
     if bad == "short":
-        second = struct.pack("<3I", SCENE, 20, 0) + second[12:92]
+        second = struct.pack("<3I", SCENE, 24, 0) + second[12:108]
     elif bad == "corner":
         # The last vertex number of the only mesh.
-        at = 12 + 4 * 16 + len(mesh(8, UNLIT, 1)) - 12
+        at = 12 + 4 * 21 + len(mesh(8, UNLIT, 1)) - 12
         second = second[:at] + shorts(0, 1, 2, 300, 0, 0) + second[at + 12:]
     elif bad == "slot":
         second = second[:-36] + struct.pack("<I", 5000) + second[-32:]
@@ -159,6 +161,7 @@ def check(host):
     expect(208, 120, shade)
     expect(256, 120, plain)     # in front of a lit one
     expect(256, 72, lit)
+    expect(64, 72, (125, 75, 45))       # by its own table
     expect(98, 120, lit)
     expect(101, 120, (125, 75, 65))     # c / 2 and a little blue, through the glass
     return 0
@@ -222,7 +225,7 @@ class SceneTests(unittest.TestCase):
         for words in self.messages(12):
             colours, meshes, count = words[7:10]
             self.assertGreater(colours, 0x400)
-            at = 14 + colours
+            at = 18 + colours
             for _ in range(meshes):
                 slot, sizes, indices, exponent = words[at:at + 4]
                 vertices, faces = sizes & 0xffff, sizes >> 16

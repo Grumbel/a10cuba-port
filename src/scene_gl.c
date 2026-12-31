@@ -27,12 +27,12 @@ typedef struct {
 
 struct SceneGl {
     unsigned prog, colour_tex;
-    int u_model, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_air, u_bias, u_points;
+    int u_model, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points;
     SceneMesh meshes[SCENE_SLOTS];
     SceneObject *objects;
     int count;
     float camera[9], sun[3];
-    Vec3 gain[2], shift[2];     /* in the open, behind glass */
+    Vec3 gain[4], shift[4];     /* as at SCENE_TINT: in the open, behind glass, glowing */
     /* For building a mesh. */
     Mesh faces;
     int vcap, tcap;
@@ -46,7 +46,7 @@ static const char *SCENE_VS =
     "layout(location=1) in vec3 a_normal;\n"
     "layout(location=2) in vec2 a_face;\n"
     "uniform mat4 model;\n"
-    "uniform vec3 focal, origin, scale, sun, gain, shift;\n"
+    "uniform vec3 focal, origin, scale, sun, gain, shift, glow_gain, glow_shift;\n"
     "uniform float points;\n"
     "uniform sampler2D colours;\n"
     "flat out vec3 colour;\n"
@@ -60,9 +60,10 @@ static const char *SCENE_VS =
     "  side = dot(normal, eye);\n"
     "  both_sides = (flags & 2) | (flags >> 2);\n"
     "  vec4 base = texelFetch(colours, ivec2(int(a_face.x), 0), 0);\n"
-    "  if ((flags & 1) != 0 && base.a > 0.5)\n"
+    "  bool glows = base.a == 0.0;\n"
+    "  if ((flags & 1) != 0 && base.a > 0.9)\n"
     "    base.rgb *= 0.5 + 0.5 * max(dot(a_normal, sun), 0.0);\n"
-    "  colour = base.rgb * gain + shift;\n"
+    "  colour = base.rgb * (glows ? glow_gain : gain) + (glows ? glow_shift : shift);\n"
     "  vec2 xy = eye.xy * focal.xy + origin.xy * eye.z;\n"
     "  gl_Position = vec4(xy * scale.xy + vec2(-eye.z, eye.z), eye.z - 2.0 * focal.z, eye.z);\n"
     "  float size = float(flags >> 2);\n"
@@ -102,6 +103,8 @@ int scene_gl_open(GlView *v)
     s->u_sun = gl_uniform(v, s->prog, "sun");
     s->u_gain = gl_uniform(v, s->prog, "gain");
     s->u_shift = gl_uniform(v, s->prog, "shift");
+    s->u_glow_gain = gl_uniform(v, s->prog, "glow_gain");
+    s->u_glow_shift = gl_uniform(v, s->prog, "glow_shift");
     s->u_air = gl_uniform(v, s->prog, "air");
     s->u_bias = gl_uniform(v, s->prog, "bias");
     s->u_points = gl_uniform(v, s->prog, "points");
@@ -247,19 +250,19 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
     for (unsigned i = 0; i < 3; ++i) s->sun[i] = short_at(words + SCENE_SUN, i) / 16384.0f;
     /* A10Cuba.exe makes every colour of the screen a little brighter. */
     const float lift = 25 / 255.0f;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 4; ++i) {
         uint32_t rgb = words[SCENE_TINT + 2 * i];
         float a = words[SCENE_TINT + 2 * i + 1] / 256.0f;
         s->gain[i] = (Vec3){a, a, a};
         s->shift[i] = (Vec3){(rgb & 255) / 255.0f + lift, (rgb >> 8 & 255) / 255.0f + lift,
                              (rgb >> 16 & 255) / 255.0f + lift};
     }
-    /* Alpha tells whether the sun lights it. */
+    /* Alpha: 255 if the sun lights it, 0 if it glows. */
     unsigned char texels[SCENE_COLOUR_LIMIT * 4] = {0};
     unsigned colours = words[SCENE_COLOURS], at = SCENE_HEAD;
     for (unsigned i = 0; i < colours; ++i, ++at) {
         for (int k = 0; k < 3; ++k) texels[4 * i + k] = (unsigned char)(words[at] >> 8 * k);
-        texels[4 * i + 3] = words[at] & SCENE_LIT ? 255 : 0;
+        texels[4 * i + 3] = words[at] & SCENE_LIT ? 255 : words[at] & SCENE_GLOW ? 0 : 128;
     }
     gl_bind_vao(v);
     v->gl.ActiveTexture(GL_TEXTURE0);
@@ -365,6 +368,8 @@ int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view, Vec3 a
     v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
     v->gl.Uniform3f(s->u_gain, s->gain[0].x, s->gain[0].y, s->gain[0].z);
     v->gl.Uniform3f(s->u_shift, s->shift[0].x, s->shift[0].y, s->shift[0].z);
+    v->gl.Uniform3f(s->u_glow_gain, s->gain[2].x, s->gain[2].y, s->gain[2].z);
+    v->gl.Uniform3f(s->u_glow_shift, s->shift[2].x, s->shift[2].y, s->shift[2].z);
     v->gl.Uniform3f(s->u_air, air.x, air.y, air.z);
     v->gl.Uniform1f(s->u_points, fmaxf(1.0f, v->fbo_h / 480.0f));
     v->gl.ActiveTexture(GL_TEXTURE0);

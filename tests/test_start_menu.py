@@ -238,7 +238,12 @@ with os.fdopen(3, "wb") as pipe:
         self.assertIn("master-volume = 80\n", text)
         # Options of the command line are for one run.
         self.assertIn("fullscreen = 0\n", text)
-        self.assertIn("opengl = 1\n", text)
+        self.assertIn("3d-view = 2\n", text)
+        # The key that older versions wrote, always and with 1 by default.
+        for old, view in (0, 0), (1, 2):
+            config.write_text(f"opengl = {old}\n")
+            self.run_host(volume)
+            self.assertIn(f"3d-view = {view}\n", config.read_text())
         config.write_bytes(b"x" * 600)
         self.run_host(volume)
         self.assertTrue(config.with_name("config.bad").exists())

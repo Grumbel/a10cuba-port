@@ -34,10 +34,14 @@ enum {
      * present light, in the open and behind the HUD's glass. */
     SCENE_TINT,
     SCENE_GLASS = SCENE_TINT + 2,
-    SCENE_HEAD = SCENE_GLASS + 2
+    /* The same two for colours that glow, which night does not darken. */
+    SCENE_GLOW_TINT = SCENE_GLASS + 2,
+    SCENE_GLOW_GLASS = SCENE_GLOW_TINT + 2,
+    SCENE_HEAD = SCENE_GLOW_GLASS + 2
 };
 /* Of a colour, r | g << 8 | b << 16. The sun lights faces with it. */
 #define SCENE_LIT 0x1000000u
+#define SCENE_GLOW 0x2000000u
 
 enum { SCENE_TERRAIN, SCENE_FLAT, SCENE_SHADOW, SCENE_SOLID,
        SCENE_BILLBOARD /* turned to the camera */, SCENE_KINDS };

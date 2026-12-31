@@ -45,10 +45,10 @@ static int usage(const char *program, int status)
             "                     chosen for the mission (480, 624, 768 or 870\n"
             "                     lines). The game supports up to 2040 columns.\n"
             "  --scale N          window size 640x480 * N (default 2)\n"
-            "  --opengl           the 3D view in OpenGL 3.3 (default where available)\n"
+            "  --new-renderer     draw the world from its meshes in OpenGL 3.3 (default\n"
+            "                     where available; the headset uses --opengl)\n"
+            "  --opengl           draw the polygons that the game selects in OpenGL\n"
             "  --original         the game's own 3D view\n"
-            "  --new-renderer     draw the world from its meshes, not the polygons\n"
-            "                     the game selects (experimental, not in the headset)\n"
             "  --stereo           side-by-side views (default 1280x480, scale 1)\n"
             "                     --screen sets the whole window, both eyes together\n"
             "  --eye-offset N     enable stereo with -128 to 128 camera units per eye\n"
@@ -372,7 +372,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (options.opengl && options.original) {
-        fprintf(stderr, "Choose either --opengl or --original.\n");
+        fprintf(stderr, "Choose either OpenGL or --original.\n");
         return 2;
     }
     int view = app.simulation ? VR_MIRROR_BOTH : -1;

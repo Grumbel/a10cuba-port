@@ -20,7 +20,9 @@ enum { SOLID_COUNT = 0xd0, SOLID_LIST = 0xd4, FLAT_COUNT = 0xd8, FLAT_LIST = 0xd
 enum { OBJECT_FLAGS = 0xc, OBJECT_POSE = 0x10, OBJECT_NEAREST = 0x6a, OBJECT_LAST_POSE = 0x90,
        OBJECT_TERRAIN_COLOURS = 0x90 };
 enum { MORE_COLOURS = 0x400 };
-enum { BILLBOARD_CLASS = 0x9a510, MULTI_BILLBOARD_CLASS = 0x9a568 };
+/* These face the camera. The latter ones only turn when the game draws them. */
+enum { BILLBOARD_CLASS = 0x9a510, MULTI_BILLBOARD_CLASS = 0x9a568, FIRE_CLASS = 0x9aae8,
+       TURNING_CLASS = 0x9a478, SCREEN_CLASS = 0x99148 /* parallel to the screen */ };
 enum { NOT_DRAWN = 0x10040, BLENDED = 0x80, TURNED = 0x8000000 };       /* object flags */
 enum { FACE_HIDDEN = 2, FACE_BYTES = 0x14, FILE_FACE_BYTES = 0x12 };
 
@@ -154,7 +156,9 @@ static void read_pose(u8 *image, const u8 *object, u32 kind, s32 slot, u32 *out)
     const u8 *axes = pose + 2;
     if (!(load(object + OBJECT_FLAGS) & TURNED)) axes = (const u8 *)upright;
     /* All palms turn to the camera alike, as in FUN_100232a0. */
-    else if (class == BILLBOARD_CLASS || class == MULTI_BILLBOARD_CLASS) {
+    else if (class == SCREEN_CLASS) axes = image + CAMERA_POSE + 2;
+    else if (class == BILLBOARD_CLASS || class == MULTI_BILLBOARD_CLASS ||
+             class == FIRE_CLASS || class == TURNING_CLASS) {
         axes = pointer(image + SCENARIO) + 0x2ae;
         out[0] = (u32)slot | SCENE_BILLBOARD << 16;
     }
@@ -171,7 +175,7 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
     size = 0;
     if (!database || !scenario || load16(pixmap + 0x58) > 4) return;
     const u8 *palette = pointer(image + PALETTES + 4 * load16(pixmap + 0x58));
-    if (!palette || !pointer(palette + 0x5c)) return;
+    if (!palette || !pointer(palette + 0x5c) || !pointer(palette + 0x60)) return;
     ++frame;
     /* As in FUN_1007ac60: the colours of the database and then those of the
      * terrain. Higher numbers are shades that the game has made. */
@@ -181,16 +185,19 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
     if (own > SCENE_COLOUR_LIMIT - MORE_COLOURS) return;
     put_shorts(head + SCENE_CAMERA, image + CAMERA_POSE + 2, 9);
     put_shorts(head + SCENE_SUN, scenario + 0x222, 3);
-    const u8 *tints = pointer(palette + 0x5c), *colour = pointer(database + 0x414);
-    for (u32 i = 0; i < 2; ++i) {
-        head[SCENE_TINT + 2 * i] = load(tints + 6 * i) & 0xffffff;
-        head[SCENE_TINT + 2 * i + 1] = load16(tints + 6 * i + 4);
+    const u8 *colour = pointer(database + 0x414);
+    for (u32 i = 0; i < 4; ++i) {
+        /* One table for ordinary colours, one for glowing ones. */
+        const u8 *tint = pointer(palette + 0x5c + (i & 2) * 2) + 6 * (i & 1);
+        head[SCENE_TINT + 2 * i] = load(tint) & 0xffffff;
+        head[SCENE_TINT + 2 * i + 1] = load16(tint + 4);
     }
     for (u32 i = 0; i < colours; ++i, colour += 6) {
         if (i == own) colour = more;
         /* As in FUN_10020ec0. */
         int lit = !(colour[3] & 1) && load16(colour + 4) == load16(image + MAIN_COLOURS);
-        head[at++] = (load(colour) & 0xffffff) | (lit ? SCENE_LIT : 0);
+        head[at++] = (load(colour) & 0xffffff) | (lit ? SCENE_LIT : 0) |
+                     (colour[3] & 1 ? SCENE_GLOW : 0);
     }
     u32 count = 0, meshes = 0;
     for (u32 flat = 0; flat < 2; ++flat) {
@@ -200,6 +207,9 @@ void pe32_scene_read(u8 *image, const u8 *camera, const u8 *pixmap)
             const u8 *object = pointer(list), *mesh = object ? pointer(object + OBJECT_NEAREST) : 0;
             int fresh;
             if (!mesh || load(object + OBJECT_FLAGS) & NOT_DRAWN) continue;
+            /* Out of its range. Attached parts depend on the whole instead. */
+            if (!load(object + 0x76) &&
+                (s32)load(object + 0x34) > (s32)load(object + 0x38)) continue;
             /* Leave room for the objects. */
             u32 room = SCENE_WORD_LIMIT - sizeof objects / 4 - at;
             u32 words = write_mesh(image, object, mesh, colours, head + at, room);

@@ -343,7 +343,9 @@ is tied to the simulation objects and to the 2D cockpit.
 nix run .#a10cuba -- --mission 1 --screen 1920x1080
 ```
 
-This is the default where OpenGL 3.3 is available. `--original` or the menu
+The [scene renderer](#scene-renderer) builds on this path and is the default
+where OpenGL 3.3 is available; `--opengl` selects this path alone, and the
+headset always uses it. `--original` or the menu
 selects the game's own spans. The runner is always started with `--opengl`
 and stops capturing polygons when the host sends option 2 (`src/host_input.h`).
 
@@ -458,9 +460,9 @@ the sky and cockpit mask through dusk, night, dawn and daylight.
 
 ## Scene renderer
 
-With `--new-renderer` (setting `opengl = 2`) the world no longer comes from
-the polygons that the game selects. `src/pe32_scene.c` reads what the
-simulation has placed, `src/scene_frame.h` describes the message, and
+By default (`--new-renderer`, setting `3d-view = 2`) the world no longer
+comes from the polygons that the game selects. `src/pe32_scene.c` reads what
+the simulation has placed, `src/scene_frame.h` describes the message, and
 `src/scene_gl.c` draws it. The runner sends each mesh once; after that a
 frame is a list of positions and axes. Only those of billboards depend on
 the view.
@@ -486,6 +488,14 @@ is the scene manager. It has all objects from before culling:
 - Billboards, such as palms, use the axes at `+0x2ae` of the scenario
   (`0xbe5f8`) instead, which face the camera (`FUN_100232a0`). The sun
   still lights them as if they had not turned.
+- Fires (`0x9aae8`) and the classes `0x9a478` and `0x99148` turn to the
+  camera in the callback at `+0x18` of their class, which the game calls
+  when it draws them (flag `0x4000`). The runner does it for all of them.
+  If the callback returns nonzero, the object stays hidden: sparks beyond
+  600 points in a frame, which the scene renderer shows anyway, and fire
+  trails that are too short.
+- Objects whose distance (`+0x34`) exceeds their range (`+0x38`) are left
+  out, unless they are part of another (`+0x76`).
 - Colour numbers (`FUN_1007ac60`) first count through the database's table
   (object at `0xb1ab8`: count `+0x410`, table `+0x414`), then through
   `0x400` more at `+0x524`, where the colours of the terrain are. Higher
@@ -494,7 +504,9 @@ is the scene manager. It has all objects from before culling:
 - A face is lit (`FUN_10020ec0`) if its colour belongs to the main group
   and it lacks the flag 4: `c * (0.5 + 0.5 * max(normal . sun, 0))`.
 - The palette then applies `c * a / 256 + rgb` for the time of day, with
-  another pair behind the glass of the HUD, and `FUN_004187a0` in the EXE
+  another pair behind the glass of the HUD. Colours with the flag 1 (lamps,
+  fire, some white paint) have their own table, which night does not dim:
+  `+0x5c` and `+0x60` of the palette. Then `FUN_004187a0` in the EXE
   adds 25 to every channel.
 
 ### What the host draws
@@ -509,9 +521,19 @@ is the scene manager. It has all objects from before culling:
 
 Pictures of missions 1, 2, 3, 5 and 6 agree with the polygon renderer (1, 2
 and 5 in chase view too), apart from the hills, which the game places at
-random, and the detail of distant objects. `tests/test_scene_gl.py` compares mission 1.
-Flares were checked by eye; gun fire, explosions, smoke and full night
-were not.
+random, and the detail of distant objects. `tests/test_scene_gl.py` compares
+mission 1. These were also compared by eye:
+
+- gun fire, flares and dusk;
+- full night in missions 1, 3, 5 and 9. Lit walls and lamps show from further
+  away than in the game, which has them only in its finest meshes. At dusk in
+  mission 9 the road is teal for one step of the clock in the game but not
+  here, probably because the game rounds to its 256 colours;
+- explosions, debris and fires, in a throw-away runner that destroyed
+  buildings with their own damage method (`+0x2c` of the class).
+
+All three views keep the simulator's 20 frames per second at 1920x1080,
+measured without a window.
 
 ## Side-by-side prototype
 
@@ -803,7 +825,6 @@ effects need more flight testing.
 - [ ] Rebuild the entire renderer in OpenGL. The [scene
   renderer](#scene-renderer) draws terrain, objects, shadows and markings.
   Still to do:
-  - [ ] Check gun fire, explosions, smoke and night, then make it the default.
   - [ ] Draw both eyes with it, with head poses from display time.
   - [ ] Sky, hills, ground plane and canopy without the polygon stream.
   - [ ] Cockpit instruments and HUD.
