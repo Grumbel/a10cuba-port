@@ -17,9 +17,9 @@ import unittest
 # Somebody may touch a real gamepad while the tests run.
 os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
 
-LIVE, SCENE = 0xa10f0005, 0xa10f0007
+LIVE, SCENE = 0xa10f0005, 0xa10f000b
 TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, SHELL, CANOPY, HILL, STARS = range(9)
-HEAD, BANDS, MARKS = 38, 21, 33
+HEAD, BANDS, MARKS = 46, 21, 33
 LINE, DASHED, GLYPH, MOVES = 0, 1, 2, 0x100
 ON_FACE = 0x8000
 LIT, UNLIT, BOTH_SIDES = 0x80, 0x84, 0x81
@@ -49,12 +49,12 @@ def line(kind, x0, y0, x1, y1):
     return struct.pack("<I", kind) + shorts(*(16 * v + 8 for v in (x0, y0, x1, y1)))
 
 
-def scene(meshes, objects, marks=(), clouds=1):
+def scene(meshes, objects, marks=(), clouds=1, tv=(0,) * 7):
     # One colour for the sky, as in a cloud. The ground begins 0.6 below the horizon.
     sky = (struct.pack("<I", 1 | 1 << 16 | clouds << 31) + shorts(3, 0x7fff, 4, -3600) + bytes(4 * 6) +
            struct.pack("<3I", 0xffffffff, 200, 128 | 256 << 16))
     # The display begins at (110, 20), in the third colour of the frame.
-    hud = struct.pack("<I", len(marks)) + shorts(-50, 20, 100, 60, 160, 120) + struct.pack("<I", 3)
+    hud = struct.pack("<I", len(marks)) + shorts(-50, 20, 100, 60, 160, 120) + struct.pack("<9I", 3, 0, *tv)
     colours = [200 | 100 << 8 | 40 << 16 | 1 << 24, 0 | 80 << 8 | 160 << 16,
                200 | 100 << 8 | 40 << 16 | 2 << 24, 230 << 8, 100 << 16]
     body = (shorts(*(a * 16384 for a in AHEAD)) + shorts(0, 0, -16384) +
@@ -110,7 +110,9 @@ def send_frames():
          thing(8, SHADOW, 0, 700, 1000)],       # under the cockpit
         [line(LINE, 10, 5, 40, 5), line(DASHED | MOVES, 10, 10, 40, 10),
          struct.pack("<I", GLYPH) + shorts(60, 5, 1, 2) + bytes([0x81, 0x40, 0, 0]),
-         line(LINE, 95, 40, 120, 40)])          # leaves the display
+         line(LINE, 95, 40, 120, 40)],          # leaves the display
+        # A TV of 40 pixels to the left, doubled once, that looks at the mesh in the shade.
+        tv=(0x101 | 1 << 16, 76 | 20 << 16, 40 | 40 << 16, 160 | 5 << 16, 0x10000 - 150 | 60 << 16, 0, 0))
     bad = os.environ["A10_TEST_SCENE"]
     if bad == "short":
         second = struct.pack("<3I", SCENE, 27, 0) + second[12:120]
@@ -131,6 +133,9 @@ def send_frames():
         second = second[:at] + struct.pack("<i", 40000) + second[at + 4:]
         at = 12 + 4 * (BANDS + 2)
         second = second[:at] + shorts(4, 0) + second[at + 4:]
+    elif bad == "screen":
+        at = 12 + 4 * (HEAD - 5)
+        second = second[:at] + bytes(4) + second[at + 4:]
     elif bad == "mark":
         second = second[:-12] + struct.pack("<I", 7) + second[-8:]
     with os.fdopen(fd, "wb") as pipe:
@@ -172,7 +177,7 @@ def check(host):
             return 77
         assert result.returncode == 0, result.stderr
         size, pixel = picture(path)
-        for bad in "short", "corner", "bands", "slot", "mark":
+        for bad in "short", "corner", "bands", "slot", "mark", "screen":
             broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE=bad),
                                     capture_output=True, timeout=15)
             assert broken.returncode > 0 and b"bad scene" in broken.stderr, (bad, broken)
@@ -219,6 +224,10 @@ def check(host):
     expect(64, 72, (125, 75, 45))       # by its own table
     expect(98, 120, lit)
     expect(101, 120, (125, 75, 65))     # c / 2 and a little blue, through the glass
+    for x, y in (18, 67), (45, 95), (12, 90):
+        expect(x, y, (75, 50, 55))      # the shade behind such glass, on the TV
+    expect(11, 61, green)       # its corner
+    assert min(pixel(48, 144)) > 120, pixel(48, 144)     # a mark
     ink = (255, 0, 0)          # as it is in the palette
     for x, y, there in [(120, 25, 1), (150, 25, 1), (118, 25, 0), (152, 25, 0), (130, 27, 0),
                         (121, 30, 1), (123, 30, 0), (125, 30, 1), (170, 25, 1), (171, 25, 0),
@@ -551,6 +560,37 @@ class SceneTests(unittest.TestCase):
         # The lamp of the SAS, and white paint.
         self.assertGreater(mean((12, "--cockpit-3d"), 1020, 532)[1], 180)
         self.assertLess(max(mean((12, "--cockpit-3d"), 581, 419)), 130)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_infrared_screen(self):
+        """What an infrared Maverick sees is as in the game, on the TV and behind the glass of the HUD."""
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory, "runner")
+            runner.write_text(f'#!/bin/sh\nexec "{RUNNER.resolve()}" "$@" '
+                              '--loadout 1,6,4,14,14,0,14,14,4,6,1,8000\n')
+            runner.chmod(0o755)
+            press = "keydown {0}\nwait 2\nkeyup {0}\nwait 4\n"
+            hosts, paths = [], []
+            for i, options in enumerate((["--original"], ["--new-renderer"], ["--new-renderer", "--cockpit-3d"])):
+                paths.append(Path(directory, f"{i}.bmp"))
+                script = Path(directory, f"script{i}")
+                script.write_text("wait 20\n" + press.format("m") + press.format("F3") +
+                                  f"wait 10\nsnapshot {paths[i]}\nwait 2\nquit\n")
+                env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                           XDG_CONFIG_HOME=str(Path(directory, f"config{i}")))
+                hosts.append(subprocess.Popen(
+                    [HOST, "--runner", runner, "--game-dir", GAME, "--mission", "1", "--screen", "1544x870",
+                     "--script", script, *options],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            self.assertEqual([host.wait(timeout=60) for host in hosts], [0] * 3)
+            old, *new = [picture(path)[1] for path in paths]
+        # On the TV: a wall, the front of the hangar, to both sides of its edge
+        # and the ground. Then the last two behind the glass, and beside that.
+        for x, y in ((1140, 720), (1180, 670), (1148, 760), (1168, 760), (1250, 800), (1250, 830),
+                     (800, 180), (800, 300), (1150, 180)):
+            for i, get in enumerate(new):
+                self.assertLess(max(abs(a - b) for a, b in zip(old(x, y), get(x, y))), 10,
+                                (i, x, y, old(x, y), get(x, y)))
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_levers_in_the_window(self):

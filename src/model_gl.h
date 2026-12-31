@@ -50,7 +50,6 @@ int gl_flight_scene_eye(GlView *view, int width, const GlEye *eye);
  * and whose first row is TOP pixels above the eye at a distance of FOCAL. It
  * goes to a cockpit in 3D, which takes the place of the shell while ON. */
 typedef struct {
-    unsigned texture;           /* 0: make one of the pixels */
     bool window;                /* for gl_flight_present: the panel does not lean, so that all is
                                  * where the game expects the mouse */
     bool still;                 /* needles do not turn slowly */
@@ -74,6 +73,11 @@ void gl_flight_cockpit(GlView *view, bool on);
 bool gl_flight_has_cockpit(const GlView *view);
 /* The same in the window, which has a panel of its own. */
 void gl_flight_window_cockpit(GlView *view, bool on);
+/* Draw the picture of the small screen for the present time, before the eyes.
+ * True if it belongs over the game's panel, which has nothing there: left from
+ * the middle, top, width and height in its pixels, and what is cut off the
+ * corners. The first row of the texture is the lowest one. */
+bool gl_flight_tv(GlView *view, unsigned *texture, float place[4], float *corner);
 /* The marks of the head-up display, blended over that. The matrix, in columns,
  * takes a direction (right, up, 1) from the seat to the screen. GLASS is how
  * much the instruments are moved for this eye, in distances to them. */

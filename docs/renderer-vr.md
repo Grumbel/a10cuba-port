@@ -882,8 +882,8 @@ update. The simulator must not notice:
 * The update clears the flags of what has changed (`+0x184` of the aircraft),
   so ours get those from before the game's own update.
 * It sees copies of the cockpit, the aircraft and the weapon stations. These
-  have no radar warnings, no test of them and no TV, because the list, the time
-  of the test and the picture belong to the game's panel. Both of its views show
+  have no radar warnings, no test of them and no TV, because the list and the time
+  of the test belong to the game's panel, and we draw the TV by ourselves. Both of its views show
   those two instruments.
 * The random numbers and the globals are put back.
 
@@ -892,6 +892,36 @@ and edges are where the art has them, not where the game's polygon is. The
 panel stays at its place when the game changes between the views; its lower
 view (key 2) only turns the HUD off. In the largest size the art moves by 336
 rows but the middle of the view (`0xa4470`) by 335, so the latter counts.
+
+### The small screen
+
+Byte +0x4ca of the aircraft has its page: 0 off, 1 TV, 2 damage, 3 test. The TV
+shows a picture only with a Maverick: switch the master arm on (M) and select its
+station (F3 in mission 2). `src/tv_gl.c` draws it into a texture, which goes on
+the cockpit in 3D, over the game's panel in the window, and over the flat panel of
+the headset.
+
+* In the game the TV (+0x17e of the view, made by `FUN_10039880`) is no camera
+  but a second window to what the view's camera sees, around the point straight
+  ahead. +0x3e of it is the zoom (byte +0x4cb of the aircraft, Shift + Up and
+  Down), a shift of the projected points. +0xa to +0x10 are its edges: top, left,
+  bottom, right in pixels. The arrow keys move them by +0x4ce and +0x4d0 of the
+  aircraft, from -0x800 to 0x800.
+* The four corners in the middle have a fifth of the size of the screen, twice
+  that for each step of the zoom. The marks at the edges are the way of the keys.
+* The runner takes the TV out of the view while the game draws (`take_tv`),
+  since the polygons for two windows come from other routines. Before that a
+  Maverick brought back the game's own renderer and the flat cockpit.
+* An infrared Maverick (AGM-65D) sets short +0x374 of the scenario. Then all that
+  is seen on the TV and through the glass of the HUD gets other colours
+  (`FUN_10031cb0`): a part becomes c = grey * (1, 0.41, 0.17), a quarter of it by
+  day and nearly all at night, always half for lamps. After that comes the tint of
+  table 1 of the palette, as for the glass (`scene_gl_glass`). In the cockpit in 3D the
+  shader does this inside of six planes from the eye through the edges of the
+  glass (`cockpit_gl_glass`).
+* The list of damages has the conditions of `FUN_10066ec0`. The test counts its
+  steps at 0xc1b88: marks of three sizes up to 30, then a line of text every ten,
+  until 120. Our lines show our own letters.
 
 ### The cockpit in 3D
 
@@ -905,8 +935,8 @@ the look of the game: brown frames, grey panels, white knobs.
   handles, knobs, buttons and lamps stand out by 3 to 16 mm. The tables have
   their places in the largest art. The glare shield goes on along the line of
   sight.
-* Only what the small screen shows is still the game's picture (`add_screen`).
-  All else is ours: `OUTLINE` is the upper edge, `DIALS` the faces, `PUSHES` the
+* Nothing in it is the game's picture. The [small screen](#the-small-screen)
+  has one of our own (`add_screen`): `OUTLINE` is the upper edge, `DIALS` the faces, `PUSHES` the
   red buttons, `WHEELS` the ribbed wheels, `add_striped_plate` and `add_beam`
   what is below the glare shield. The right half of these two is a mirror image
   of the left around column 582.3.
@@ -1091,6 +1121,10 @@ effects need more flight testing.
   canopy and the HUD. Still to do:
   - [x] Needles of our own.
   - [x] Cockpit instruments: lamps and labels of the weapon stations of our own.
+  - [x] The [small screen](#the-small-screen) with a camera of our own.
+  - [ ] Leave out the pixels of the panel in the messages for the cockpit in 3D,
+    which needs only its size and whether there is the glass of the HUD.
+  - [ ] Infrared behind the glass of the HUD in a headset with the flat panel.
   - [x] Stick, pedals and throttles of the
     [cockpit in 3D](#the-cockpit-in-3d) that move.
 - [x] Enhance atmospheric perspective with distance-dependent haze and

@@ -41,7 +41,7 @@
  * Glyphs have {bytes | rows << 16} and the bits, padded to whole words, the
  * highest one of each byte at the left. Marks that move belong to something in
  * the world, which the camera sees at x / focal, (top - y) / focal. */
-#define SCENE_FRAME 0xa10f0007u
+#define SCENE_FRAME 0xa10f000bu
 
 enum {
     SCENE_CAMERA,                   /* rows of the matrix from world to eye, like an object's axes */
@@ -68,11 +68,30 @@ enum {
     SCENE_HUD_SIZE,
     SCENE_HUD_VIEW,                 /* focal | top << 16, both in pixels */
     SCENE_HUD_INK,                  /* in the frame's palette */
+    /* Infrared is the tint of the glass and of the TV after another step:
+     * c becomes c + (grey(c) * (1, 0.41, 0.17) - c) * this / 256. Those that
+     * lamps have go half of the way. 0 without it. */
+    SCENE_INFRARED,
+    SCENE_TV,                       /* enum scene_tv | SCENE_TV_CAMERA | how often it doubles << 16 */
+    /* With SCENE_TV_CAMERA: a second window to what the camera sees, in pixels
+     * from the point straight ahead at the focal length doubled that often. */
+    SCENE_TV_LEFT,                  /* left | top << 16 (up is positive) */
+    SCENE_TV_SIZE,                  /* width | height << 16 */
+    SCENE_TV_FOCAL,                 /* focal | what is cut off the corners << 16 */
+    SCENE_TV_PLACE,                 /* left from the middle of the picture | top << 16 */
+    SCENE_TV_SLEW,                  /* right | up << 16, 4096 for the whole way */
+    SCENE_TV_STATE,                 /* on the test page its step, else a bit for each damage */
     SCENE_HEAD
 };
+enum scene_tv { SCENE_TV_OFF, SCENE_TV_ON, SCENE_TV_DAMAGE, SCENE_TV_TEST, SCENE_TV_CAMERA = 0x100 };
+/* Of the damage. */
+enum { DAMAGE_ENGINE_LEFT, DAMAGE_ENGINE_RIGHT, DAMAGE_SAS, DAMAGE_CONTROL, DAMAGE_FUEL, DAMAGE_GUN,
+       DAMAGE_AIRFRAME, DAMAGE_HUD, DAMAGE_GEAR, DAMAGE_KINDS };
 /* Of a colour, r | g << 8 | b << 16. The sun lights faces with it. */
 #define SCENE_LIT 0x1000000u
 #define SCENE_GLOW 0x2000000u
+/* It glows as a lamp does, not as the sky. */
+#define SCENE_LAMP 0x4000000u
 /* Among the flags of a face. */
 #define SCENE_ON_FACE 0x8000u
 #define SCENE_NO_SUN 0xffffffffu

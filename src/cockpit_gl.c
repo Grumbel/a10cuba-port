@@ -3,7 +3,7 @@
 
 /* A cockpit in 3D for the headset, in metres from the pilot's eye: right, up,
  * forward. Scales and lettering of the panel are from cockpit_ink.c, all else is
- * made here. Only the small screen still has the game's picture. */
+ * made here. */
 
 #include "cockpit_ink.h"
 #include "gl_private.h"
@@ -15,8 +15,8 @@
 
 typedef struct {
     Vec3 at, normal;
-    float u, v;                 /* in the panel's picture, or u < 0 */
-    Vec3 colour;                /* times the picture, or 2 more than its own */
+    float u, v;                 /* in the art, for the ink on it, or u < 0 */
+    Vec3 colour;                /* 2 more than its own; without that u and v are in the picture of the screen */
 } Vert;
 
 typedef struct {
@@ -29,7 +29,7 @@ typedef struct {
 enum { PART_THROTTLES, PART_PEDALS = PART_THROTTLES + 2, PART_STICK = PART_PEDALS + 2, PARTS_HELD };
 
 struct CockpitGl {
-    unsigned prog, shape_vbo, panel_vbo, texture, ink;
+    unsigned prog, shape_vbo, panel_vbo, ink;
     int u_matrix, u_part, u_eye, u_sun, u_gain, u_shift, u_alpha, u_ink, u_rows, u_lift;
     int back_verts;             /* of the shape, the last ones */
     int part_verts[PARTS_HELD + 1];             /* where what moves begins, behind the shape */
@@ -37,7 +37,6 @@ struct CockpitGl {
     int width, height, top, focal;
     float lean;
     bool window;                /* whose panel it is */
-    unsigned own;               /* a texture for a panel without one */
     bool glass;                 /* before the HUD */
     /* Needles go on turning until the next step of the game. */
     unsigned needle_vbo;
@@ -84,7 +83,7 @@ static const char *COCKPIT_VS =
     "  gl_Position = matrix * vec4(pos, 1.0);\n"
     "}\n";
 
-/* The small screen shows the game's picture, which has the light of the game. */
+/* The small screen has a picture of its own (tv_gl.c). */
 static const char *COCKPIT_FS =
     "#version 330 core\n"
     "in vec3 pos, normal, colour;\n"
@@ -109,7 +108,7 @@ static const char *COCKPIT_FS =
     "      vec3 own = dark + (colour - 2.0 + shine - dark) * (ink - dark) / (1.0 - dark);\n"
     "      c = mix(own, ink, mark) * (0.94 + 0.12 * lit);\n"
     "    }\n"
-    "    else c = mix(texture(panel, uv).rgb * colour, ink, mark) * (0.96 + 0.1 * lit);\n"
+    "    else c = texture(panel, uv).rgb * (0.96 + 0.1 * lit);\n"
     "  }\n"
     "  else {\n"
     "    vec3 to_eye = normalize(eye - pos);\n"
@@ -953,7 +952,13 @@ static void add_screen(Verts *to, const Panel *p)
         const float *a = at[i], *b = at[(i + 1) % 8];
         Vert q[4] = {art_vert(p, a[0], a[1], height, 1), art_vert(p, b[0], b[1], height, 1),
                      art_vert(p, b[0], b[1], 0, 1), art_vert(p, a[0], a[1], 0, 1)};
-        if (i > 0 && i < 7) put(to, art_vert(p, at[0][0], at[0][1], height, 1)), put(to, q[0]), put(to, q[1]);
+        Vert picture[3] = {art_vert(p, at[0][0], at[0][1], height, 1), q[0], q[1]};
+        for (int k = 0; i > 0 && i < 7 && k < 3; ++k) {
+            const float *c = k == 0 ? at[0] : k == 1 ? a : b;
+            picture[k].u = fmaxf((c[0] - x0) / (x1 - x0), 0.001f);
+            picture[k].v = (y1 - c[1]) / (y1 - y0);
+            put(to, picture[k]);
+        }
         for (int k = 0; k < 4; ++k) q[k].u = -1, q[k].colour = grey(k < 2 ? 0.07f : 0.24f);
         put_quad(to, q[0], q[1], q[2], q[3]);
     }
@@ -2172,24 +2177,53 @@ static const signed char LETTERS[][36] = {
 #undef END
 #undef UP
 };
-static const signed char SMALL_K[] = {-3,-6, -3,6, 98,98, 2,-2, -3,2, 98,98, -1,1, 3,6, 99,99};
+static const signed char SMALL[][28] = {
+#define END 99, 99
+#define UP 98, 98
+    ['a' - 'a'] = {-3,-2, 2,-2, 3,-1, 3,6, -2,6, -3,5, -3,3, -2,2, 3,2, END},
+    ['b' - 'a'] = {-3,-6, -3,6, 2,6, 3,5, 3,-1, 2,-2, -3,-2, END},
+    ['c' - 'a'] = {3,-2, -2,-2, -3,-1, -3,5, -2,6, 3,6, END},
+    ['d' - 'a'] = {3,-6, 3,6, -2,6, -3,5, -3,-1, -2,-2, 3,-2, END},
+    ['e' - 'a'] = {-3,2, 3,2, 3,-1, 2,-2, -2,-2, -3,-1, -3,5, -2,6, 3,6, END},
+    ['f' - 'a'] = {3,-6, 1,-6, 0,-5, 0,6, UP, -2,-2, 2,-2, END},
+    ['g' - 'a'] = {3,5, -2,5, -3,4, -3,-1, -2,-2, 3,-2, 3,8, 2,9, -3,9, END},
+    ['h' - 'a'] = {-3,-6, -3,6, UP, -3,-2, 2,-2, 3,-1, 3,6, END},
+    ['i' - 'a'] = {0,-2, 0,6, UP, 0,-5, 0,-4, END},
+    ['j' - 'a'] = {1,-2, 1,8, 0,9, -2,9, UP, 1,-5, 1,-4, END},
+    ['k' - 'a'] = {-3,-6, -3,6, UP, 2,-2, -3,2, UP, -1,1, 3,6, END},
+    ['l' - 'a'] = {0,-6, 0,5, 1,6, 2,6, END},
+    ['m' - 'a'] = {-4,6, -4,-2, 3,-2, 4,-1, 4,6, UP, 0,-2, 0,6, END},
+    ['n' - 'a'] = {-3,6, -3,-2, 2,-2, 3,-1, 3,6, END},
+    ['o' - 'a'] = {-2,-2, 2,-2, 3,-1, 3,5, 2,6, -2,6, -3,5, -3,-1, -2,-2, END},
+    ['p' - 'a'] = {-3,9, -3,-2, 2,-2, 3,-1, 3,4, 2,5, -3,5, END},
+    ['q' - 'a'] = {3,9, 3,-2, -2,-2, -3,-1, -3,4, -2,5, 3,5, END},
+    ['r' - 'a'] = {-2,6, -2,-2, UP, -2,0, 0,-2, 3,-2, END},
+    ['s' - 'a'] = {3,-2, -2,-2, -3,-1, -3,1, -2,2, 2,2, 3,3, 3,5, 2,6, -3,6, END},
+    ['t' - 'a'] = {0,-5, 0,5, 1,6, 3,6, UP, -2,-2, 3,-2, END},
+    ['u' - 'a'] = {-3,-2, -3,5, -2,6, 3,6, UP, 3,-2, 3,6, END},
+    ['v' - 'a'] = {-3,-2, 0,6, 3,-2, END}, ['w' - 'a'] = {-4,-2, -2,6, 0,0, 2,6, 4,-2, END},
+    ['x' - 'a'] = {-3,-2, 3,6, UP, 3,-2, -3,6, END},
+    ['y' - 'a'] = {-3,-2, -3,4, -2,5, 3,5, UP, 3,-2, 3,8, 2,9, -3,9, END},
+    ['z' - 'a'] = {-3,-2, 3,-2, -3,6, 3,6, END},
+#undef END
+#undef UP
+};
 
 static const signed char BRACKETS[2][12] = {{2,-7, 0,-4, -1,0, 0,4, 2,7, 99,99}, {-2,-7, 0,-4, 1,0, 0,4, -2,7, 99,99}};
 
 const signed char *cockpit_glyph(char c)
 {
-    static const signed char SMALL_X[] = {-3,-1, 3,6, 98,98, 3,-1, -3,6, 99,99}, DOT[] = {0,6, 99,99},
+    static const signed char DOT[] = {0,6, 99,99},
         MINUS[] = {-2,0, 2,0, 99,99}, SLASH[] = {-3,6, 3,-6, 99,99},
         DEGREE[] = {-1,-6, 1,-6, 2,-5, 2,-4, 1,-3, -1,-3, -2,-4, -2,-5, -1,-6, 99,99},
         PERCENT[] = {-5,-6, -3,-6, -2,-4, -2,-2, -3,0, -5,0, -6,-2, -6,-4, -5,-6, 98,98, 4,-6, -4,6, 98,98,
                      3,0, 5,0, 6,2, 6,4, 5,6, 3,6, 2,4, 2,2, 3,0, 99,99};
     if (c >= '0' && c <= '9') return DIGITS[c - '0'];
     if (c >= 'A' && c <= 'Z') return LETTERS[c - 'A'];
+    if (c >= 'a' && c <= 'z') return SMALL[c - 'a'];
     switch (c) {
     case '(': return BRACKETS[0];
     case ')': return BRACKETS[1];
-    case 'k': return SMALL_K;
-    case 'x': return SMALL_X;
     case '.': return DOT;
     case '-': return MINUS;
     case '/': return SLASH;
@@ -2691,29 +2725,12 @@ void cockpit_gl_close(GlView *v)
     if (!c) return;
     if (c->shape_vbo) v->gl.DeleteBuffers(1, &c->shape_vbo);
     if (c->panel_vbo) v->gl.DeleteBuffers(1, &c->panel_vbo);
-    if (c->own) v->gl.DeleteTextures(1, &c->own);
     if (c->ink) v->gl.DeleteTextures(1, &c->ink);
     if (c->lamp_vbo) v->gl.DeleteBuffers(1, &c->lamp_vbo);
     if (c->needle_vbo) v->gl.DeleteBuffers(1, &c->needle_vbo);
     if (c->prog) v->gl.DeleteProgram(c->prog);
     free(c);
     v->cockpit = NULL;
-}
-
-static unsigned own_texture(GlView *v, const GlPanel *panel)
-{
-    struct CockpitGl *c = v->cockpit;
-    if (!c->own) v->gl.GenTextures(1, &c->own);
-    v->gl.ActiveTexture(GL_TEXTURE0);
-    v->gl.BindTexture(GL_TEXTURE_2D, c->own);
-    v->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, panel->width, panel->height, 0, GL_RGBA,
-                     GL_UNSIGNED_BYTE, panel->pixels);
-    v->gl.GenerateMipmap(GL_TEXTURE_2D);
-    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    return c->own;
 }
 
 static void make_ink(GlView *v)
@@ -2739,7 +2756,6 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     /* Smaller art can be without it. */
     bool glass = false;
     for (int i = 0; !glass && i < panel->width * panel->height; ++i) glass = (panel->pixels[i] >> 24) % 255 != 0;
-    c->texture = panel->texture ? panel->texture : own_texture(v, panel);
     take_held(c, panel);
     take_drums(c, panel);
     take_horizon(c, panel);
@@ -2761,6 +2777,11 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel)
     c->focal = panel->focal;
     build_panel(v);
     take_lamps(v, panel, colour_before, true);
+}
+
+float cockpit_gl_day(const GlView *v)
+{
+    return v->cockpit->needle_colour.x;
 }
 
 bool cockpit_gl_ready(const GlView *v, bool window)
@@ -2832,11 +2853,10 @@ static void draw_needles(GlView *v)
     else free(to.data);
 }
 
-void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun, Vec3 gain, Vec3 shift)
+/* From the cockpit to an eye: TURN has the rows. */
+static void to_eye(const GlEye *eye, const float seat[9], float turn[9], float place[3])
 {
-    const struct CockpitGl *c = v->cockpit;
-    const float near_z = 0.02f, far_z = 20, metre = 0.03048f;       /* of a world unit */
-    float turn[9], place[3], matrix[16], at[3] = {0};
+    const float metre = 0.03048f;       /* of a world unit */
     for (int row = 0; row < 3; ++row) {
         place[row] = 0;
         for (int k = 0; k < 3; ++k) place[row] -= eye->axes[3*row + k] * eye->offset[k] * metre;
@@ -2845,6 +2865,38 @@ void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun,
             for (int k = 0; k < 3; ++k) turn[3*row + col] += eye->axes[3*row + k] * seat[3*k + col];
         }
     }
+}
+
+bool cockpit_gl_glass(const GlView *v, const GlEye *eye, const float seat[9], float planes[6][3])
+{
+    const struct CockpitGl *c = v->cockpit;
+    float turn[9], place[3];
+    if (!c->glass) return false;
+    const float art = (float)c->width / ART_WIDTH;
+    const Panel p = {.c = c, .art = art, .size = DISTANCE / (float)c->focal * art, .shift = cockpit_art_shift(c->width)};
+    Vec3 corner[6], middle = {0, 0, 0};
+    to_eye(eye, seat, turn, place);
+    for (int i = 0; i < 6; ++i) {
+        Vec3 a = on_panel(&p, GLASS_AT[i][0], GLASS_AT[i][1], 0);
+        corner[i] = vec(turn[0] * a.x + turn[1] * a.y + turn[2] * a.z + place[0],
+                        turn[3] * a.x + turn[4] * a.y + turn[5] * a.z + place[1],
+                        turn[6] * a.x + turn[7] * a.y + turn[8] * a.z + place[2]);
+        middle = plus(middle, corner[i], 1);
+    }
+    for (int i = 0; i < 6; ++i) {
+        Vec3 n = unit(cross(corner[i], corner[(i + 1) % 6]));
+        float side = n.x * middle.x + n.y * middle.y + n.z * middle.z < 0 ? -1 : 1;
+        planes[i][0] = side * n.x, planes[i][1] = side * n.y, planes[i][2] = side * n.z;
+    }
+    return true;
+}
+
+void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun, Vec3 gain, Vec3 shift, bool glass)
+{
+    const struct CockpitGl *c = v->cockpit;
+    const float near_z = 0.02f, far_z = 20;
+    float turn[9], place[3], matrix[16], at[3] = {0};
+    to_eye(eye, seat, turn, place);
     for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) at[i] -= turn[3*k + i] * place[k];
     float across = eye->right - eye->left, high = eye->up - eye->down;
     for (int col = 0; col < 4; ++col) {
@@ -2866,7 +2918,7 @@ void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun,
     v->gl.Uniform3f(c->u_shift, shift.x, shift.y, shift.z);
     v->gl.Uniform1f(c->u_alpha, 1);
     v->gl.ActiveTexture(GL_TEXTURE0);
-    v->gl.BindTexture(GL_TEXTURE_2D, c->texture);
+    v->gl.BindTexture(GL_TEXTURE_2D, tv_gl_texture(v));
     v->gl.ActiveTexture(GL_TEXTURE0 + 1);
     v->gl.BindTexture(GL_TEXTURE_2D, c->ink);
     v->gl.ActiveTexture(GL_TEXTURE0);
@@ -2881,6 +2933,7 @@ void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun,
     draw(v, c->panel_vbo, 0, c->panel_verts);
     draw(v, c->lamp_vbo, 0, c->lamp_verts);
     draw_needles(v);
+    if (!glass) return;
     /* The glass of the HUD, where the picture is black. */
     v->gl.Enable(GL_BLEND);
     v->gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

@@ -848,6 +848,7 @@ void gl_view_destroy(GlView *view)
     scene_gl_close(view);
     hud_gl_close(view);
     cockpit_gl_close(view);
+    tv_gl_close(view);
     if (view->flight_tex[0]) view->gl.DeleteTextures(3, view->flight_tex);
     if (view->stream.vbo) view->gl.DeleteBuffers(1, &view->stream.vbo);
     mesh_free(&view->frame);
@@ -1167,18 +1168,19 @@ static const char *RGB_FS =
     "in vec2 v_uv;\n"
     "out vec4 frag_color;\n"
     "uniform sampler2D world, picture, mask, palette;\n"
-    "uniform vec3 shift, glow_shift;\n"
-    "uniform vec3 gain;\n"            /* the second one of glowing colours */
+    "uniform mat4 glass, glass_glow, glass_lamp;\n"
     "void main() {\n"
     "  vec2 p = vec2(v_uv.x, 1.0 - v_uv.y);\n"
     "  vec4 scene = texture(world, v_uv);\n"
     "  int layer = int(round(texture(mask, p).r * 255.0));\n"
     "  int index = int(round(texture(picture, p).r * 255.0));\n"
     "  vec3 colour = texelFetch(palette, ivec2(index, 0), 0).rgb;\n"
-    "  if (scene.a > 0.5 && layer == 0) colour = scene.rgb;\n"
+    "  if (scene.a > 0.25 && layer == 0) colour = scene.rgb;\n"
     "  float glow = clamp(4.0 - 4.0 * scene.a, 0.0, 1.0);\n"
-    "  if (scene.a > 0.5 && layer == 2)\n"
-    "    colour = mix(scene.rgb * gain.x + shift, scene.rgb * gain.y + glow_shift, glow);\n"
+    "  float lamp = clamp(3.0 - 4.0 * scene.a, 0.0, 1.0);\n"
+    "  vec4 c = vec4(scene.rgb, 1.0);\n"
+    "  if (scene.a > 0.25 && layer == 2)\n"
+    "    colour = mix(mix(glass * c, glass_glow * c, glow), glass_lamp * c, lamp).rgb;\n"
     "  frag_color = vec4(colour, 1.0);\n"
     "}\n";
 
@@ -1206,7 +1208,8 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     if (gl_link(v, SCENE_VS, SCENE_FS, NULL, 0, &v->scene_prog) != 0 ||
         gl_link(v, TEX_VS_GL, FLIGHT_FS, attrib, 2, &v->flight_prog) != 0 ||
         gl_link(v, TEX_VS_GL, RGB_FS, attrib, 2, &v->rgb_prog) != 0 ||
-        scene_gl_open(v) != 0 || hud_gl_open(v) != 0 || cockpit_gl_open(v) != 0) {
+        scene_gl_open(v) != 0 || hud_gl_open(v) != 0 || cockpit_gl_open(v) != 0 ||
+        tv_gl_open(v) != 0) {
         fail_view(v);
         return NULL;
     }
@@ -1226,9 +1229,9 @@ GlView *gl_flight_open(SDL_Window *window, bool compatibility)
     v->gl.UseProgram(v->rgb_prog);
     for (int i = 0; i < 4; ++i)
         v->gl.Uniform1i(gl_uniform(v, v->rgb_prog, samplers[i]), i);
-    v->u_rgb_gain = gl_uniform(v, v->rgb_prog, "gain");
-    v->u_rgb_shift = gl_uniform(v, v->rgb_prog, "shift");
-    v->u_rgb_glow_shift = gl_uniform(v, v->rgb_prog, "glow_shift");
+    v->u_rgb_glass[SCENE_PLAIN] = gl_uniform(v, v->rgb_prog, "glass");
+    v->u_rgb_glass[SCENE_GLOWING] = gl_uniform(v, v->rgb_prog, "glass_glow");
+    v->u_rgb_glass[SCENE_SHINING] = gl_uniform(v, v->rgb_prog, "glass_lamp");
     v->u_tint = gl_uniform(v, v->flight_prog, "tint");
     v->u_flight_light = gl_uniform(v, v->flight_prog, "daylight");
     v->u_flight_sky = gl_uniform(v, v->flight_prog, "sky");
@@ -1414,6 +1417,15 @@ int gl_flight_scene_eye(GlView *v, int width, const GlEye *eye)
     return result;
 }
 
+bool gl_flight_tv(GlView *v, unsigned *texture, float place[4], float *corner)
+{
+    gl_bind_vao(v);
+    tv_gl_update(v);
+    flight_end(v);
+    *texture = tv_gl_texture(v);
+    return tv_gl_place(v, place, corner);
+}
+
 void gl_flight_panel(GlView *v, const GlPanel *panel)
 {
     if (panel->window) SDL_GL_MakeCurrent(v->window, v->ctx);
@@ -1517,6 +1529,34 @@ bool gl_flight_has_scene(const GlView *v)
     return v->scene_on;
 }
 
+/* Over the game's panel, which has nothing there. */
+static void draw_tv(GlView *v, float width, float height)
+{
+    float at[4], n;
+    if (!tv_gl_place(v, at, &n)) return;
+    const float w = at[2], h = at[3];
+    const float corner[8][2] = {{n, 0}, {w - n, 0}, {w, n}, {0, n}, {0, h - n}, {w, h - n}, {w - n, h}, {n, h}};
+    static const int order[18] = {0, 1, 2, 0, 2, 3, 3, 2, 5, 3, 5, 4, 4, 5, 6, 4, 6, 7};
+    float data[18][4];
+    for (int i = 0; i < 18; ++i) {
+        const float *c = corner[order[i]];
+        data[i][0] = 2 * (at[0] + c[0]) / width;
+        data[i][1] = 1 - 2 * (at[1] + c[1]) / height;
+        data[i][2] = c[0] / w;
+        data[i][3] = 1 - c[1] / h;
+    }
+    v->gl.UseProgram(v->tex_prog);
+    v->gl.ActiveTexture(GL_TEXTURE0);
+    v->gl.BindTexture(GL_TEXTURE_2D, tv_gl_texture(v));
+    v->gl.BindBuffer(GL_ARRAY_BUFFER, v->blit_vbo);
+    v->gl.BufferData(GL_ARRAY_BUFFER, (ptrdiff_t)sizeof data, data, GL_STREAM_DRAW);
+    for (unsigned i = 0; i < 6; ++i)
+        (i < 2 ? v->gl.EnableVertexAttribArray : v->gl.DisableVertexAttribArray)(i);
+    v->gl.VertexAttribPointer(0, 2, GL_FLOAT, 0, sizeof data[0], (const void *)0);
+    v->gl.VertexAttribPointer(1, 2, GL_FLOAT, 0, sizeof data[0], (const void *)(2 * sizeof(float)));
+    v->gl.DrawArrays(GL_TRIANGLES, 0, 18);
+}
+
 int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
                       const unsigned char *palette, const unsigned char *pixels,
                       const unsigned char *mask, unsigned tint,
@@ -1530,6 +1570,7 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     gl_bind_vao(v);
     v->gl.ActiveTexture(GL_TEXTURE0);
     if (ensure_fbo(v, dw, dh) != 0) return -1;
+    if (v->scene_on) tv_gl_update(v);
     v->gl.BindFramebuffer(GL_FRAMEBUFFER, v->fbo);
     /* Our cockpit is in the picture of the world. The game's layers over that
      * only have its texts then. */
@@ -1559,13 +1600,12 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     v->gl.Clear(GL_COLOR_BUFFER_BIT);
     v->gl.Viewport((int)dest->x, h - dh - (int)dest->y, dw, dh);
     if (v->scene_on) {
-        float gain[2], shift[3], glow[3];
-        scene_gl_glass(v, false, &gain[0], shift);
-        scene_gl_glass(v, true, &gain[1], glow);
+        float glass[16];
         v->gl.UseProgram(v->rgb_prog);
-        v->gl.Uniform3f(v->u_rgb_gain, gain[0], gain[1], 0);
-        v->gl.Uniform3f(v->u_rgb_glow_shift, glow[0], glow[1], glow[2]);
-        v->gl.Uniform3f(v->u_rgb_shift, shift[0], shift[1], shift[2]);
+        for (int i = 0; i < 3; ++i) {
+            scene_gl_glass(v, (enum scene_light)i, glass);
+            v->gl.UniformMatrix4fv(v->u_rgb_glass[i], 1, 0, glass);
+        }
     } else {
         v->gl.UseProgram(v->flight_prog);
         v->gl.Uniform1i(v->u_tint, (int)tint);
@@ -1583,6 +1623,7 @@ int gl_flight_present(GlView *v, const SDL_FRect *dest, int width, int height,
     }
     free(texts);
     draw_quad(v, -1, -1, 1, 1, 0, 0, 1, 1);
+    if (v->scene_on && !cockpit) draw_tv(v, (float)width, (float)height);
     if (v->scene_on) hud_gl_draw(v, width, height, palette);
     flight_end(v);
     gl_flight_draw_overlay(v);

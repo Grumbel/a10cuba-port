@@ -1430,6 +1430,8 @@ static void __attribute__((fastcall)) stereo_gear(u8 *aircraft)
 
 static int scene_wanted(void);
 static int cockpit_wanted(void);
+static u8 *take_tv(u8 *view);
+static void give_tv(u8 *view, u8 *tv);
 
 /* Both eyes need the panel mask polygons, but the instrument update at
  * vtable +0x10 must only run once. Its pixels persist across span fills. */
@@ -1842,10 +1844,26 @@ static int cockpit_wanted(void)
     return live.scene && live.cockpit;
 }
 
-static void live_scene(const u8 *view, const u8 *camera)
+static void live_scene(const u8 *view, const u8 *tv, const u8 *camera)
 {
     live.has_panel = read32(view + 0x4c) != 0;
-    if (live.scene && live.target) pe32_scene_read(live.image, view, camera, live.target);
+    if (live.scene && live.target) pe32_scene_read(live.image, view, tv, camera, live.target);
+}
+
+/* The screen that shows what a Maverick sees is a second window of the view.
+ * A host that draws the world draws that as well. The game must not: its
+ * polygons for two windows are not among those that live_model() gets. */
+static u8 *take_tv(u8 *view)
+{
+    u8 *tv = (u8 *)read32(view + 0x17e);
+    if (!live.scene || !live.width || live.off) return 0;
+    write32(view + 0x17e, 0);
+    return tv;
+}
+
+static void give_tv(u8 *view, u8 *tv)
+{
+    if (tv) write32(view + 0x17e, (u32)tv);
 }
 
 static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *camera)
@@ -1853,9 +1871,11 @@ static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *cam
     resize_view(view);
     u8 *registry = (u8 *)read32(live.image + 0xb1a4c);
     u8 *p = (u8 *)read32(view + 0x18);
+    u8 *tv = take_tv(view);
     if (p && registry && p == (u8 *)read32(registry)) live_desktop(view, p);
     ((sim_draw_view)(live.image + 0x39b90))(view, unused, camera);
-    live_scene(view, camera);
+    live_scene(view, tv, camera);
+    give_tv(view, tv);
 }
 
 static u16 panel_key(const u8 *image, const u8 *p)
@@ -2119,9 +2139,11 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
         /* Without a request this is an ordinary desktop frame. */
         if (read16(pixmap + 0xc) <= A10_SCREEN_MAX_WIDTH && read16(pixmap + 0xe) <= VR_HEIGHT)
             vr_draw(view, camera, pixmap);
+        u8 *tv = take_tv(view);
         live_desktop(view, pixmap);
         stereo.draw(view, 0, camera);
-        live_scene(view, camera);
+        live_scene(view, tv, camera);
+        give_tv(view, tv);
         return;
     }
     /* FUN_1004b630 caches the interpolated transform at camera +0x52. */

@@ -32,7 +32,7 @@ typedef struct {
 struct SceneGl {
     unsigned prog, colour_tex;
     int u_model, u_haze, u_height, u_mark, u_focal, u_origin, u_scale, u_sun, u_gain, u_shift, u_glow_gain, u_glow_shift, u_air, u_bias, u_points,
-        u_world, u_place, u_blue, u_sky_top, u_glow, u_day_sun;
+        u_world, u_place, u_blue, u_sky_top, u_glow, u_day_sun, u_through[3], u_glass, u_glass2;
     SceneMesh meshes[SCENE_SLOTS];
     SceneObject *objects, *before;      /* of the last two messages */
     int count, count_before;
@@ -51,6 +51,7 @@ struct SceneGl {
     float eye_camera[9], eye_moved[3];  /* at TIME */
     const GlEye *eye;           /* while drawing for the headset */
     Vec3 gain[4], shift[4];     /* as at SCENE_TINT: in the open, behind glass, glowing */
+    float infrared;             /* how much of it is behind glass, 0 to 1 */
     /* For building a mesh. */
     Mesh faces;
     int vcap, tcap;
@@ -84,8 +85,8 @@ static const char *SCENE_VS =
     "  both_sides = (flags & 2) | (flags >> 2 & 3);\n"
     "  above = (flags & 16) != 0 ? 0.998 : 1.0;\n"
     "  vec4 base = texelFetch(colours, ivec2(int(a_face.x), 0), 0);\n"
-    "  bool glows = base.a == 0.0;\n"
-    "  glow = glows ? 1.0 : 0.0;\n"
+    "  bool glows = base.a < 0.2;\n"
+    "  glow = !glows ? 0.0 : base.a > 0.0 ? 2.0 : 1.0;\n"
     "  if ((flags & 1) != 0 && base.a > 0.9)\n"
     "    base.rgb *= 0.5 + 0.5 * max(dot(a_normal, sun), 0.0);\n"
     "  colour = base.rgb * (glows ? glow_gain : gain) + (glows ? glow_shift : shift);\n"
@@ -111,6 +112,9 @@ static const char *SCENE_FS =
     "uniform float bias, haze, place;\n" /* PLACE: height of the eye */
     "uniform float height;\n"         /* over the ground, for its bands */
     "uniform float mark;\n"           /* taken from the alpha of glowing colours */
+    "uniform mat4 through, through_glow, through_lamp;\n"     /* to a colour behind glass */
+    /* That is where a way from the eye is inside of all planes: rows. */
+    "uniform mat4 glass, glass2;\n"
     "out vec4 frag_color;\n"
     "vec3 around_sun(vec3 c, vec3 way, float much) {\n"
     "  float near = max(dot(way, day_sun), 0.0);\n"
@@ -143,6 +147,8 @@ static const char *SCENE_FS =
     "  if (haze < -1.5) c = sky(way);\n"
     "  else if (haze >= 0.0) c = mix(c, air, haze);\n"
     "  else c = through_air(c, height > 0.0 ? height / max(-way.y, 1e-6) : length(ray), way);\n"
+    "  if (all(greaterThan(eye * mat3(glass), vec3(0.0))) && all(greaterThan(eye * mat3(glass2), vec3(0.0))))\n"
+    "    c = ((glow > 1.5 ? through_lamp : glow > 0.5 ? through_glow : through) * vec4(c, 1.0)).rgb;\n"
     "  frag_color = vec4(c, 1.0 - mark * glow);\n"
     "  gl_FragDepth = log2(1.0 + eye.z * bias * above) / 24.0;\n"
     "}\n";
@@ -176,6 +182,11 @@ int scene_gl_open(GlView *v)
     s->u_day_sun = gl_uniform(v, s->prog, "day_sun");
     s->u_bias = gl_uniform(v, s->prog, "bias");
     s->u_points = gl_uniform(v, s->prog, "points");
+    s->u_through[SCENE_PLAIN] = gl_uniform(v, s->prog, "through");
+    s->u_through[SCENE_GLOWING] = gl_uniform(v, s->prog, "through_glow");
+    s->u_through[SCENE_SHINING] = gl_uniform(v, s->prog, "through_lamp");
+    s->u_glass = gl_uniform(v, s->prog, "glass");
+    s->u_glass2 = gl_uniform(v, s->prog, "glass2");
     v->gl.GenTextures(1, &s->colour_tex);
     v->gl.GenBuffers(1, &s->sky_vbo);
     return gl_ok(v, "scene setup");
@@ -533,12 +544,14 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
         s->shift[i] = (Vec3){(rgb & 255) / 255.0f + lift, (rgb >> 8 & 255) / 255.0f + lift,
                              (rgb >> 16 & 255) / 255.0f + lift};
     }
-    /* Alpha: 255 if the sun lights it, 0 if it glows. */
+    s->infrared = fminf((float)words[SCENE_INFRARED] / 256.0f, 1);
+    /* Alpha: 255 if the sun lights it, 0 if it glows, a little more if that is a lamp. */
     unsigned char texels[SCENE_COLOUR_LIMIT * 4] = {0};
     unsigned colours = words[SCENE_COLOURS], at = SCENE_HEAD;
     for (unsigned i = 0; i < colours; ++i, ++at) {
         for (int k = 0; k < 3; ++k) texels[4 * i + k] = (unsigned char)(words[at] >> 8 * k);
-        texels[4 * i + 3] = words[at] & SCENE_LIT ? 255 : words[at] & SCENE_GLOW ? 0 : 128;
+        texels[4 * i + 3] = words[at] & SCENE_LIT ? 255 : words[at] & SCENE_LAMP ? 20 :
+                             words[at] & SCENE_GLOW ? 0 : 128;
     }
     gl_bind_vao(v);
     v->gl.ActiveTexture(GL_TEXTURE0);
@@ -577,6 +590,10 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
         o->identity = words[at + 9];
     }
     s->count = (int)objects;
+    if (!tv_gl_read(v, words)) {
+        bad("small screen");
+        return -1;
+    }
     if (hud_gl_read(v, words, words + at, count - at) < 0) {
         bad("head-up display");
         return -1;
@@ -727,6 +744,44 @@ static void use_air(GlView *v)
     v->gl.Uniform3f(s->u_day_sun, s->sun[0], s->sun[1], s->sun[2]);
 }
 
+void scene_gl_glass(const GlView *v, enum scene_light light, float to[16])
+{
+    const struct SceneGl *s = v->scene;
+    static const float grey[3] = {77 / 256.0f, 151 / 256.0f, 28 / 256.0f}, red[3] = {1, 0.41f, 0.172f};
+    const int i = light == SCENE_PLAIN ? 0 : 2;
+    const float from = fmaxf(s->gain[i].x, 0.01f), gain = s->gain[i + 1].x;
+    const float much = s->infrared > 0 && light == SCENE_SHINING ? 0.5f : s->infrared;
+    const float before[3] = {s->shift[i].x, s->shift[i].y, s->shift[i].z};
+    const float after[3] = {s->shift[i + 1].x, s->shift[i + 1].y, s->shift[i + 1].z};
+    memset(to, 0, 16 * sizeof *to);
+    for (int row = 0; row < 3; ++row) {
+        to[12 + row] = after[row];
+        for (int col = 0; col < 3; ++col) {
+            float a = gain / from * ((row == col ? 1 - much : 0) + much * red[row] * grey[col]);
+            to[4 * col + row] = a;
+            to[12 + row] -= a * before[col];
+        }
+    }
+    to[15] = 1;
+}
+
+/* What is seen through the glass: nothing without PLANES, else what is inside
+ * of all six of them. */
+static void use_glass(GlView *v, const float planes[6][3])
+{
+    const struct SceneGl *s = v->scene;
+    float m[16];
+    for (int i = 0; i < 3; ++i) {
+        scene_gl_glass(v, (enum scene_light)i, m);
+        v->gl.UniformMatrix4fv(s->u_through[i], 1, 0, m);
+    }
+    for (int part = 0; part < 2; ++part) {
+        memset(m, 0, sizeof m);
+        for (int i = 0; planes && i < 3; ++i) for (int k = 0; k < 3; ++k) m[4 * i + k] = planes[3 * part + i][k];
+        v->gl.UniformMatrix4fv(part ? s->u_glass2 : s->u_glass, 1, 0, m);
+    }
+}
+
 /* The colours for what use_view has set up. */
 static void draw_scene(GlView *v, float points)
 {
@@ -779,16 +834,32 @@ static const SceneObject *find_kind(const struct SceneGl *s, int kind)
     return found;
 }
 
+static void get_seat(const struct SceneGl *s, const SceneObject *shell, float seat[9])
+{
+    if (s->time == 1) memcpy(seat, shell->axes, 9 * sizeof *seat);
+    else scene_mix_axes(shell->old_axes, shell->axes, s->time, seat);
+}
+
+/* Infrared behind the glass of our cockpit. Without it the glass is only dark. */
+static void use_cockpit_glass(GlView *v, const GlEye *eye, const SceneObject *shell)
+{
+    float planes[6][3], seat[9];
+    bool any = shell && v->scene->infrared > 0;
+    if (any) get_seat(v->scene, shell, seat);
+    any = any && cockpit_gl_glass(v, eye, seat, planes);
+    use_glass(v, any ? planes : NULL);
+}
+
 /* Our cockpit, turned like the game's SHELL. */
 static void draw_cockpit(GlView *v, const GlEye *eye, const SceneObject *shell)
 {
     const struct SceneGl *s = v->scene;
     float seat[9], sun[3] = {0};
-    if (s->time == 1) memcpy(seat, shell->axes, sizeof seat);
-    else scene_mix_axes(shell->old_axes, shell->axes, s->time, seat);
+    get_seat(s, shell, seat);
     for (int i = 0; s->sun_verts && i < 3; ++i)
         for (int k = 0; k < 3; ++k) sun[i] += s->eye_camera[3 * i + k] * s->sun[k];
-    cockpit_gl_draw(v, eye, seat, (Vec3){sun[0], sun[1], sun[2]}, s->gain[0], s->shift[0]);
+    cockpit_gl_draw(v, eye, seat, (Vec3){sun[0], sun[1], sun[2]}, s->gain[0], s->shift[0],
+                    s->infrared <= 0);
 }
 
 bool scene_gl_has_cockpit(const GlView *v)
@@ -799,63 +870,68 @@ bool scene_gl_has_cockpit(const GlView *v)
 int scene_gl_draw(GlView *v, int width, int height, const uint32_t *view)
 {
     struct SceneGl *s = v->scene;
-    float near_z = (float)(view[2] & 0xffff);
+    const float near_z = (float)(view[2] & 0xffff);
+    const float left = -(int16_t)view[0] * 0.25f - 0.5f, top = -(int16_t)(view[0] >> 16) * 0.25f + 0.5f;
+    const float fx = (int16_t)view[1] * near_z * 0.25f, fy = (int16_t)(view[1] >> 16) * near_z * 0.25f;
+    /* The same view in tangents. */
+    const GlEye eye = {.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1}, .left = -left / fx, .right = ((float)width - left) / fx,
+                       .up = -top / fy, .down = ((float)height - top) / fy};
+    const bool cockpit = scene_gl_has_cockpit(v);
     v->gl.UseProgram(s->prog);
+    use_cockpit_glass(v, &eye, cockpit ? find_kind(s, SCENE_CANOPY) : NULL);
     /* As in flight_scene. */
-    v->gl.Uniform3f(s->u_origin, -(int16_t)view[0] * 0.25f - 0.5f,
-                    -(int16_t)(view[0] >> 16) * 0.25f + 0.5f, 0);
+    v->gl.Uniform3f(s->u_origin, left, top, 0);
     /* Things come closer than the game's near plane, such as the runway. */
-    v->gl.Uniform3f(s->u_focal, (int16_t)view[1] * near_z * 0.25f,
-                    (int16_t)(view[1] >> 16) * near_z * 0.25f, near_z * 0.25f);
+    v->gl.Uniform3f(s->u_focal, fx, fy, near_z * 0.25f);
     v->gl.Uniform3f(s->u_scale, 2.0f / width, -2.0f / height, 0);
     draw_scene(v, v->fbo_h / 480.0f);
-    if (scene_gl_has_cockpit(v)) {
-        /* The same view in tangents. */
-        float left = -(int16_t)view[0] * 0.25f - 0.5f, top = -(int16_t)(view[0] >> 16) * 0.25f + 0.5f;
-        float fx = (int16_t)view[1] * near_z * 0.25f, fy = (int16_t)(view[1] >> 16) * near_z * 0.25f;
-        GlEye eye = {.axes = {1, 0, 0, 0, 1, 0, 0, 0, 1}, .left = -left / fx,
-                     .right = ((float)width - left) / fx, .up = -top / fy,
-                     .down = ((float)height - top) / fy};
-        draw_cockpit(v, &eye, find_kind(s, SCENE_CANOPY));
-    } else {
-        draw_shell(v, SCENE_CANOPY);
-    }
+    if (cockpit) draw_cockpit(v, &eye, find_kind(s, SCENE_CANOPY));
+    else draw_shell(v, SCENE_CANOPY);
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene");
+}
+
+/* The picture in tangents, from its top left corner. */
+static void use_eye(GlView *v, const GlEye *eye)
+{
+    struct SceneGl *s = v->scene;
+    v->gl.UseProgram(s->prog);
+    v->gl.Uniform3f(s->u_origin, -eye->left, eye->up, 0);
+    v->gl.Uniform3f(s->u_focal, 1, -1, 0.25f);
+    v->gl.Uniform3f(s->u_scale, 2 / (eye->right - eye->left), -2 / (eye->up - eye->down), 0);
+    s->eye = eye;
+}
+
+float scene_gl_part(const GlView *v)
+{
+    return v->scene->time;
+}
+
+void scene_gl_draw_tv(GlView *v, const GlEye *eye, float points)
+{
+    static const float all[6][3] = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}};
+    use_eye(v, eye);
+    use_glass(v, all);
+    draw_scene(v, points);
+    v->scene->eye = NULL;
+    v->gl.Disable(GL_DEPTH_TEST);
 }
 
 int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye)
 {
     struct SceneGl *s = v->scene;
     float across = eye->right - eye->left;
-    v->gl.UseProgram(s->prog);
-    /* The picture in tangents, from its top left corner. */
-    v->gl.Uniform3f(s->u_origin, -eye->left, eye->up, 0);
-    v->gl.Uniform3f(s->u_focal, 1, -1, 0.25f);
-    v->gl.Uniform3f(s->u_scale, 2 / across, -2 / (eye->up - eye->down), 0);
-    s->eye = eye;
+    const SceneObject *shell = find_kind(s, SCENE_SHELL);
+    if (!gl_flight_has_cockpit(v)) shell = NULL;
+    use_eye(v, eye);
+    use_cockpit_glass(v, eye, shell);
     /* Dots are as large as in the game's 640 pixels for a right angle. */
     draw_scene(v, width / across / 320);
-    const SceneObject *shell = find_kind(s, SCENE_SHELL);
-    if (shell && gl_flight_has_cockpit(v)) {
-        draw_cockpit(v, eye, shell);
-    } else {
-        draw_shell(v, SCENE_SHELL);
-    }
+    if (shell) draw_cockpit(v, eye, shell);
+    else draw_shell(v, SCENE_SHELL);
     s->eye = NULL;
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene for an eye");
-}
-
-void scene_gl_glass(const GlView *v, bool glow, float *gain, float shift[3])
-{
-    const struct SceneGl *s = v->scene;
-    int i = glow ? 2 : 0;
-    float g = s->gain[i].x > 0 ? s->gain[i + 1].x / s->gain[i].x : 1;
-    *gain = g;
-    shift[0] = s->shift[i + 1].x - g * s->shift[i].x;
-    shift[1] = s->shift[i + 1].y - g * s->shift[i].y;
-    shift[2] = s->shift[i + 1].z - g * s->shift[i].z;
 }
 
 void scene_gl_turn(const GlView *v, float turn[16])

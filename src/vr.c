@@ -54,6 +54,9 @@ static struct {
     int running, recenter_requested, sim, ready;
     int scene;      /* it takes the place of the world pictures */
     int panel_width, panel_height, panel_top, panel_focal;
+    GLuint tv;                  /* the small screen, for a flat panel without that */
+    bool has_tv;
+    float tv_place[4], tv_corner;
     int presence, present, visible; /* XR_EXT_user_presence, session state */
     int worn, shown;
     int smooth_edges;
@@ -434,7 +437,7 @@ static void update_panel(void)
     glBindTexture(GL_TEXTURE_2D, vr.overlay);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, overlay);
     if (vr.scene) {
-        GlPanel to = {.texture = vr.panel, .width = w, .height = h, .top = vr.panel_top,
+        GlPanel to = {.width = w, .height = h, .top = vr.panel_top,
                       .focal = vr.panel_focal, .pixels = panel,
                       .needles = vr.box->needles, .needle_colour = palette[0xc0],
                       .switches = vr.box->switches, .horizon = vr.box->horizon,
@@ -584,7 +587,10 @@ static int draw_world(int index, int scene)
 
 static int update_views(void)
 {
-    if (vr.flight) gl_flight_scene_now(vr.flight);
+    if (vr.flight) {
+        gl_flight_scene_now(vr.flight);
+        vr.has_tv = gl_flight_has_scene(vr.flight) && gl_flight_tv(vr.flight, &vr.tv, vr.tv_place, &vr.tv_corner);
+    }
     struct vr_mailbox *box = vr.box;
     if (vr.recenter_requested) {
         vr_center(&vr.seat, vr.views);
@@ -628,6 +634,20 @@ static void quad(GLuint texture, float width, float top, float height, float z)
     glTexCoord2f(1, 0); glVertex3f( width/2, top, z);
     glTexCoord2f(1, 1); glVertex3f( width/2, top-height, z);
     glTexCoord2f(0, 1); glVertex3f(-width/2, top-height, z);
+    glEnd();
+}
+
+/* The small screen of the flat panel, whose pixels are SCALE large. */
+static void draw_tv(float scale)
+{
+    const float n = vr.tv_corner, w = vr.tv_place[2], h = vr.tv_place[3];
+    const float at[8][2] = {{n, 0}, {w-n, 0}, {w, n}, {w, h-n}, {w-n, h}, {n, h}, {0, h-n}, {0, n}};
+    glBindTexture(GL_TEXTURE_2D, vr.tv);
+    glBegin(GL_TRIANGLE_FAN);
+    for (int i = 0; i < 8; ++i) {
+        glTexCoord2f(at[i][0] / w, 1 - at[i][1] / h);
+        glVertex3f((vr.tv_place[0] + at[i][0]) * scale, (vr.panel_top - vr.tv_place[1] - at[i][1]) * scale, .75f);
+    }
     glEnd();
 }
 
@@ -746,6 +766,7 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
     } else if (vr.ready && vr.panel_focal && !(scene && gl_flight_has_cockpit(vr.flight))) {
         float scale = .75f / vr.panel_focal;
         quad(vr.panel, vr.panel_width*scale, vr.panel_top*scale, vr.panel_height*scale, .75f);
+        if (scene && vr.has_tv) draw_tv(scale);
     }
     if (smooth) resolve(width, height);
     /* The window gets its own, flat menu. */

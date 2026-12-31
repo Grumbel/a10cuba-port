@@ -170,6 +170,7 @@ struct GlView {
     GlMesh stream;
     struct SceneGl *scene;      /* scene_gl.c */
     struct HudGl *hud;
+    struct TvGl *tv;
     struct CockpitGl *cockpit;  /* cockpit_gl.c */
     bool cockpit_on, window_cockpit;    /* wanted in the headset, in the window */
     unsigned smooth_fbo, smooth_colour, smooth_depth;   /* with 4 samples */
@@ -178,7 +179,7 @@ struct GlView {
     bool scene_on;
     Vec3 air;                   /* the colour of the distance */
     unsigned rgb_prog;
-    int u_rgb_gain, u_rgb_shift, u_rgb_glow_shift;
+    int u_rgb_glass[3];
     Mesh frame;
     int vcap, tcap;
     GlFns gl;
@@ -233,9 +234,15 @@ int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye);
 /* Show the world of NOW (SDL_GetTicksNS in ms), between the last two messages.
  * After reading one it is as in that message. */
 void scene_gl_time(GlView *v, double now);
-/* From a colour in the open to the same behind the HUD's glass. In what
- * scene_gl_draw has drawn, glowing colours have an alpha of 0.75. */
-void scene_gl_glass(const GlView *v, bool glow, float *gain, float shift[3]);
+/* In columns of a 4x4 matrix, from a colour in the open to the same behind the
+ * HUD's glass. In what scene_gl_draw has drawn, glowing colours have an alpha
+ * of 0.75 and those of lamps of 0.5. */
+enum scene_light { SCENE_PLAIN, SCENE_GLOWING, SCENE_SHINING };
+void scene_gl_glass(const GlView *v, enum scene_light light, float to[16]);
+/* The scene as behind that glass. POINTS is the size of a dot in pixels. */
+void scene_gl_draw_tv(GlView *v, const GlEye *eye, float points);
+/* The time between the last two messages: 0 the one before, 1 the last one. */
+float scene_gl_part(const GlView *v);
 /* In columns of a 4x4 matrix, from what the camera of the last message sees to
  * what it sees at the time that is shown. */
 void scene_gl_turn(const GlView *v, float turn[16]);
@@ -247,9 +254,25 @@ void cockpit_gl_panel(GlView *v, const GlPanel *panel);
 /* Whether there is a panel for the window or for the headset. */
 bool cockpit_gl_ready(const GlView *v, bool window);
 /* Over everything. The rows of SEAT lead from the cockpit to the eye's seat
- * space. The sun is a direction in the cockpit, or 0. */
+ * space. The sun is a direction in the cockpit, or 0. GLASS: with that of the
+ * HUD. */
 void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun, Vec3 gain,
-                     Vec3 shift);
+                     Vec3 shift, bool glass);
+/* The planes from the eye through the edges of that glass, which looks inside.
+ * False without one. */
+bool cockpit_gl_glass(const GlView *v, const GlEye *eye, const float seat[9], float planes[6][3]);
+/* How bright white marks of the panel are: 1 by day. */
+float cockpit_gl_day(const GlView *v);
+/* The small screen of the same message (tv_gl.c). */
+int tv_gl_open(GlView *v);
+void tv_gl_close(GlView *v);
+bool tv_gl_read(GlView *v, const uint32_t *head);
+/* Draw its picture for the present time. Leaves framebuffer 0. */
+void tv_gl_update(GlView *v);
+unsigned tv_gl_texture(const GlView *v);
+/* If it shows the camera: left from the middle of the game's picture, top,
+ * width and height, and what is cut off the corners. */
+bool tv_gl_place(const GlView *v, float place[4], float *corner);
 /* The head-up display of the same message (hud_gl.c). */
 int hud_gl_open(GlView *v);
 void hud_gl_close(GlView *v);

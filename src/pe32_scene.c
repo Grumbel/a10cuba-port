@@ -22,7 +22,12 @@ enum { SKY_COLOUR = 4, SKY_LOW_COLOUR = 6, SKY_LOWEST_COLOUR = 8, SUN_COLOUR = 0
        STARS_COUNT = 0x44, HILLS_COUNT = 0x48, SKY_OBJECT = 0x4a, GROUND_OBJECTS = 0x4e,
        STARS = 0x62, HILLS = 0xb6, GROUND_COLOURS = 0x334, GROUND_LEVEL = 0x33c,
        HAZE_COLOUR = 0x352, PLAIN_SKY = 0x358, IN_CLOUDS = 0x35a, NIGHT = 0x35c,
-       DAYLIGHT = 0x35e, TWILIGHT = 0x370 };
+       DAYLIGHT = 0x35e, TWILIGHT = 0x370, INFRARED = 0x374, BRIGHTNESS = 0x27c };
+/* The small screen. Of the view, of its aircraft, and of the camera that a
+ * selected Maverick has (FUN_1000c540). */
+enum { VIEW_SEAT = 0x17a, VIEW_CORNER = 0x182, SEAT_AIRCRAFT = 0xec, TV_PAGE = 0x4ca, TV_ZOOM = 0x4cb,
+       TV_SLEW = 0x4ce, TV_TEST_STEP = 0xc1b88, TV_TOP = 0xa, TV_LEFT = 0xc, TV_BOTTOM = 0xe,
+       TV_RIGHT = 0x10, TV_PIXMAP = 0x12, PIXMAP_PIXELS = 0x44, PIXMAP_PITCH = 0x48 };
 /* The camera keeps two lists of objects: those with a height, and flat ones
  * on the ground in the order to paint them. */
 enum { SOLID_COUNT = 0xd0, SOLID_LIST = 0xd4, FLAT_COUNT = 0xd8, FLAT_LIST = 0xdc };
@@ -317,7 +322,46 @@ static void read_sky(u8 *image, const u8 *scenario, u32 *head)
     }
 }
 
-void pe32_scene_read(u8 *image, const u8 *view, const u8 *camera, const u8 *pixmap)
+/* As in FUN_10066ec0. */
+static u32 read_damage(const u8 *aircraft)
+{
+    const u8 *gear = pointer(aircraft + 0x2bc);
+    const int broken[DAMAGE_KINDS] = {
+        [DAMAGE_ENGINE_LEFT] = aircraft[0x2c2] & 7, [DAMAGE_ENGINE_RIGHT] = aircraft[0x2d4] & 7,
+        [DAMAGE_SAS] = aircraft[0x180] & 0x40, [DAMAGE_CONTROL] = aircraft[0x180] & 0xf,
+        [DAMAGE_FUEL] = aircraft[0x180] & 0x10, [DAMAGE_GUN] = aircraft[0x180] & 0x20,
+        [DAMAGE_AIRFRAME] = aircraft[0x182] & 0x1c, [DAMAGE_HUD] = aircraft[0x182] & 0x20,
+        [DAMAGE_GEAR] = gear && ((gear[0] | gear[0x46] | gear[0x8c]) & 1)};
+    u32 bits = 0;
+    for (u32 i = 0; i < DAMAGE_KINDS; ++i) if (broken[i]) bits |= 1u << i;
+    return bits;
+}
+
+/* The second window of FUN_10039b90. It shows what the camera sees, too. */
+static void read_tv(const u8 *image, const u8 *view, const u8 *tv, const u8 *pixmap, u32 *head)
+{
+    const u8 *seat = pointer(view + VIEW_SEAT), *aircraft = seat ? pointer(seat + SEAT_AIRCRAFT) : 0;
+    for (u32 i = SCENE_TV; i < SCENE_HEAD; ++i) head[i] = 0;
+    if (!aircraft || aircraft[TV_PAGE] > SCENE_TV_TEST) return;
+    u32 page = aircraft[TV_PAGE], zoom = aircraft[TV_ZOOM];
+    head[SCENE_TV] = page;
+    head[SCENE_TV_STATE] = page == SCENE_TV_TEST ? load16(image + TV_TEST_STEP) : read_damage(aircraft);
+    const u8 *own = tv ? pointer(tv + TV_PIXMAP) : 0;
+    u32 pitch = load16(pixmap + PIXMAP_PITCH);
+    if (page != SCENE_TV_ON || !own || zoom > 4 || !pitch) return;
+    u32 at = load(own + PIXMAP_PIXELS) - load(pixmap + PIXMAP_PIXELS);
+    int top = (int16_t)load16(tv + TV_TOP), left = (int16_t)load16(tv + TV_LEFT);
+    int height = top - (int16_t)load16(tv + TV_BOTTOM), width = (int16_t)load16(tv + TV_RIGHT) - left;
+    if (width <= 0 || height <= 0 || at / pitch > 0x7fff) return;
+    head[SCENE_TV] |= SCENE_TV_CAMERA | zoom << 16;
+    head[SCENE_TV_LEFT] = (u16)left | (u32)top << 16;
+    head[SCENE_TV_SIZE] = (u32)width | (u32)height << 16;
+    head[SCENE_TV_FOCAL] = load16(view + 0x3c) | (u32)load16(view + VIEW_CORNER) << 16;
+    head[SCENE_TV_PLACE] = (u16)(at % pitch - load16(pixmap + 0xc) / 2) | at / pitch << 16;
+    head[SCENE_TV_SLEW] = load(aircraft + TV_SLEW);
+}
+
+void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, const u8 *pixmap)
 {
     const u8 *database = pointer(image + DATABASE), *scenario = pointer(image + SCENARIO);
     /* The host never got the meshes of an unsent message. */
@@ -352,7 +396,7 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *camera, const u8 *pixm
         /* As in FUN_10020ec0. */
         int lit = !(colour[3] & 1) && load16(colour + 4) == load16(image + MAIN_COLOURS);
         head[end++] = (load(colour) & 0xffffff) | (lit ? SCENE_LIT : 0) |
-                     (colour[3] & 1 ? SCENE_GLOW : 0);
+                     (colour[3] & 1 ? SCENE_GLOW : 0) | ((colour[3] & 3) == 1 ? SCENE_LAMP : 0);
     }
     read_sky(image, scenario, head);
     for (u32 flat = 0; flat < 2; ++flat) {
@@ -380,6 +424,9 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *camera, const u8 *pixm
     for (u32 i = 0; i < count; ++i)
         for (u32 k = 0; k < SCENE_OBJECT_WORDS; ++k) head[end++] = objects[i][k];
     end += pe32_hud_write(head, head + end, SCENE_WORD_LIMIT - end, view, pixmap);
+    /* The darker it is the less of the colours is left (FUN_10031cb0). */
+    head[SCENE_INFRARED] = load16(scenario + INFRARED) ? 320u - load16(scenario + BRIGHTNESS) : 0;
+    read_tv(image, view, tv, pixmap, head);
     head[SCENE_COLOURS] = colours;
     head[SCENE_MESHES] = meshes;
     head[SCENE_OBJECTS] = count;
