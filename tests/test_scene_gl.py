@@ -148,7 +148,7 @@ def send_frames():
                         thing(22, SHADOW, -400, -490, 1500, LEVEL)], sun=(0, 1, 0))
     elif bad in ("cliff", "far", "wall"):
         # Upright and as large in the picture, but only the first is land close by.
-        size, away = (28000, 40000) if bad == "far" else (5000, 7000)
+        size, away = (28000, 40000) if bad == "far" else (9000, 12000)
         second = scene([mesh(20, LIT, 0, size=size)], [thing(20, SOLID if bad == "wall" else TERRAIN, 0, 0, away)])
     elif bad == "mark":
         second = second[:-12] + struct.pack("<I", 7) + second[-8:]

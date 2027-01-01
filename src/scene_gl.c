@@ -165,11 +165,11 @@ static const char *SCENE_FS =
     "  float grain = fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(0.06711, 0.00584)))) - 0.5;\n"
     "  return around_sun(c, way, 0.6 + 0.4 * low) + grain / 255.0;\n"
     "}\n"
-    /* Dots that lie on the land, at most one in each square of 13 m, a little darker or
+    /* Dots that lie on the land, at most one in each square of 27 m, a little darker or
      * brighter than it. WAY leads there from the eye. A slope has them as seen from
      * above, and a cliff from the side. */
     "float speck(vec3 way) {\n"
-    "  const float cell = 448.0;\n"
+    "  const float cell = 896.0;\n"
     "  vec3 dx = dFdx(way), dy = dFdy(way), p = spot + way;\n"
     "  vec2 at = p.xz, ax = dx.xz, ay = dy.xz;\n"
     "  if (facing.x > max(facing.y, facing.z)) at = p.zy, ax = dx.zy, ay = dy.zy;\n"
@@ -189,7 +189,7 @@ static const char *SCENE_FS =
     "  vec2 to = off / max(far, 1e-3);\n"
     "  float pixel = max(length(vec2(dot(to, ax), dot(to, ay))), 1e-3);\n"
     "  float cover = clamp((size - far) / pixel + 0.5, 0.0, 1.0) * min(2.0 * size / pixel, 1.0);\n"
-    "  return cover * clear * (dice.w < 0.45 ? -0.16 : dice.w < 0.8 ? 0.14 : 0.0);\n"
+    "  return cover * clear * (dice.w < 0.45 ? -0.22 : dice.w < 0.8 ? 0.19 : 0.0);\n"
     "}\n"
     "void main() {\n"
     "  float grain = 0.0;\n"
@@ -917,7 +917,7 @@ static void use_air(GlView *v)
     for (int i = 0; i < 3; ++i) {
         float aside = 0;
         for (int k = 0; s->eye && k < 3; ++k) aside += s->eye_camera[3 * k + i] * s->eye->offset[k];
-        int32_t around = s->place[i] % (1024 * 448);
+        int32_t around = s->place[i] % (1024 * 896);
         spot[i] = (float)around + s->eye_moved[i] + aside;
         if (i == 1) up = aside;
     }

@@ -586,7 +586,7 @@ have small dots, a little darker or brighter than the face. The game's own scene
 on level ground.
 
 - `speck` in `src/scene_gl.c` reckons them for each pixel: at most one in a square of
-  448 units (13 m), 0.3 to 0.8 m wide, from the place in the world. Nothing is stored, and
+  896 units (27 m), 0.3 to 0.8 m wide, from the place in the world. Nothing is stored, and
   they stay where they are. Cliffs have the squares on their side.
 - They fade between 1200 and 3600 feet from the eye. Far away they are larger, about three
   pixels at 1080 lines, since nothing would be left of them otherwise.
