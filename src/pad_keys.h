@@ -23,6 +23,7 @@ struct pad_keys {
 
     bool lb, rb;
     bool other;                         /* something was pressed with both */
+    unsigned long long both;            /* when both went down */
     unsigned held[GP_BUTTON_COUNT];     /* what each button that is down does */
     unsigned long long again[GP_BUTTON_COUNT];  /* when to repeat it */
     int stick_x, stick_y;

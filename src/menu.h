@@ -83,7 +83,7 @@ enum menu_action menu_key(struct menu *m, enum menu_key key);
 /* Mouse in the menu's 480x360 units. Returns true on an entry. */
 bool menu_point(struct menu *m, int x, int y);
 void menu_draw(struct menu *m);
-/* A line of text at the bottom of an empty picture of the menu's size. */
+/* A line of text, or null, at the bottom of an empty picture of the menu's size. */
 void menu_draw_notice(uint32_t pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE],
                       const char *text);
 /* What a button of the gamepad does with LB and RB (gamepad_map.h), or "". */

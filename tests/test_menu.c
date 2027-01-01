@@ -4,6 +4,7 @@
 #undef NDEBUG
 #include "menu.h"
 #include "gamepad_map.h"
+#include "pad_help.h"
 
 #include <assert.h>
 #include <string.h>
@@ -18,8 +19,33 @@ static void keys(enum menu_key key, int count)
     while (count--) assert(menu_key(&menu, key) == MENU_NOTHING);
 }
 
+/* Help while LB or RB is held: on both sides, with the middle left free. */
+static void test_pad_help(void)
+{
+    static uint32_t picture[2][MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
+    const size_t wide = MENU_WIDTH * MENU_SCALE, size = sizeof picture[0] / sizeof *picture[0];
+    for (int layer = 1; layer < 4; ++layer) {
+        menu_draw_notice(picture[0], NULL);
+        pad_help_draw(picture[0], layer & 1, layer & 2, &pad_labels_xbox);
+        int left = 0, right = 0;
+        for (size_t i = 0; i < size; ++i) {
+            size_t x = i % wide;
+            if (!picture[0][i]) continue;
+            assert(x < wide / 3 || x >= wide - wide / 3);
+            ++*(x < wide / 2 ? &left : &right);
+        }
+        assert(left && right);
+        assert(layer == 1 || memcmp(picture[0], picture[1], sizeof picture[0]));
+        memcpy(picture[1], picture[0], sizeof picture[0]);
+    }
+    menu_draw_notice(picture[0], NULL);
+    pad_help_draw(picture[0], true, true, &pad_labels_sony);
+    assert(memcmp(picture[0], picture[1], sizeof picture[0]));
+}
+
 int main(void)
 {
+    test_pad_help();
     /* The page about the gamepad knows everything it can do. */
     for (int button = 0; button < GP_BUTTON_COUNT; ++button)
         for (int layer = 0; layer < 4; ++layer)

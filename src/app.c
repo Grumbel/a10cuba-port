@@ -3,6 +3,7 @@
 
 #define _GNU_SOURCE
 #include "app.h"
+#include "pad_help.h"
 #include "app_hooks.h"
 
 #include <fcntl.h>
@@ -16,9 +17,13 @@ struct app app = {.mailbox_fd = -1};
 
 static uint32_t side_pixels[2][MENU_SIDE_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
 static bool menu_wanted, told;
+/* Over the flight: a notice and the help for LB and RB. */
 static uint32_t notice_pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
 static unsigned notice_revision = 1u << 31;    /* apart from those of the menu */
 static Uint64 notice_end;
+static char notice_text[96];
+static bool notice_drawn;
+static int help_layer;          /* shown: 1 LB, 2 RB, 3 both, or 0 */
 static char notice[96];         /* first message of the next menu */
 static SDL_Keycode swallowed;   /* the key that closed the menu, until it is up */
 static int stick_x, stick_y;    /* direction the left stick is held in */
@@ -432,6 +437,11 @@ static void draw_over_mirror(void)
     app.snapshot = NULL;
 }
 
+static bool shows_over_flight(void)
+{
+    return help_layer || SDL_GetTicks() < notice_end;
+}
+
 void app_headset_frame(SDL_Renderer *dialog)
 {
     static int worn = -1;
@@ -457,7 +467,7 @@ void app_headset_frame(SDL_Renderer *dialog)
         picture.revision[VR_MENU_LEFT] = picture.revision[VR_MENU_RIGHT] = 1;
         picture.menu[VR_MENU_LEFT] = side_pixels[0];
         picture.menu[VR_MENU_RIGHT] = side_pixels[1];
-    } else if (!dialog && SDL_GetTicks() < notice_end) {
+    } else if (!dialog && shows_over_flight()) {
         picture.menu[VR_MENU] = notice_pixels;
         picture.revision[VR_MENU] = notice_revision;
     }
@@ -495,11 +505,46 @@ static SDL_FRect menu_place(void)
                        MENU_WIDTH * scale, MENU_HEIGHT * scale};
 }
 
+static const struct pad_labels *pad_labels(void)
+{
+    switch (pads[0] ? SDL_GetGamepadType(pads[0]) : SDL_GAMEPAD_TYPE_STANDARD) {
+    case SDL_GAMEPAD_TYPE_PS3: case SDL_GAMEPAD_TYPE_PS4: case SDL_GAMEPAD_TYPE_PS5:
+        return &pad_labels_sony;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+        return &pad_labels_nintendo;
+    default:
+        return &pad_labels_xbox;
+    }
+}
+
+static void draw_over_flight(void)
+{
+    notice_drawn = SDL_GetTicks() < notice_end;
+    menu_draw_notice(notice_pixels, notice_drawn ? notice_text : NULL);
+    if (help_layer) pad_help_draw(notice_pixels, help_layer & 1, help_layer & 2, pad_labels());
+    ++notice_revision;
+}
+
 void app_notice(const char *text)
 {
-    menu_draw_notice(notice_pixels, text);
-    ++notice_revision;
+    SDL_strlcpy(notice_text, text, sizeof notice_text);
     notice_end = SDL_GetTicks() + 2000;
+    draw_over_flight();
+}
+
+void app_pad_help(bool lb, bool rb)
+{
+    enum { DELAY = 250 };       /* who knows the button does not need it */
+    static Uint64 since;
+    Uint64 now = SDL_GetTicks();
+    int layer = app.settings.now[SET_PAD_HELP] ? lb | rb << 1 : 0;
+    if (!layer) since = 0;
+    else if (!since) since = now;
+    if (layer && now - since < DELAY) layer = 0;
+    if (layer == help_layer && !(layer && notice_drawn && now >= notice_end)) return;
+    help_layer = layer;
+    draw_over_flight();
 }
 
 int app_overlays(GlOverlay out[3])
@@ -508,7 +553,7 @@ int app_overlays(GlOverlay out[3])
     if (!app.menu.depth) {
         out[0] = (GlOverlay){notice_pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,
                              notice_revision, at};
-        return SDL_GetTicks() < notice_end;
+        return shows_over_flight();
     }
     float side = at.w * MENU_SIDE_WIDTH / MENU_WIDTH;
     out[0] = (GlOverlay){app.menu.pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,

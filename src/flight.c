@@ -401,6 +401,7 @@ static void release_all(void)
         run.held[vk] = false;
     }
     pad_keys_release(&run.pad.keys);
+    app_pad_help(false, false);
 }
 
 static void pad_key(unsigned vk, bool down)
@@ -1334,6 +1335,7 @@ static bool loop(void)
         if (app.request != APP_GO_ON) continue;
         sync_options();
         pad_keys_tick(&run.pad.keys, SDL_GetTicks());
+        app_pad_help(run.pad.keys.lb, run.pad.keys.rb);
         move_audio();
         app_headset_frame(NULL);
         /* Swapping waits for the monitor. Without that, 250 pictures in a
@@ -1407,6 +1409,7 @@ bool flight_run(const struct flight_options *options, int *mission)
         pad_refresh(&run.pad);
         ok = loop();
         app_hooks.free_stick = false;
+        app_pad_help(false, false);
         app.menu_opened = NULL;
         app.redraw = NULL;
         app.menu.flying = app.menu.can_map = app.menu.viewing = false;

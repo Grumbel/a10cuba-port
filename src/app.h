@@ -75,6 +75,8 @@ bool app_has_script(void);
 
 /* Show a line of text for a moment, over the flight. */
 void app_notice(const char *text);
+/* Whether LB and RB are held, all the time during the flight. */
+void app_pad_help(bool lb, bool rb);
 /* Open the port's menu if it was asked for. For the flight's loop. */
 void app_run_menu(void);
 /* Open it at the next app_run_menu. */

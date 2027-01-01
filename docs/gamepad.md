@@ -35,8 +35,13 @@ letting go of LB or RB first changes nothing.
 | Back | [live map](tactical-map.md#during-a-mission) | panel on or off | no station | **eject** |
 | Start | [menu](menu.md) | menu | menu | menu |
 
-- **Next view:** hold RB and tap LB (or the other way around): cockpit, panel,
+- **Next view:** hold RB and briefly tap LB (or the other way around): cockpit, panel,
   chase, friendly, enemy, tower, weapon.
+- **Help:** while LB or RB is held for a moment, the flight shows what each
+  button does with it, with the symbols of the connected gamepad (Xbox,
+  PlayStation or Nintendo). "Help while LB or RB is held" under Controls in the
+  [menu](menu.md) turns it off (`gamepad-help = 0` in the config file). It is
+  drawn by `src/pad_help.c`, also in the headset.
 - The left stick is pitch and roll.
 - The right stick keeps what it does until it returns to the centre. Pressing
   RB during a turn does not let go of throttle and rudder.

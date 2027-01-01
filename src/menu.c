@@ -19,7 +19,7 @@ enum {
 static const float ITEM_SIZE = 13, STATE_SIZE = 11.5f, TEXT_SIZE = 10.5f, SIDE_SIZE = 10;
 /* Where the columns of a page of text begin. */
 static const int key_columns[] = {0, 90, 0, 0, 0}, pad_columns[] = {0, 62, 144, 226, 306},
-                 side_columns[] = {0, 72, 0, 0, 0}, side_pad_columns[] = {0, 48, 136, 0, 0};
+                 side_columns[] = {0, 72, 0, 0, 0}, side_pad_columns[] = {0, 60, 144, 0, 0};
 
 /* 0xAABBGGRR */
 static const uint32_t panel_color = 0xf0202818, title_color = 0xff2c5c34,
@@ -214,6 +214,7 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
         page->title = "Controls";
         add_page(page, "Keyboard and mouse...", PAGE_KEYBOARD);
         add_page(page, "Gamepad...", PAGE_GAMEPAD);
+        add_setting(m, page, "Help while LB or RB is held", SET_PAD_HELP, 1, 0, 1, off_on);
         snprintf(add(page, "Connected gamepad")->value, 40, "%.39s",
                  m->gamepad[0] ? m->gamepad : "none");
         break;
@@ -504,8 +505,9 @@ void menu_draw_notice(uint32_t pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * ME
                       const char *text)
 {
     struct canvas out = {pixels, MENU_WIDTH};
-    int width = (int)font_width(FONT_PLAIN, ITEM_SIZE, text) + 24, x = (MENU_WIDTH - width) / 2;
     memset(pixels, 0, MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE * sizeof *pixels);
+    if (!text) return;
+    int width = (int)font_width(FONT_PLAIN, ITEM_SIZE, text) + 24, x = (MENU_WIDTH - width) / 2;
     fill(out, x, MENU_HEIGHT - 2 * LINE, width, LINE, panel_color);
     print(out, (float)x + 12, MENU_HEIGHT - 1.5f * LINE, ITEM_SIZE, FONT_PLAIN, text, white);
 }

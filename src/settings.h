@@ -14,6 +14,7 @@ enum setting {
     SET_COCKPIT,            /* in the window. 0: the game's, 1: cockpit_gl.c */
     SET_SHADOWS,            /* of everything, with the new renderer */
     SET_VOLUME, SET_MUTE,
+    SET_PAD_HELP,           /* while LB or RB is held */
     SET_VR_MIRROR,          /* enum vr_mirror */
     SET_VR_SCREEN,          /* percent */
     SET_VR_SMOOTH,          /* edges, with the new renderer */

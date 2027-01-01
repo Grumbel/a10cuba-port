@@ -120,6 +120,8 @@ static void test_steps(void)
     /* Hold one, tap the other. */
     down(GP_RB); tap(GP_LB); expect_soon("+32 -32 "); tap(GP_LB); expect_soon("+33 -33 ");
     down(GP_LB); tap(GP_B); up(GP_LB); up(GP_RB); expect_soon("+42 -42 ");
+    /* Holding both to read the help is no tap. */
+    down(GP_LB); down(GP_RB); later(400); up(GP_RB); up(GP_LB); expect_soon("");
     pad_keys_typed(&pad, '7');
     down(GP_LB); tap(GP_RB); up(GP_LB); expect_soon("+31 -31 ");
     /* Stations without weapons are left out, around the end as well. */

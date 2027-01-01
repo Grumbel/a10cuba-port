@@ -21,6 +21,7 @@ static const struct {
     [SET_SHADOWS] = {"shadows", 1, 0, 1},
     [SET_VOLUME] = {"master-volume", 100, 0, 100},
     [SET_MUTE] = {"mute", 0, 0, 1},
+    [SET_PAD_HELP] = {"gamepad-help", 1, 0, 1},
     [SET_VR_MIRROR] = {"vr-mirror", 0, 0, 3},
     [SET_VR_SCREEN] = {"vr-screen-size", 100, 50, 200},
     [SET_VR_SMOOTH] = {"vr-smooth-edges", 1, 0, 1},

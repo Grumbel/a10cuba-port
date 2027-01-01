@@ -9,7 +9,7 @@
 enum {
     SHIFT_KEY = 0x10, ALT_KEY = 0x12,
     APART = 50,                         /* milliseconds, more than a step takes */
-    DELAY = 400, REPEAT = 100,
+    DELAY = 400, REPEAT = 100, TAP = 300,
     NOTHING = GP_ACTION | 0xfff,        /* held, but the layer has no use for it */
     CENTRE = 8000, PRESSED = 16000, LET_GO = 12000, VIEWS = 7
 };
@@ -138,9 +138,12 @@ void pad_keys_press(struct pad_keys *p, int button, bool down)
         bool both = p->lb && p->rb;
         if (*held == down) return;
         *held = down;
-        if (p->lb && p->rb) p->other = false;
-        /* A tap on one while the other is held. */
-        else if (both && !p->other) next_view(p);
+        if (p->lb && p->rb) {
+            p->other = false;
+            p->both = p->now;
+        } else if (both && !p->other && p->now - p->both < TAP) {
+            next_view(p);       /* a tap on one while the other is held */
+        }
         return;
     }
     press(p, button, down, p->lb, p->rb);
