@@ -64,7 +64,7 @@ typedef struct {
     int needle_count;
     uint32_t needle_colour;
     const short *switches;      /* VR_SWITCHES of them */
-    const short *horizon;       /* 4, as in vr_protocol.h */
+    const short *horizon;       /* VR_HORIZON of them */
     const short *controls;      /* VR_CONTROLS of them */
     const struct vr_lamps *lamps;
     const struct vr_contact *contacts;          /* VR_CONTACTS of them */

@@ -708,7 +708,7 @@ struct panel {
     bool fresh;                 /* it came with the next frame */
     bool glass;
     struct vr_needle needles[VR_NEEDLES];
-    short switches[VR_SWITCHES], horizon[4], controls[VR_CONTROLS];
+    short switches[VR_SWITCHES], horizon[VR_HORIZON], controls[VR_CONTROLS];
     struct vr_lamps lamps;
     struct vr_contact contacts[VR_CONTACTS];
     int drums[VR_DRUMS];

@@ -43,6 +43,9 @@ static const u32 LINES[] = {0x4cc46, 0x4ccad, 0x4ceb4, 0x4d132, 0x4d39e}, PLACES
 enum { LAMP_CLASS = 0x9b7b8, STATE = 8 };
 /* The ball of the horizon, and what it was last drawn for. */
 enum { BALL = 0x13aa, BALL_ART = 0x12, BALL_PITCH = 0x2a, BALL_ROLL = 0x2c };
+/* What the forces did to the speed of the aircraft in the last step, without
+ * gravity, which is of the WORLD. At rest the game leaves that as it was. */
+enum { AXIS_RIGHT = 0x12, AXIS_UP = 0x18, GAINED = 0x142, GRAVITY = 0x2cc, MOTION = 0xc4, AT_REST = 1 };
 /* Counters: the height in tenths, the call that gives the fuel gauge its total,
  * and shorts of the aircraft, the last one a byte, in the order of vr_protocol.h. */
 enum { HEIGHT = 0x28, FUEL_CALL = 0xd698, FUEL = 0x4e730 };
@@ -78,6 +81,7 @@ static struct {
     u32 origin, pitch;
     struct vr_contact contacts[VR_CONTACTS];
     short heading;              /* to the left */
+    short force[2];             /* to the right and up */
     /* The game must not find out. Everything that an update writes to is a
      * copy, except for the few globals that are put back. */
     u8 panel[PANEL_BYTES + 2], screen[SCREEN_BYTES], cockpit_copy[COCKPIT_BYTES],
@@ -376,6 +380,25 @@ static void get_contacts(struct vr_contact *to)
     }
 }
 
+/* Along an axis of the aircraft, in sixteenths: gravity is only about 51. */
+static short along(const u8 *axis, const int force[3])
+{
+    int sum = 0;
+    for (int i = 0; i < 3; ++i) sum += load16(axis + 2 * i) * force[i];
+    sum >>= 10;
+    return (short)(sum > 32767 ? 32767 : sum < -32767 ? -32767 : sum);
+}
+
+/* The wings, the engines or the ground carry the pilot, gravity does not. */
+static void get_force(const u8 *aircraft)
+{
+    const u8 *world = (const u8 *)load(whole.image + WORLD);
+    int force[3] = {0, load16(world + GRAVITY), 0};
+    for (int i = 0; i < 3 && (aircraft[MOTION] & 3) != AT_REST; ++i) force[i] += load16(aircraft + GAINED + 2 * i);
+    whole.force[0] = along(aircraft + AXIS_RIGHT, force);
+    whole.force[1] = along(aircraft + AXIS_UP, force);
+}
+
 void pe32_panel_after(const u8 *panel, int wanted, int hide)
 {
     typedef void (__attribute__((fastcall)) *method)(u8 *);
@@ -415,6 +438,7 @@ void pe32_panel_after(const u8 *panel, int wanted, int hide)
     whole.down = lower ? load16(centres + 6) - load16(centres + 2) : 0;
     short nose, roll;
     ((finder)(image + ANGLES))(aircraft_of(panel) + ATTITUDE, &nose, &whole.heading, &roll);
+    get_force(aircraft_of(panel));
     get_contacts(whole.contacts);
     whole.fresh = 1;
 }
@@ -471,10 +495,12 @@ int pe32_panel_get(struct pe32_panel_view *view)
     }
     get_lamps(&view->lamps);
     copy((u8 *)view->contacts, (const u8 *)whole.contacts, sizeof view->contacts);
-    view->horizon[0] = load(whole.panel + BALL + BALL_ART) != 0;
-    view->horizon[1] = (short)load16(whole.panel + BALL + BALL_PITCH);
-    view->horizon[2] = (short)load16(whole.panel + BALL + BALL_ROLL);
-    view->horizon[3] = (short)-whole.heading;
+    view->horizon[HORIZON_KNOWN] = load(whole.panel + BALL + BALL_ART) != 0;
+    view->horizon[HORIZON_PITCH] = (short)load16(whole.panel + BALL + BALL_PITCH);
+    view->horizon[HORIZON_ROLL] = (short)load16(whole.panel + BALL + BALL_ROLL);
+    view->horizon[HORIZON_COMPASS] = (short)-whole.heading;
+    view->horizon[HORIZON_RIGHT] = whole.force[0];
+    view->horizon[HORIZON_UP] = whole.force[1];
     int height = (int)load(whole.aircraft + HEIGHT) % 1000000;
     view->drums[DRUM_ALTITUDE] = height < 0 ? height + 1000000 : height;
     view->drums[DRUM_FUEL] = needles.fuel;

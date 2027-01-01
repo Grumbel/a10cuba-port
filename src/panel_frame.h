@@ -17,8 +17,8 @@ enum { PANEL_COLUMNS, PANEL_ROWS,       /* of the art for this size of the scree
                          * view in this frame. The panel stays where it is */
        PANEL_GLASS,     /* whether the HUD has its glass */
        PANEL_SWITCHES,  /* shorts */
-       PANEL_HORIZON = PANEL_SWITCHES + VR_SWITCHES / 2,    /* 4 shorts */
-       PANEL_DRUMS = PANEL_HORIZON + 2,
+       PANEL_HORIZON = PANEL_SWITCHES + VR_SWITCHES / 2,    /* shorts */
+       PANEL_DRUMS = PANEL_HORIZON + VR_HORIZON / 2,
        PANEL_CONTROLS = PANEL_DRUMS + VR_DRUMS,             /* shorts */
        PANEL_LAMPS = PANEL_CONTROLS + VR_CONTROLS / 2,      /* struct vr_lamps */
        PANEL_CONTACTS = PANEL_LAMPS + sizeof(struct vr_lamps) / 4,      /* struct vr_contact */

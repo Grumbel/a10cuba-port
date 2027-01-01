@@ -1078,6 +1078,14 @@ the look of the game: brown frames, grey panels, white knobs.
   360°). As in the game (0x77940, 0x78b40) 45° of pitch are the radius of the
   ball, there is a mark every 10°, and the ring around it only rolls. Sky and
   ground are the colours 0xe0 and 0xe4. The airplane stands before it.
+* The ball below the horizon is only part of the art in the game. Ours shows slip
+  (`take_slip`). The physics of the aircraft (0x98c0) keep what the last step
+  added to its speed at +0x142, three shorts in the axes of the world, less
+  gravity (+0x2cc of the world at 0xbe5f8, about 51). With gravity added again
+  that is the force that the pilot feels. The runner sends its parts to the right
+  (axis at +0x12) and up (+0x18), times 16. Full pedal gives about 12°, the end
+  of the tube; a turn without pedals stays below 3°. At rest (+0xc4 & 3 is 1)
+  the game does not update the shorts, so only gravity counts.
 * The counters are drums with digits of our own (`WINDOWS`, `DIGITS`). They
   roll between two steps of the game, each while the one to its right goes from
   9 to 0. The values are from the aircraft: height at +0x28 in tenths, rounds

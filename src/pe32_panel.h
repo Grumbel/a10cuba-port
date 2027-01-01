@@ -27,7 +27,7 @@ struct pe32_panel_view {
     int glass;                  /* whether the HUD has its glass */
     int needle_count;
     const struct vr_needle *needles;
-    short switches[VR_SWITCHES], horizon[4];
+    short switches[VR_SWITCHES], horizon[VR_HORIZON];
     int drums[VR_DRUMS];
     short controls[VR_CONTROLS];
     struct vr_lamps lamps;

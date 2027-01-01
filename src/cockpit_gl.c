@@ -51,6 +51,7 @@ struct CockpitGl {
     /* The horizon turns as the needles do. Radians. */
     bool horizon;
     float pitch, roll, pitch_by, roll_by, heading, heading_by;
+    float slip, slip_by;        /* -1 to 1, to the right */
     Vec3 sky, ground;
     /* Lamps, buttons and labels: made again when one of them changes. */
     unsigned lamp_vbo;
@@ -764,6 +765,8 @@ static const struct { float x, y, r; int flutes; } GRIPS[] = {
 };
 /* The horizon: middle, radius of the ball and of the ring around it. */
 static const float HORIZON[4] = {589, 730.5f, 62, 80};
+/* So far the ball below it goes to each side. */
+static const float SLIP_WAY = 21.5f;
 /* Levers and knobs that turn. An angle is 0 for up and turns to the
  * right. FIRST is that of position 0. */
 static const struct control {
@@ -1472,8 +1475,7 @@ static void add_beam(Verts *to, const Panel *p, int side)
     }
 }
 
-/* The light ring around the horizon, and the ball below it that shows slip. It
- * does not move in the game. */
+/* The light ring around the horizon, and the tube below it. */
 static void add_horizon_trim(Verts *to, const Panel *p)
 {
     enum { SIDES = 80 };
@@ -1492,13 +1494,20 @@ static void add_horizon_trim(Verts *to, const Panel *p)
         memcpy(last, now, sizeof last);
     }
     add_strip(to, p, (Rect){559, 832, 619, 849}, base, 0.45f);
+}
+
+/* The ball in the tube shows slip, from -1 to 1 for its ends. It does not move
+ * in the game. */
+static void add_slip_ball(Verts *to, const Panel *p, float slip)
+{
+    const float x = HORIZON[0] + SLIP_WAY * slip;
     Vert before[4];
     for (int i = 0; i <= 24; ++i) {
         float t = 2 * SDL_PI_F * (float)i / 24;
         Vert now[4];
         for (int k = 0; k < 4; ++k) {
             float up = (float)k / 3 * SDL_PI_F / 2, r = 7.5f * cosf(up), light = 0.07f + 0.16f * sinf(up) - 0.06f * cosf(up) * sinf(t);
-            now[k] = own_vert(p, x + r * cosf(t), 840.5f + r * sinf(t), base + 0.0004f + 0.0035f * sinf(up), light);
+            now[k] = own_vert(p, x + r * cosf(t), 840.5f + r * sinf(t), 0.0026f + 0.0035f * sinf(up), light);
         }
         for (int k = 0; i && k < 3; ++k) put_quad(to, before[k], now[k], now[k + 1], before[k + 1]);
         memcpy(before, now, sizeof before);
@@ -1687,10 +1696,25 @@ static void take_drums(struct CockpitGl *c, const GlPanel *panel)
     c->counted = panel->drums != NULL;
 }
 
+/* The ball rolls to where the force that carries the airplane comes from: to the
+ * right if that pushes to the left. In the liquid it takes a while. */
+static void take_slip(struct CockpitGl *c, const GlPanel *panel)
+{
+    /* The end of the tube is at 12 degrees, about what a full pedal gives. With
+     * less than a quarter of gravity the ball would only jump about. */
+    const float end = 0.21f, least = 204, pace = 0.25f;
+    float to = -(float)panel->horizon[HORIZON_RIGHT] / SDL_max((float)panel->horizon[HORIZON_UP], least) / end;
+    float at = c->slip + turned(c) * c->slip_by, by = pace * (SDL_clamp(to, -1.0f, 1.0f) - at);
+    if (!c->horizon) at = SDL_clamp(to, -1.0f, 1.0f), by = 0;
+    c->slip = panel->still ? at + by : at;
+    c->slip_by = panel->still ? 0 : by;
+}
+
 static void take_horizon(struct CockpitGl *c, const GlPanel *panel)
 {
     bool known = panel->horizon && panel->horizon[0];
     if (known) {
+        take_slip(c, panel);
         const float unit_angle = 2 * SDL_PI_F / 65536;
         float part = turned(c), pitch = (float)panel->horizon[1] * unit_angle;
         float roll = (float)panel->horizon[2] * unit_angle;
@@ -2840,6 +2864,7 @@ static void draw_needles(GlView *v)
     draw_held(v, held, side, back);
     add_boot(&to, side, back);
     if (c->horizon) add_horizon(&to, &p, c);
+    add_slip_ball(&to, &p, c->horizon ? SDL_clamp(c->slip + part * c->slip_by, -1.0f, 1.0f) : 0);
     if (c->horizon) add_compass(&to, &p, c->heading + part * c->heading_by, c->needle_colour.x);
     if (c->counted) add_counters(&to, &p, c);
     add_contacts(&to, &p, c, part);

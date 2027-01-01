@@ -520,6 +520,45 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(seen, {False, True})
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_slip_in_the_window(self):
+        """The ball below the horizon goes away from the pedal that is down."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            hosts, paths = [], []
+            # The A key ends the autopilot. The fifth byte of the input is the
+            # rudder, to the left.
+            for name, rudder in (("left", 0x7f), ("right", 0x81)):
+                flight, script = Path(directory, f"{name}.a10replay"), Path(directory, name)
+                words = [(0, 34, 1, 0, 0), (1, 32, 0, 0, 0), (16, 32, 0, 0, 0x1410000),
+                         (18, 32, 0, 0, 0x410000), (40, 32, 0, rudder, 0)]
+                flight.write_bytes(b"A-10 Cuba replay 1\ntitle Slip\nmission 2\nwhen 1\nsteps 200\njoystick 1\n"
+                                   b"planned 0\nresult 0\nscreen 1920x1440\n"
+                                   b"weapons 1,6,3,9,15,0,15,9,3,6,1,1350\n\n" +
+                                   b"".join(struct.pack("<5I", *w) for w in words))
+                paths.append([Path(directory, f"{name}{i}.bmp") for i in range(2)])
+                script.write_text(f"wait 35\nsnapshot {paths[-1][0]}\nwait 50\nsnapshot {paths[-1][1]}\n"
+                                  "wait 2\nquit\n")
+                hosts.append(subprocess.Popen(
+                    [HOST, "--runner", RUNNER, "--game-dir", GAME, "--replay", flight, "--new-renderer",
+                     "--cockpit-3d", "--screen", "1920x1440", "--script", script],
+                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            for host in hosts:
+                self.assertEqual(host.wait(60), 0)
+
+            def ball(path):
+                """How far it is to the right of the middle of its tube."""
+                get = picture(path)[1]
+                dark = [x for x in range(930, 1032) if max(get(x, 1395)) < 75]
+                self.assertGreater(len(dark), 12)
+                return sum(dark) / len(dark) - 981
+            (before, left), (also_before, right) = [[ball(p) for p in row] for row in paths]
+        self.assertAlmostEqual(before, 0, delta=6)
+        self.assertAlmostEqual(also_before, 0, delta=6)
+        self.assertGreater(left, 12)
+        self.assertLess(right, -12)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_low_head(self):
         """The canopy of the game's A-10 is in the way of the eyes there."""
         with tempfile.TemporaryDirectory() as directory:
