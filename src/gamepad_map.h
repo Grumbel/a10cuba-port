@@ -29,6 +29,7 @@ enum {
     GP_SHIFT = 0x100,           /* together with this key, as a short press */
     GP_ALT = 0x200,
     GP_REPEAT = 0x400,          /* again and again while the button is held */
+    GP_HOLD = 0x800,            /* with GP_SHIFT or GP_ALT: only these are short */
     GP_ACTION = 0x1000,
     GP_LIVE_MAP = GP_ACTION, GP_NEXT_VIEW, GP_REAR_VIEW,
     GP_LAST_STATION, GP_NEXT_STATION, GP_NEXT_RELEASE
@@ -60,7 +61,7 @@ static inline unsigned gamepad_action(int button, int lb, int rb)
             [GP_BACK] = 0x7b, [GP_LSTICK] = '1', [GP_RSTICK] = GP_REAR_VIEW,
             [GP_DUP] = 'H', [GP_DDOWN] = 'W',
             [GP_DLEFT] = GP_LAST_STATION, [GP_DRIGHT] = GP_NEXT_STATION,
-            [GP_LT] = GP_SHIFT | 0x28, [GP_RT] = GP_SHIFT | 0x26,
+            [GP_LT] = GP_HOLD | GP_SHIFT | 0x28, [GP_RT] = GP_HOLD | GP_SHIFT | 0x26,
             [GP_SUP] = 0x26, [GP_SDOWN] = 0x28, [GP_SLEFT] = 0x25, [GP_SRIGHT] = 0x27,
         }, {
             [GP_A] = 0x6a, [GP_B] = 'B', [GP_X] = GP_ALT | 'H', [GP_Y] = GP_ALT | 'J',

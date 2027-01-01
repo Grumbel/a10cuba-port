@@ -20,8 +20,9 @@
  * database (docs/mission-format.md); hidden ones are left out. Those with
  * SCENE_ON_FACE lie on the last face without it.
  *
- * Object: {slot | kind << 16, 9 shorts and a zero, x, y, z, identity}. The
- * identity is the same in the next message, never 0. The shorts are
+ * Object: {slot | kind << 16, 10 shorts, x, y, z, identity}. The last short is
+ * 1 + the number of the solid object that this one is a part of, or 0. The
+ * identity is the same in the next message, never 0. The first 9 shorts are
  * the local axes X, Y, Z in the world (Q14), the position is relative to the
  * camera. Flat and shadow objects are in the order to paint them.
  * The canopy is upright and has a camera of its own at zero, whose rows are in
@@ -55,7 +56,7 @@
  * (0x10000 is all round), which turn them around x, y and move them down by
  * pitch * scale / 0x10000 pixels before that. The game rounds this way down: bits
  * 8 to 15 of the first word are what is missing, in 256ths of a pixel. */
-#define SCENE_FRAME 0xa10f000du
+#define SCENE_FRAME 0xa10f000eu
 
 enum {
     SCENE_CAMERA,                   /* rows of the matrix from world to eye, like an object's axes */

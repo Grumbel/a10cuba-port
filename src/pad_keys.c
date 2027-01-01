@@ -51,6 +51,14 @@ static void type_with(struct pad_keys *p, unsigned modifier, unsigned vk)
     step(p, modifier, false);
 }
 
+/* The game looks at the modifier only when the key goes down. */
+static void hold_with(struct pad_keys *p, unsigned modifier, unsigned vk)
+{
+    step(p, modifier, true);
+    step(p, vk, true);
+    step(p, modifier, false);
+}
+
 static void next_view(struct pad_keys *p)
 {
     p->view = (p->view ? p->view : 1) % VIEWS + 1;
@@ -102,7 +110,7 @@ static void begin(struct pad_keys *p, unsigned action)
     default: break;
     }
     if (action & (GP_SHIFT | GP_ALT)) {
-        type_with(p, action & GP_ALT ? ALT_KEY : SHIFT_KEY, vk);
+        (action & GP_HOLD ? hold_with : type_with)(p, action & GP_ALT ? ALT_KEY : SHIFT_KEY, vk);
         return;
     }
     pad_keys_typed(p, vk);
@@ -111,7 +119,7 @@ static void begin(struct pad_keys *p, unsigned action)
 
 static bool is_held_key(unsigned action)
 {
-    return action && !(action & (GP_SHIFT | GP_ALT | GP_ACTION));
+    return action && !(action & GP_ACTION) && (action & GP_HOLD || !(action & (GP_SHIFT | GP_ALT)));
 }
 
 static void press(struct pad_keys *p, int button, bool down, bool lb, bool rb)

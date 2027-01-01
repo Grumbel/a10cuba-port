@@ -31,7 +31,12 @@ typedef struct {
     float old_axes[9], old_place[3];    /* a step before, also to the last camera */
     int own;                    /* SCENE_OWN or SCENE_OWN_LOAD */
     bool unseen;                /* only its shadow is to be drawn */
-    struct scene_rigid rigid;   /* of those, from the eye in the space of the aircraft */
+    int whole;                  /* the object it is a part of, or -1 */
+    /* Of a part in the space of its whole, now and a step ago. Of the own aircraft
+     * from its seat, from the eye in its own space. */
+    struct scene_rigid rigid, old_rigid;
+    struct scene_track track;   /* of all others, and what to add to the place */
+    float fix[3], old_fix[3];
 } SceneObject;
 
 struct SceneGl {
@@ -48,7 +53,8 @@ struct SceneGl {
     SceneMesh meshes[SCENE_SLOTS];
     SceneObject *objects, *before;      /* of the last two messages */
     int count, count_before;
-    int hull;                   /* the object with SCENE_OWN, or -1 */
+    int seat;                   /* the object with SCENE_OWN, or -1 */
+    bool inside;                /* a view from the seat */
     unsigned sky_vbo;
     int sky_verts, sun_verts, ground_verts;     /* one after the other */
     Vec3 air, blue, hill_air;   /* what distant things fade to, and near ones */
@@ -553,38 +559,44 @@ static bool read_sky(GlView *v, const uint32_t *words)
     return true;
 }
 
-/* The own aircraft and its load, from the axes and rounded places of this step. */
-static void read_own(struct SceneGl *s, bool jump)
+/* Parts do not move on what they belong to, nor does the own aircraft around its
+ * seat: only rounded places make it look so. */
+static void read_rigid(SceneObject *o, const SceneObject *old, const SceneObject *whole)
 {
     static const float upright[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-    s->hull = -1;
-    for (int i = 0; i < s->count; ++i) if (s->objects[i].own == SCENE_OWN) s->hull = i;
-    if (s->hull < 0) return;
-    SceneObject *hull = &s->objects[s->hull];
-    if (jump) memcpy(hull->old_axes, hull->axes, sizeof hull->axes);
-    for (int i = 0; i < s->count; ++i) {
-        SceneObject *o = &s->objects[i];
-        if (!o->own) continue;
-        for (int k = 0; k < s->count_before; ++k) {
-            const SceneObject *old = &s->before[k];
-            if (old->own == o->own && old->identity == o->identity) o->rigid = old->rigid;
-        }
-        float to[3], place[3], axes[9];
-        for (int k = 0; k < 3; ++k) {
-            to[k] = o->place[k];
-            if (o == hull) continue;
-            /* FUN_100446b0 cuts off what is behind the point. */
-            to[k] -= hull->place[k];
-            to[k] += to[k] > 0 ? 0.5f : to[k] < 0 ? -0.5f : 0;
-        }
-        for (int k = 0; k < 3; ++k) {
-            const float *a = hull->axes + 3 * k;
-            place[k] = a[0] * to[0] + a[1] * to[1] + a[2] * to[2];
-        }
-        if (o == hull) memcpy(axes, upright, sizeof axes);
-        else scene_axes_in(hull->axes, o->axes, axes);
-        scene_rigid_add(&o->rigid, place, axes);
+    float to[3], place[3], axes[9];
+    const float *space = whole ? whole->axes : o->axes;
+    if (old) o->rigid = old->rigid;
+    for (int k = 0; k < 3; ++k) {
+        to[k] = o->place[k];
+        if (!whole) continue;
+        /* FUN_100446b0 cuts off what is behind the point. */
+        to[k] -= whole->place[k];
+        to[k] += to[k] > 0 ? 0.5f : to[k] < 0 ? -0.5f : 0;
     }
+    for (int k = 0; k < 3; ++k) {
+        const float *a = space + 3 * k;
+        place[k] = a[0] * to[0] + a[1] * to[1] + a[2] * to[2];
+    }
+    if (whole) scene_axes_in(space, o->axes, axes);
+    else memcpy(axes, upright, sizeof axes);
+    scene_rigid_add(&o->rigid, place, axes);
+    /* Flaps and wheels do move. */
+    o->old_rigid = old && !scene_turned_far(old->rigid.axes, o->rigid.axes, 0.5f) ? old->rigid : o->rigid;
+}
+
+static void read_track(const struct SceneGl *s, SceneObject *o, const SceneObject *old)
+{
+    float seen[3], fix[3];
+    if (old) o->track = old->track;
+    for (int i = 0; i < 3; ++i) {
+        const float *c = s->camera + 3 * i;
+        seen[i] = c[0] * o->place[0] + c[1] * o->place[1] + c[2] * o->place[2];
+    }
+    scene_track_add(&o->track, seen, fix);
+    for (int i = 0; i < 3; ++i)
+        o->fix[i] = s->camera[i] * fix[0] + s->camera[3 + i] * fix[1] + s->camera[6 + i] * fix[2];
+    memcpy(o->old_fix, old ? old->fix : o->fix, sizeof o->fix);
 }
 
 /* The camera and what it saw a step before. */
@@ -592,19 +604,27 @@ static void read_motion(struct SceneGl *s, const uint32_t *words)
 {
     static uint32_t index[2 * SCENE_WORD_LIMIT / SCENE_OBJECT_WORDS];
     const unsigned size = sizeof index / sizeof *index;
-    float bend = 0;
+    float bend[3];
     const float *step = s->step;
     memcpy(s->old_camera, s->camera, sizeof s->camera);
     read_axes(words + SCENE_CAMERA, s->camera);
     for (int i = 0; i < 3; ++i) {
         int32_t place = (int32_t)words[SCENE_PLACE + i];
         float way = (float)((int64_t)s->place[i] - place);
-        bend = fmaxf(bend, fabsf(way - s->step[i]));
+        bend[i] = way - s->step[i];
         s->step[i] = s->moved[i] = way;
         s->place[i] = place;
     }
-    /* No aircraft changes its speed by 3 m in a step: it is another view. */
-    bool jump = bend > 100 || scene_turned_far(s->old_camera, s->camera, 0.9f);
+    bool inside = s->inside;
+    s->inside = false;
+    s->seat = -1;
+    for (int i = 0; i < s->count; ++i) {
+        if (s->objects[i].own == SCENE_OWN) s->seat = i;
+        /* One or the other is always there from the seat, and never from outside. */
+        s->inside |= s->objects[i].own == SCENE_OWN || s->objects[i].unseen;
+    }
+    bool jump = inside != s->inside || scene_jumped(bend, s->camera) ||
+                scene_turned_far(s->old_camera, s->camera, 0.9f);
     if (jump) {
         memcpy(s->old_camera, s->camera, sizeof s->camera);
         memset(s->moved, 0, sizeof s->moved);
@@ -624,8 +644,13 @@ static void read_motion(struct SceneGl *s, const uint32_t *words)
             if (s->before[index[at] - 1].identity == o->identity) old = &s->before[index[at] - 1];
         memcpy(o->old_axes, o->axes, sizeof o->axes);
         memcpy(o->old_place, o->place, sizeof o->place);
-        if (!old || old->kind != o->kind || o->kind == SCENE_HILL || o->kind == SCENE_STARS)
-            continue;
+        if (old && old->kind != o->kind) old = NULL;
+        if (o->kind == SCENE_SOLID) {
+            if (o->whole >= 0) read_rigid(o, old && old->whole >= 0 ? old : NULL, &s->objects[o->whole]);
+            else if (o->own == SCENE_OWN) read_rigid(o, old && old->own == SCENE_OWN ? old : NULL, NULL);
+            else read_track(s, o, jump ? NULL : old);
+        }
+        if (!old || o->kind == SCENE_HILL || o->kind == SCENE_STARS) continue;
         if (o->kind == SCENE_SHELL || o->kind == SCENE_CANOPY) {
             if (!jump) memcpy(o->old_axes, old->axes, sizeof o->axes);
             continue;
@@ -641,7 +666,8 @@ static void read_motion(struct SceneGl *s, const uint32_t *words)
         if (!scene_turned_far(old->axes, o->axes, 0.5f))
             memcpy(o->old_axes, old->axes, sizeof o->axes);
     }
-    read_own(s, jump);
+    if (jump && s->seat >= 0)
+        memcpy(s->objects[s->seat].old_axes, s->objects[s->seat].axes, sizeof s->objects->axes);
 }
 
 static void set_time(struct SceneGl *s, float time)
@@ -727,7 +753,11 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
         o->kind = words[at] >> 16 & 0xff;
         o->own = words[at] >> 16 & (SCENE_OWN | SCENE_OWN_LOAD);
         o->unseen = words[at] >> 16 & SCENE_UNSEEN;
-        o->rigid = (struct scene_rigid){0};
+        o->rigid = o->old_rigid = (struct scene_rigid){0};
+        o->track = (struct scene_track){0};
+        memset(o->fix, 0, sizeof o->fix);
+        memset(o->old_fix, 0, sizeof o->old_fix);
+        o->whole = (int)(words[at + 5] >> 16) - 1;
         if (o->mesh >= SCENE_SLOTS || o->kind >= SCENE_KINDS) {
             bad("object");
             return -1;
@@ -737,6 +767,17 @@ int scene_gl_read(GlView *v, const uint32_t *words, unsigned count)
         o->identity = words[at + 9];
     }
     s->count = (int)objects;
+    for (int i = 0; i < s->count; ++i) {
+        SceneObject *o = &s->objects[i];
+        if (o->whole >= s->count) {
+            bad("part");
+            return -1;
+        }
+        /* One that is not drawn from the seat only throws a shadow. */
+        if (o->whole >= 0 && (o->kind != SCENE_SOLID || s->objects[o->whole].kind != SCENE_SOLID ||
+                              s->objects[o->whole].whole >= 0 || s->objects[o->whole].unseen))
+            o->whole = -1;
+    }
     if (!tv_gl_read(v, words)) {
         bad("small screen");
         return -1;
@@ -766,16 +807,19 @@ static void object_pose(const struct SceneGl *s, const SceneObject *o, float tur
         /* The shell has its own place, stars none, and hills only a height. */
         if (o->kind < SCENE_SHELL || (o->kind == SCENE_HILL && i == 1)) p[i] -= s->eye_moved[i];
     }
-    if (o->own && s->hull >= 0) {
-        /* It turns just as the camera does and keeps its distance. */
-        const SceneObject *hull = &s->objects[s->hull];
-        float space[9], at[3];
-        if (s->time == 1) memcpy(space, hull->axes, sizeof space);
-        else scene_mix_axes(hull->old_axes, hull->axes, s->time, space);
+    if (o->whole >= 0 || o->own == SCENE_OWN) {
+        /* It turns with what it belongs to, or as the camera does. */
+        float space[9], in[9], from[3] = {0}, at[3];
+        if (o->whole >= 0) object_pose(s, &s->objects[o->whole], space, from);
+        else memcpy(space, turned, sizeof space);
         for (int i = 0; i < 3; ++i)
-            at[i] = o->rigid.place[i] + (o == hull ? 0 : hull->rigid.place[i]);
-        for (int i = 0; i < 3; ++i) p[i] = space[i] * at[0] + space[3 + i] * at[1] + space[6 + i] * at[2];
-        scene_axes_out(space, o->rigid.axes, turned);
+            at[i] = o->old_rigid.place[i] + s->time * (o->rigid.place[i] - o->old_rigid.place[i]);
+        scene_mix_axes(o->old_rigid.axes, o->rigid.axes, s->time, in);
+        for (int i = 0; i < 3; ++i)
+            p[i] = from[i] + space[i] * at[0] + space[3 + i] * at[1] + space[6 + i] * at[2];
+        scene_axes_out(space, in, turned);
+    } else if (o->kind == SCENE_SOLID) {
+        for (int i = 0; i < 3; ++i) p[i] += o->old_fix[i] + s->time * (o->fix[i] - o->old_fix[i]);
     }
     if (o->kind == SCENE_HILL) {
         float far = fmaxf(hypotf(p[0], p[2]), 1), x = p[0] / far, z = p[2] / far;
@@ -856,7 +900,7 @@ static void draw_sky_part(GlView *v, int first, int count)
 {
     const struct SceneGl *s = v->scene;
     const int stride = (int)sizeof(SceneVert);
-    SceneObject around = {.kind = SCENE_STARS, .axes = {1, 0, 0, 0, 1, 0, 0, 0, 1},
+    SceneObject around = {.kind = SCENE_STARS, .whole = -1, .axes = {1, 0, 0, 0, 1, 0, 0, 0, 1},
                           .old_axes = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
     float m[16];
     model_matrix(s, &around, m);
@@ -1015,7 +1059,7 @@ enum { SHADE_BITS = 0x7f, GROUND_BIT = 0x80 };
 static void draw_volumes(GlView *v)
 {
     const struct SceneGl *s = v->scene;
-    SceneObject world = {.kind = SCENE_SOLID, .axes = {1, 0, 0, 0, 1, 0, 0, 0, 1},
+    SceneObject world = {.kind = SCENE_SOLID, .whole = -1, .axes = {1, 0, 0, 0, 1, 0, 0, 0, 1},
                          .old_axes = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
     float m[16];
     /* Where the camera is at this time. */

@@ -37,6 +37,8 @@ letting go of LB or RB first changes nothing.
 
 - **Next view:** hold RB and briefly tap LB (or the other way around): cockpit, panel,
   chase, friendly, enemy, tower, weapon.
+- **Zoom:** goes on while the trigger is held in views from outside. In the cockpit
+  each press doubles or halves the picture on the TV.
 - **Help:** while LB or RB is held for a moment, the flight shows what each
   button does with it, with the symbols of the connected gamepad (Xbox,
   PlayStation or Nintendo). "Help while LB or RB is held" under Controls in the

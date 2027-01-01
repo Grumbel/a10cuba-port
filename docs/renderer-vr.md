@@ -612,6 +612,21 @@ what hangs on it with `SCENE_OWN_LOAD`.
   were inside of it, and dark green faces covered the view. The host
   leaves out the upper part of the fuselage from the nose to behind the seat.
 
+### Aircraft from outside
+
+`FUN_1000b0c0` is the camera of the chase view. It adds a rounded way to the rounded
+place of the aircraft, and the distance (`+0x1a6`, in 16ths of a unit, 500 to 20000
+units) changes in every step while `+0x1aa` is not 0.
+
+- At 500 units the aircraft jumped by up to 2 units in each step against the picture.
+  The host follows the place of each object in the eye's space (`scene_track`) and
+  moves it by up to one unit, as much as rounding can do.
+- Parts have the number of what they hang on, and the mean of their place there, as
+  from the seat. Those that move, such as flaps, are blended in that space.
+- When a zoom begins or ends, the way of the camera changes by up to 500 units along
+  its view in one step. That was taken for another view, which is not blended.
+  `scene_jumped` looks at the direction as well.
+
 ### Sky and ground
 
 `FUN_10031270` draws them for the scenario (`0xbe5f8`). The message has the

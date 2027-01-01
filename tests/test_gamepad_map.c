@@ -99,6 +99,10 @@ static void test_modifiers(void)
     up(GP_DLEFT); expect_soon("+10 +db -db -10 "); expect_soon("");     /* had begun */
     down(GP_DUP); later(451); expect("+db -db +db ");
     up(GP_DUP); up(GP_LB); expect_soon("-db ");
+    /* The zoom goes on until the trigger is let go. */
+    down(GP_RB); down(GP_RT); expect_soon("+10 +26 -10 "); later(2000); expect("");
+    up(GP_RB); up(GP_RT); expect_soon("-26 ");
+    down(GP_RB); tap(GP_LT); up(GP_RB); expect_soon("+10 +28 -10 -28 ");
 }
 
 static void test_stick(void)

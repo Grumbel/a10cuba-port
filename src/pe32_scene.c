@@ -44,6 +44,7 @@ enum { FACE_BOTH_SIDES = 1, FACE_HIDDEN = 2, FACE_BYTES = 0x14, FILE_FACE_BYTES 
 static struct { u32 hash[2], used; } slots[SCENE_SLOTS];
 static u32 message[3 + SCENE_WORD_LIMIT], size, frame;
 static u32 objects[2048][SCENE_OBJECT_WORDS];
+static const u8 *wholes[2048];          /* what each object is a part of, or 0 */
 static u32 end, count, meshes, colours;        /* of the message being made */
 /* The cockpit's for headset and desktop, if drawn since the last message. */
 static const u8 *shells[2];
@@ -217,6 +218,7 @@ static u32 *add_object(const u8 *image, const u8 *object, u32 kind)
         end += words;
         ++meshes;
     }
+    wholes[count] = 0;
     u32 *out = objects[count++];
     out[0] = (u32)slot | kind << 16;
     out[9] = (u32)object;
@@ -386,6 +388,19 @@ static const u8 *from_seat(const u8 *image, const u8 *view)
     return aircraft;
 }
 
+/* Parts come one after the other, so that the last whole is often the next one. */
+static void number_wholes(void)
+{
+    u32 at = 0;
+    for (u32 i = 0; i < count; ++i) {
+        if (!wholes[i]) continue;
+        u32 tried = 0;
+        for (; tried < count && objects[at][9] != (u32)wholes[i]; ++tried) at = (at + 1) % count;
+        /* All that is in the world is also a part of the land. */
+        if (tried < count && at != i && (objects[at][0] >> 16 & 0xff) == SCENE_SOLID) objects[i][5] |= (at + 1) << 16;
+    }
+}
+
 void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, const u8 *pixmap)
 {
     const u8 *database = pointer(image + DATABASE), *scenario = pointer(image + SCENARIO);
@@ -448,6 +463,7 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, 
             if (!out) continue;
             read_pose(image, object, out);
             seen |= object == seat;
+            if (!flat && joint) wholes[count - 1] = pointer(joint + JOINT_WHOLE);
             if (flat || !own_aircraft) continue;
             if (object == own_aircraft) out[0] |= SCENE_OWN << 16;
             else if (joint && pointer(joint + JOINT_WHOLE) == own_aircraft) out[0] |= SCENE_OWN_LOAD << 16;
@@ -463,6 +479,7 @@ void pe32_scene_read(u8 *image, const u8 *view, const u8 *tv, const u8 *camera, 
         put_shorts(out + 1, (const u8 *)shell_axes[k], 9);
         for (u32 i = 0; i < 3; ++i) out[6 + i] = load(cockpits[k] + OBJECT_POSE + 0x14 + 4 * i);
     }
+    number_wholes();
     for (u32 i = 0; i < count; ++i)
         for (u32 k = 0; k < SCENE_OBJECT_WORDS; ++k) head[end++] = objects[i][k];
     end += pe32_hud_write(head, head + end, SCENE_WORD_LIMIT - end, view, pixmap);

@@ -97,6 +97,54 @@ static inline void scene_rigid_add(struct scene_rigid *r, const float place[3], 
     for (int i = 0; i < 9; ++i) r->axes[i] += (axes[i] - r->axes[i]) / r->steps;
 }
 
+/* Whether the camera is somewhere else, and not only faster or slower. BEND is how
+ * its way differs from the one of the step before. No aircraft changes its speed by
+ * 3 m in a step, but a view from outside does when it begins or ends to zoom. */
+static inline int scene_jumped(const float bend[3], const float camera[9])
+{
+    const float *ahead = camera + 6;
+    float along = bend[0] * ahead[0] + bend[1] * ahead[1] + bend[2] * ahead[2], aside = 0;
+    for (int i = 0; i < 3; ++i) aside = fmaxf(aside, fabsf(bend[i] - along * ahead[i]));
+    return fabsf(along) > 1500 || aside > 100 + 0.2f * fabsf(along);
+}
+
+/* The way of something past the camera without the rounding of both places, which
+ * shakes an aircraft that the camera follows. Right and up are for each unit ahead,
+ * so that they stay the same in a zoom. */
+struct scene_track {
+    float at[3], speed[3];      /* in a step */
+    int steps;
+};
+
+/* SEEN is its place in the eye's space, FIX what to add to it. */
+static inline void scene_track_add(struct scene_track *t, const float seen[3], float fix[3])
+{
+    /* More than MOST cannot come from rounding. */
+    const float most = 1, lost = 4;
+    int ahead = seen[2] > 64, same = ahead && t->steps;
+    float off[3], unit[3] = {seen[2], seen[2], 1};
+    for (int i = 0; i < 3 && ahead; ++i) {
+        t->at[i] += t->speed[i];
+        off[i] = seen[i] - t->at[i] * unit[i];
+        /* Only the distance changes in a zoom. */
+        if (i < 2) same &= fabsf(off[i]) < lost;
+    }
+    for (int i = 0; i < 3; ++i) {
+        fix[i] = 0;
+        if (!ahead) continue;
+        if (!same || fabsf(off[i]) >= lost) {
+            t->at[i] = seen[i] / unit[i];
+            t->speed[i] = 0;
+            continue;
+        }
+        t->at[i] += 0.25f * off[i] / unit[i];
+        t->speed[i] += 0.04f * off[i] / unit[i];
+        fix[i] = fminf(most, fmaxf(-most, t->at[i] * unit[i] - seen[i]));
+        t->at[i] = (seen[i] + fix[i]) / unit[i];
+    }
+    t->steps = ahead ? t->steps + 1 : 0;
+}
+
 /* The pitch ladder of the head-up display goes up and down and rolls around a
  * point, but does not turn with the heading as the world does. */
 struct scene_ladder {

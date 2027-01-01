@@ -18,7 +18,7 @@ import unittest
 # Somebody may touch a real gamepad while the tests run.
 os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
 
-LIVE, SCENE, BARE, PANEL = 0xa10f0005, 0xa10f000d, 0xa10f000c, 0xa10f0008
+LIVE, SCENE, BARE, PANEL = 0xa10f0005, 0xa10f000e, 0xa10f000c, 0xa10f0008
 TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, SHELL, CANOPY, HILL, STARS = range(9)
 HEAD, BANDS, MARKS = 46, 21, 33
 LINE, DASHED, GLYPH, LADDER, MOVES, ON_LADDER = 0, 1, 2, 3, 0x100, 0x200
@@ -452,6 +452,24 @@ class SceneTests(unittest.TestCase):
         self.assertGreater(max(rolls), 0.02)
         self.assertGreater(max(turns), 0.002)
         self.assertLess(sorted(off)[len(off) // 2], 0.1)
+
+    def test_zoom_from_outside(self):
+        """It goes on while the key is held, and weapons are parts of the aircraft."""
+        key = lambda vk, down: (1, vk, down, 0)
+        inputs = {10: [key(0x33, 1)], 12: [key(0x33, 0)], 30: [key(0x10, 1)], 31: [key(0x26, 1)],
+                  32: [key(0x10, 0)], 37: [key(0x26, 0)]}
+        far = []
+        for words in self.messages(45, mission=2, inputs_at=inputs)[25:]:
+            self.assertFalse(words[MARKS])
+            objects = [words[at:at + 10] for at in range(len(words) - 10 * words[12], len(words), 10)]
+            wholes = [objects[(o[5] >> 16) - 1] for o in objects if o[5] >> 16]
+            self.assertGreater(len(wholes), 3)
+            for whole in wholes:
+                self.assertEqual((whole[0] >> 16 & 0xff, whole[5] >> 16), (SOLID, 0))
+            far.append(min(math.hypot(*struct.unpack("<3i", struct.pack("<3I", *whole[6:9]))) for whole in wholes))
+        self.assertAlmostEqual(far[0], 2500, delta=5)
+        self.assertEqual(sum(a - b > 50 for a, b in zip(far, far[1:])), 6, far)
+        self.assertAlmostEqual(far[-1], far[-4], delta=5)
 
     def test_stream(self):
         known, sent = set(), []

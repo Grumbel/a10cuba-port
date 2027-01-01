@@ -69,6 +69,40 @@ static void check_ladder(void)
     assert(half.roll == rolled.roll && half.pitch == rolled.pitch);
 }
 
+/* A camera behind an aircraft that turns and climbs slowly. Both are in whole units. */
+static void check_track(void)
+{
+    struct scene_track track = {0};
+    float raw = 0, smooth = 0, last[3] = {0};
+    for (int i = 0; i < 200; ++i) {
+        /* Zoom from step 100 to 120. */
+        float far = i < 100 ? 500 : i < 120 ? 500 + 20 * (float)(i - 100) : 900;
+        float way = 0.06f * (float)i, seen[3] = {roundf(way), roundf(-way * 0.7f), roundf(far)}, fix[3];
+        scene_track_add(&track, seen, fix);
+        for (int k = 0; k < 3; ++k) assert(fabsf(fix[k]) <= 1);
+        float off = seen[0] - way, now = off + fix[0];
+        if (i > 50) {
+            raw = fmaxf(raw, fabsf(off - last[0]));
+            smooth = fmaxf(smooth, fabsf(now - last[1]));
+            assert(fabsf(now) < 1);
+        }
+        last[0] = off;
+        last[1] = now;
+    }
+    printf("an aircraft jumps by %.2f units, %.2f are left\n", raw, smooth);
+    assert(raw > 0.9f && smooth < 0.35f);
+    /* Another view begins anew. */
+    float fix[3];
+    scene_track_add(&track, (float[3]){300, 0, 900}, fix);
+    assert(fix[0] == 0 && fix[1] == 0);
+
+    const float camera[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    assert(!scene_jumped((float[3]){1, 2, 3}, camera));
+    assert(!scene_jumped((float[3]){10, -20, 507}, camera));    /* the end of a zoom */
+    assert(scene_jumped((float[3]){10, 45, -2500}, camera));    /* out of the cockpit */
+    assert(scene_jumped((float[3]){300, 0, 300}, camera));      /* to something else */
+}
+
 int main(void)
 {
     struct scene_clock clock = {0};
@@ -115,5 +149,6 @@ int main(void)
     assert(!scene_turned_far(upright, turned, 0.5f) && scene_turned_far(upright, turned, 0.9f));
     check_rigid();
     check_ladder();
+    check_track();
     return 0;
 }
