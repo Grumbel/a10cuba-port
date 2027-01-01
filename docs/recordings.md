@@ -52,6 +52,10 @@ Two things are kept out of the simulator:
 The log is in the memory of the runner. A saved state thus has the log up to that
 moment, and after loading it the flight goes on from there.
 
+The runner sends the log after the picture of each step. If the game crashes in a
+step, the input of that step is thus missing: the replay ends before the crash,
+and the last key has to be guessed.
+
 Every 100 steps there is a sum over all units. If it is another one in a replay,
 the host says that the replay no longer matches. The sum must not use the scan of
 the game (`0x10032690`): that finds units by chance and marks them as seen.

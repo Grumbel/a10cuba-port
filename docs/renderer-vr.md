@@ -977,6 +977,11 @@ the headset.
 * The runner takes the TV out of the view while the game draws (`take_tv`),
   since the polygons for two windows come from other routines. Before that a
   Maverick brought back the game's own renderer and the flat cockpit.
+* The panel has to see the TV, though (`panel_view`): `FUN_1000c540`, which opens
+  and closes it, runs while the view is drawn, from `FUN_1007ce20`. As long as it
+  was hidden there, each new selection of a Maverick made another one. Then
+  closing the TV crashed the game at `0x1008d817`: `FUN_1001c2a0`, which takes a
+  pixmap off the list, only works for the last one, so the freed one was painted.
 * An infrared Maverick (AGM-65D) sets short +0x374 of the scenario. Then all that
   is seen on the TV and through the glass of the HUD gets other colours
   (`FUN_10031cb0`): a part becomes c = grey * (1, 0.41, 0.17), a quarter of it by

@@ -1430,8 +1430,8 @@ static void __attribute__((fastcall)) stereo_gear(u8 *aircraft)
 
 static int scene_wanted(void);
 static int cockpit_wanted(void);
-static u8 *take_tv(u8 *view);
-static void give_tv(u8 *view, u8 *tv);
+static void take_tv(u8 *view);
+static u8 *give_tv(u8 *view);
 
 /* Both eyes need the panel mask polygons, but the instrument update at
  * vtable +0x10 must only run once. Its pixels persist across span fills. */
@@ -1863,17 +1863,37 @@ static void live_scene(const u8 *view, const u8 *tv, const u8 *camera)
 /* The screen that shows what a Maverick sees is a second window of the view.
  * A host that draws the world draws that as well. The game must not: its
  * polygons for two windows are not among those that live_model() gets. */
-static u8 *take_tv(u8 *view)
+static struct { u8 *view, *tv; } taken;
+
+static void take_tv(u8 *view)
 {
-    u8 *tv = (u8 *)read32(view + 0x17e);
-    if (!live.scene || !live.width || live.off) return 0;
+    taken.view = 0;
+    if (!live.scene || !live.width || live.off) return;
+    taken.view = view;
+    taken.tv = (u8 *)read32(view + 0x17e);
     write32(view + 0x17e, 0);
-    return tv;
 }
 
-static void give_tv(u8 *view, u8 *tv)
+/* Returns the window, also if it was not taken. */
+static u8 *give_tv(u8 *view)
 {
-    if (tv) write32(view + 0x17e, (u32)tv);
+    if (taken.view == view) write32(view + 0x17e, (u32)taken.tv);
+    taken.view = 0;
+    return (u8 *)read32(view + 0x17e);
+}
+
+/* The panel is updated while the view is drawn, after the game has looked for the
+ * window. That is where the screen goes on and off (FUN_1000c540), so here it has
+ * to be there. Else the game makes another one for the same view, and then paints
+ * one that is gone: FUN_1001c2a0 can only take the last pixmap off its list. */
+static void __attribute__((fastcall)) panel_view(u8 *panel, u32 unused, u8 *window)
+{
+    u8 *view = taken.view;
+    if (view) write32(view + 0x17e, (u32)taken.tv);
+    ((sim_draw_view)(live.image + 0x7ce20))(panel, unused, window);
+    if (!view) return;
+    taken.tv = (u8 *)read32(view + 0x17e);
+    write32(view + 0x17e, 0);
 }
 
 static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *camera)
@@ -1881,11 +1901,10 @@ static void __attribute__((fastcall)) desktop_view(u8 *view, u32 unused, u8 *cam
     resize_view(view);
     u8 *registry = (u8 *)read32(live.image + 0xb1a4c);
     u8 *p = (u8 *)read32(view + 0x18);
-    u8 *tv = take_tv(view);
+    take_tv(view);
     if (p && registry && p == (u8 *)read32(registry)) live_desktop(view, p);
     ((sim_draw_view)(live.image + 0x39b90))(view, unused, camera);
-    live_scene(view, tv, camera);
-    give_tv(view, tv);
+    live_scene(view, give_tv(view), camera);
 }
 
 static u16 panel_key(const u8 *image, const u8 *p)
@@ -1980,6 +1999,8 @@ static int install_render_hooks(struct pe32_module *dll, u32 width, u32 height, 
     static const struct { u32 site, original, hook; } calls[] = {
         {0x4a503, 0x39b90, (u32)desktop_view},
         {0x31351, 0x1f900, (u32)desktop_shell},
+        {0x39f90, 0x7ce20, (u32)panel_view},
+        {0x3a45f, 0x7ce20, (u32)panel_view},
         {0x1d468, 0x1c510, (u32)live_fill},
         {MODEL16, 0x1c6d0, (u32)live_model},
         {MODEL32, 0x1c6d0, (u32)live_model},
@@ -2159,11 +2180,10 @@ static void __attribute__((fastcall)) stereo_view(u8 *view, u32 unused, u8 *came
         /* Without a request this is an ordinary desktop frame. */
         if (read16(pixmap + 0xc) <= A10_SCREEN_MAX_WIDTH && read16(pixmap + 0xe) <= VR_HEIGHT)
             vr_draw(view, camera, pixmap);
-        u8 *tv = take_tv(view);
+        take_tv(view);
         live_desktop(view, pixmap);
         stereo.draw(view, 0, camera);
-        live_scene(view, tv, camera);
-        give_tv(view, tv);
+        live_scene(view, give_tv(view), camera);
         return;
     }
     /* FUN_1004b630 caches the interpolated transform at camera +0x52. */

@@ -787,6 +787,27 @@ class SceneTests(unittest.TestCase):
                                 (i, x, y, old(x, y), get(x, y)))
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_screen_goes_on_and_off(self):
+        """The game forgets its screen for a Maverick when that or the view changes."""
+        with tempfile.TemporaryDirectory() as directory:
+            runner, script = Path(directory, "runner"), Path(directory, "script")
+            runner.write_text(f'#!/bin/sh\nexec "{RUNNER.resolve()}" "$@" '
+                              '--loadout 1,6,4,14,14,0,14,14,4,6,1,8000\n')
+            runner.chmod(0o755)
+            press = "keydown {0}\nwait 2\nkeyup {0}\nwait 4\n"
+            script.write_text("wait 20\n" + "".join(
+                press.format(key) for key in ["m"] + 3 * ["F3", "F12"] + ["F3", "1", "2", "3", "1"]) +
+                "wait 10\nprint alive\nquit\n")
+            result = subprocess.run(
+                [HOST, "--runner", runner, "--game-dir", GAME, "--mission", "1", "--new-renderer",
+                 "--screen", "1280x870", "--script", script],
+                env=dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                         XDG_CONFIG_HOME=directory),
+                capture_output=True, timeout=60)
+            self.assertIn(b"alive", result.stdout, result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_infrared_in_the_headset(self):
         """The glass of the flat panel has the colours of that of the cockpit in 3D."""
         with tempfile.TemporaryDirectory() as directory:
