@@ -72,5 +72,23 @@ int main(void)
     assert(count(0, 1, 1, 1, 1, 1, 0) == 0 && count(LIVE_MAC(3, 0), 1, 1, 1, 1, 1, 0) == 0);
     assert(count(LIVE_CUBA + 2, 0, 0, 0, 0, 0, 0) == 0);
     for (uint32_t i = 0; i < 0x200; ++i) assert(count(i, 2, 2, 2, 2, 1, 0) <= GOALS_LIMIT);
+
+    /* The menu: each listed mission has a description that wins. */
+    const char *win, *lose;
+    assert(mission_goals_scenario(NULL, 1) == LIVE_CUBA + 18);
+    assert(mission_goals_scenario(NULL, 11) == LIVE_CUBA + 3);       /* Bridge Buster */
+    assert(mission_goals_scenario("germany", 3) == LIVE_MAC(1, 5));   /* Docklands */
+    assert(mission_goals_scenario("redflag", 3) == LIVE_MAC(2, 0));   /* Air-To-Ground */
+    assert(!mission_goals_scenario(NULL, 17) && !mission_goals_scenario("quickstart", 1));
+    assert(!mission_goals_scenario("germany", 0) && !mission_goals_scenario("germany", 9));
+    for (int i = 1; i <= 16; ++i)
+        assert(mission_goals_describe(mission_goals_scenario(NULL, i), &win, &lose) && win);
+    for (int i = 1; i <= 8; ++i)
+        assert(mission_goals_describe(mission_goals_scenario("germany", i), &win, &lose));
+    for (int i = 1; i <= 4; ++i)
+        assert(mission_goals_describe(mission_goals_scenario("redflag", i), &win, &lose));
+    assert(mission_goals_describe(LIVE_CUBA + 1, &win, &lose) && strstr(lose, "cargo ships"));
+    assert(mission_goals_describe(LIVE_CUBA, &win, &lose) && !lose);
+    assert(!mission_goals_describe(0, &win, &lose) && !win && !lose);
     return 0;
 }

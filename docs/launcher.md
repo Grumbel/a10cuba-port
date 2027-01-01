@@ -5,6 +5,11 @@ and the Mac theaters with their missions and briefings, and starts a mission
 directly or through the [Tactical Map](tactical-map.md). It is the only mission
 list: End Mission in the game leads back to it, with the mission still selected.
 
+Above each briefing stand what wins the mission and what loses it ("To win",
+"Lost if"). They follow the simulator's [victory tests](live-map.md#victory-tests)
+(`mission_goals_describe` in `src/mission_goals.c`), which the live map also
+counts during a flight.
+
 "Weapons" (`W`, LB on a gamepad) opens the game's weapons screen for the
 selected mission. Without a choice a mission flies with its own file from
 `LoadOuts`, a mission of a theater with that of the Cuba mission at the same

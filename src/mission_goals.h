@@ -36,4 +36,13 @@ bool mission_goal_done(const struct mission_goal *goal);
  * one. */
 int mission_goals_done(const struct mission_goal *goals, int count, int *total);
 
+/* LIVE_SCENARIO of a mission as the menu lists it: ENTRY counts from 1 in
+ * A-10 Cuba!'s list (training first) if THEATER is null, otherwise within
+ * "germany" or "redflag". Returns 0 for one without goals. */
+uint32_t mission_goals_scenario(const char *theater, int entry);
+
+/* What wins the mission and what loses it, before it is flown, as sentences.
+ * *LOSE is null if nothing does. Returns false if the mission has no goal. */
+bool mission_goals_describe(uint32_t scenario, const char **win, const char **lose);
+
 #endif

@@ -9,6 +9,7 @@
 #include "app_hooks.h"
 #include "arenas.h"
 #include "briefing.h"
+#include "mission_goals.h"
 #include "loadout.h"
 #include "replays.h"
 #include "text.h"
@@ -184,6 +185,20 @@ static void show_replay(Menu *m)
                  "Will be removed after some more flights, unless you keep it.");
 }
 
+/* The win conditions above the briefing. */
+static void add_goals(Menu *m, const char *theater, int entry)
+{
+    const char *win, *lose;
+    char *text = NULL;
+    if (!m->briefing || !mission_goals_describe(mission_goals_scenario(theater, entry), &win, &lose))
+        return;
+    if (SDL_asprintf(&text, "To win: %s\n%s%s%s\n%s", win, lose ? "Lost if: " : "", lose ? lose : "",
+                     lose ? "\n" : "", m->briefing) < 0)
+        return;
+    SDL_free(m->briefing);
+    m->briefing = text;
+}
+
 static void show_mission(Menu *m)
 {
     Game *g = current(m);
@@ -211,6 +226,7 @@ static void show_mission(Menu *m)
         SDL_DestroySurface(surface);
         if (m->picture) SDL_SetTextureScaleMode(m->picture, SDL_SCALEMODE_LINEAR);
         else if (!m->briefing) m->briefing = SDL_strdup(g->titles[g->selected]);
+        add_goals(m, NULL, g->selected + 1);
     } else if (m->game == REPLAYS) {
         show_replay(m);
     } else if (m->game == ARENAS) {
@@ -218,6 +234,7 @@ static void show_mission(Menu *m)
     } else {
         m->briefing = start_menu_briefing(m->data, m->ui_dir, g->name, g->selected + 1);
         if (!m->briefing) m->briefing = SDL_strdup("This mission has no briefing.");
+        add_goals(m, g->name, g->selected + 1);
     }
 }
 
