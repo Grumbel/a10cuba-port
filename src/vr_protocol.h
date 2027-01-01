@@ -64,9 +64,9 @@ struct vr_contact { unsigned short angle, id, far, kind; };
 enum { CONTROL_ROLL, CONTROL_PITCH, CONTROL_RUDDER, CONTROL_THROTTLE_LEFT, CONTROL_THROTTLE_RIGHT,
        VR_CONTROLS = 6 };
 
-/* Angles have 65536 for 360 degrees. The last two are the force that the pilot
- * feels from the airplane, to its right and up, in units of the game. */
-enum { HORIZON_KNOWN, HORIZON_PITCH, HORIZON_ROLL, HORIZON_COMPASS, HORIZON_RIGHT, HORIZON_UP, VR_HORIZON };
+/* Angles have 65536 for 360 degrees. The ball that shows slip is from -16384 at
+ * the left end of its tube to 16384 at the right one. */
+enum { HORIZON_KNOWN, HORIZON_PITCH, HORIZON_ROLL, HORIZON_COMPASS, HORIZON_SLIP, VR_HORIZON = 6 };
 
 struct vr_mailbox {
     unsigned state;

@@ -537,7 +537,7 @@ class SceneTests(unittest.TestCase):
                                    b"weapons 1,6,3,9,15,0,15,9,3,6,1,1350\n\n" +
                                    b"".join(struct.pack("<5I", *w) for w in words))
                 paths.append([Path(directory, f"{name}{i}.bmp") for i in range(2)])
-                script.write_text(f"wait 35\nsnapshot {paths[-1][0]}\nwait 50\nsnapshot {paths[-1][1]}\n"
+                script.write_text(f"wait 35\nsnapshot {paths[-1][0]}\nwait 60\nsnapshot {paths[-1][1]}\n"
                                   "wait 2\nquit\n")
                 hosts.append(subprocess.Popen(
                     [HOST, "--runner", RUNNER, "--game-dir", GAME, "--replay", flight, "--new-renderer",

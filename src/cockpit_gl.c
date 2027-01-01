@@ -1496,8 +1496,7 @@ static void add_horizon_trim(Verts *to, const Panel *p)
     add_strip(to, p, (Rect){559, 832, 619, 849}, base, 0.45f);
 }
 
-/* The ball in the tube shows slip, from -1 to 1 for its ends. It does not move
- * in the game. */
+/* The ball in the tube shows slip, from -1 to 1 for its ends. */
 static void add_slip_ball(Verts *to, const Panel *p, float slip)
 {
     const float x = HORIZON[0] + SLIP_WAY * slip;
@@ -1696,18 +1695,11 @@ static void take_drums(struct CockpitGl *c, const GlPanel *panel)
     c->counted = panel->drums != NULL;
 }
 
-/* The ball rolls to where the force that carries the airplane comes from: to the
- * right if that pushes to the left. In the liquid it takes a while. */
 static void take_slip(struct CockpitGl *c, const GlPanel *panel)
 {
-    /* The end of the tube is at 12 degrees, about what a full pedal gives. With
-     * less than a quarter of gravity the ball would only jump about. */
-    const float end = 0.21f, least = 204, pace = 0.25f;
-    float to = -(float)panel->horizon[HORIZON_RIGHT] / SDL_max((float)panel->horizon[HORIZON_UP], least) / end;
-    float at = c->slip + turned(c) * c->slip_by, by = pace * (SDL_clamp(to, -1.0f, 1.0f) - at);
-    if (!c->horizon) at = SDL_clamp(to, -1.0f, 1.0f), by = 0;
-    c->slip = panel->still ? at + by : at;
-    c->slip_by = panel->still ? 0 : by;
+    float now = SDL_clamp((float)panel->horizon[HORIZON_SLIP] / 16384, -1.0f, 1.0f);
+    c->slip = c->horizon && !panel->still ? c->slip + turned(c) * c->slip_by : now;
+    c->slip_by = now - c->slip;
 }
 
 static void take_horizon(struct CockpitGl *c, const GlPanel *panel)
@@ -2864,7 +2856,7 @@ static void draw_needles(GlView *v)
     draw_held(v, held, side, back);
     add_boot(&to, side, back);
     if (c->horizon) add_horizon(&to, &p, c);
-    add_slip_ball(&to, &p, c->horizon ? SDL_clamp(c->slip + part * c->slip_by, -1.0f, 1.0f) : 0);
+    add_slip_ball(&to, &p, c->horizon ? c->slip + part * c->slip_by : 0);
     if (c->horizon) add_compass(&to, &p, c->heading + part * c->heading_by, c->needle_colour.x);
     if (c->counted) add_counters(&to, &p, c);
     add_contacts(&to, &p, c, part);
