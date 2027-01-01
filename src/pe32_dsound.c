@@ -20,7 +20,7 @@ struct dsound {
 struct buffer {
     pe32_u32 vtbl;
     unsigned char *data;
-    pe32_u32 bytes, flags, position, volume, frequency, playing, looping, used;
+    pe32_u32 bytes, flags, position, volume, frequency, playing, looping, refs;
     pe32_u32 frame, frac;
     int pan;
     unsigned char format[18];
@@ -33,7 +33,6 @@ static pe32_u32 vtable_ds[11], vtable_buffer[21];
 static struct dsound ds_object;
 static struct buffer buffers[MAX_BUFFERS];
 static unsigned char arena[ARENA_BYTES] __attribute__((aligned(16)));
-static pe32_u32 arena_used;
 static int ready;
 
 static pe32_u32 rd(const void *base, pe32_u32 offset)
@@ -60,6 +59,22 @@ static void clear(void *p, pe32_u32 n)
 static pe32_u32 PE32_WINAPI com_add_ref(A self) { return 2; }
 static pe32_u32 PE32_WINAPI com_release(A self) { return 1; }
 
+static pe32_u32 PE32_WINAPI b_add_ref(A self)
+{
+    return ++((struct buffer *)(unsigned long)self)->refs;
+}
+
+/* The game reuses a sound channel by releasing its buffer without stopping
+ * it, so the last release has to silence the buffer as well as free it. */
+static pe32_u32 PE32_WINAPI b_release(A self)
+{
+    struct buffer *b = (struct buffer *)(unsigned long)self;
+    if (b->refs && --b->refs == 0) {
+        b->playing = 0;
+    }
+    return b->refs;
+}
+
 static pe32_u32 PE32_WINAPI query_interface(A self, const void *iid, A *out)
 {
     if (!out) {
@@ -69,22 +84,63 @@ static pe32_u32 PE32_WINAPI query_interface(A self, const void *iid, A *out)
     return DS_OK;
 }
 
+static pe32_u32 PE32_WINAPI b_query_interface(A self, const void *iid, A *out)
+{
+    if (!out) {
+        return DSERR_INVALIDPARAM;
+    }
+    b_add_ref(self);
+    *out = self;
+    return DS_OK;
+}
+
+/* First gap in the arena between the live buffers that holds `bytes`. */
+static unsigned char *arena_find(pe32_u32 bytes)
+{
+    pe32_u32 start = 0;
+    int i;
+    if (bytes > ARENA_BYTES) {
+        return 0;
+    }
+    for (i = 0; i < (int)MAX_BUFFERS; i++) {
+        const struct buffer *b = &buffers[i];
+        pe32_u32 at;
+        if (!b->refs) {
+            continue;
+        }
+        at = (pe32_u32)(b->data - arena);
+        if (start < at + b->bytes && at < start + bytes) {
+            start = at + b->bytes;
+            if (bytes > ARENA_BYTES - start) {
+                return 0;
+            }
+            i = -1; /* check the new place against every buffer */
+        }
+    }
+    return arena + start;
+}
+
 static struct buffer *buffer_new(pe32_u32 bytes, pe32_u32 flags)
 {
     int i;
     for (i = 0; i < (int)MAX_BUFFERS; i++) {
-        if (!buffers[i].used) {
+        if (!buffers[i].refs) {
             struct buffer *b = &buffers[i];
-            clear(b, sizeof *b);
-            bytes = (bytes + 15u) & ~15u;
-            if (bytes > ARENA_BYTES - arena_used) {
+            unsigned char *data;
+            if (bytes > ARENA_BYTES) {
                 return 0;
             }
-            b->data = arena + arena_used;
-            arena_used += bytes;
+            bytes = (bytes + 15u) & ~15u;
+            data = arena_find(bytes);
+            if (!data) {
+                return 0;
+            }
+            clear(b, sizeof *b);
+            clear(data, bytes);
+            b->data = data;
             b->bytes = bytes;
             b->flags = flags;
-            b->used = 1;
+            b->refs = 1;
             b->frequency = 22050;
             b->vtbl = (pe32_u32)(unsigned long)vtable_buffer;
             return b;
@@ -237,7 +293,7 @@ unsigned pe32_dsound_mix(short *out, unsigned frames)
     for (n = 0; n < MAX_BUFFERS; n++) {
         struct buffer *b = &buffers[n];
         pe32_u32 align, total, step, left, right;
-        if (!b->used || !b->playing || (b->flags & DSBCAPS_PRIMARYBUFFER)) {
+        if (!b->refs || !b->playing || (b->flags & DSBCAPS_PRIMARYBUFFER)) {
             continue;
         }
         align = block_align(b);
@@ -442,8 +498,8 @@ static void init_vtables(void)
     V(vtable_ds, 8, ds_get_speaker_config); V(vtable_ds, 9, ds_set_speaker_config);
     V(vtable_ds, 10, ds_initialize);
     ds_object.vtbl = (A)(unsigned long)vtable_ds;
-    V(vtable_buffer, 0, query_interface); V(vtable_buffer, 1, com_add_ref);
-    V(vtable_buffer, 2, com_release); V(vtable_buffer, 3, b_get_caps);
+    V(vtable_buffer, 0, b_query_interface); V(vtable_buffer, 1, b_add_ref);
+    V(vtable_buffer, 2, b_release); V(vtable_buffer, 3, b_get_caps);
     V(vtable_buffer, 4, b_get_current_position); V(vtable_buffer, 5, b_get_format);
     V(vtable_buffer, 6, b_get_volume); V(vtable_buffer, 7, b_get_pan);
     V(vtable_buffer, 8, b_get_frequency); V(vtable_buffer, 9, b_get_status);

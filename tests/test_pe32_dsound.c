@@ -48,6 +48,8 @@ static int run(void)
     unsigned char fmt[16] = {1, 0, 1, 0, 0x44, 0xac, 0, 0, 0x88, 0x58, 1, 0, 2, 0, 16, 0};
     pe32_u32 *vtbl, p1, n1, p2, n2, pos;
     short out[16];
+    pe32_u32 held = 0;
+    int i;
     short samples[2] = {1000, -2000};
 
     assert(pe32_dsound_create(0, &ds, 0) == 0);
@@ -87,7 +89,30 @@ static int run(void)
             (unsigned long)vtbl[15])(buffer, (pe32_u32)-602) == 0);
     pe32_dsound_mix(out, 2);
     assert(out[0] >= 490 && out[0] <= 510);
-    (void)call;
+    /* Released while looping, with no Stop: silent after the last reference. */
+    assert(call(buffer, 1) == 2);
+    assert(call(buffer, 2) == 1);
+    pe32_dsound_mix(out, 8);
+    assert(out[12] && out[14]);                  /* still looping */
+    assert(call(buffer, 2) == 0);
+    pe32_dsound_mix(out, 8);
+    for (i = 0; i < 16; i++) {
+        assert(out[i] == 0);
+    }
+    /* Released buffers give back their slot and memory: far more than the
+     * 128 slots and 32 MiB that can be alive at once. */
+    vtbl = (pe32_u32 *)(unsigned long)*(pe32_u32 *)(unsigned long)ds;
+    desc[2] = 1024 * 1024;
+    for (i = 0; i < 300; i++) {
+        assert(((pe32_u32(PE32_WINAPI *)(pe32_u32, const void *, pe32_u32 *, pe32_u32))
+                (unsigned long)vtbl[3])(ds, desc, &buffer, 0) == 0);
+        if (i % 2) {
+            assert(call(held, 2) == 0);
+            assert(call(buffer, 2) == 0);
+        } else {
+            held = buffer;
+        }
+    }
     return 0;
 }
 

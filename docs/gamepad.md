@@ -136,6 +136,9 @@ mixes for the wall-clock time elapsed since the previous presented frame and
 writes the PCM to the non-blocking `--audio-fd` pipe; the host feeds it to an
 SDL audio stream (no audio device just means silence). The mixer is tested by
 `tests/test_pe32_dsound.c` (run under qemu-i386 via `tests/run_dsound_test.sh`).
+The game has 64 sound channels. To put a new sound on a channel it releases the
+old buffer without stopping it (`0x418010`), so the last `Release` silences the
+buffer and gives back its memory; otherwise a looping sound would never end.
 Mixing advances with presented frames, so audio is chunked per frame. The splash
 music is the only sound the game loads before a mission; other sounds were not
 exercised from the cockpit yet. DirectPlay is still stubbed.
