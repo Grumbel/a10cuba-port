@@ -796,11 +796,10 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
     /* The window gets its own, flat menu. */
     if (mirror) mirror_eye(i);
     if (picture->menu[VR_MENU]) {
-        /* Nearer than the instruments, with the side panels turned in. */
+        /* Nearer than the instruments, with the panels around it turned in. */
         const float w = .72f, h = .54f, z = .7f, side = w * VR_SIDE_WIDTH / VR_MENU_WIDTH;
         quad(vr.menu[VR_MENU], w, h/2, h, z);
-        for (int k = VR_MENU_LEFT; k < VR_MENU_COUNT; ++k) {
-            if (!picture->menu[k]) continue;
+        for (int k = VR_MENU_LEFT; k <= VR_MENU_RIGHT; ++k) {
             float sign = k == VR_MENU_LEFT ? -1 : 1;
             if (!picture->menu[k]) continue;
             glPushMatrix();
@@ -808,6 +807,13 @@ static int draw_eye(int i, GLuint image, int width, int height, const struct vr_
             glRotatef(sign * 35, 0, 1, 0);
             glTranslatef(sign * side/2, 0, 0);
             quad(vr.menu[k], side, h/2, h, 0);
+            glPopMatrix();
+        }
+        if (picture->menu[VR_MENU_BOTTOM]) {
+            glPushMatrix();
+            glTranslatef(0, -h/2 - .01f, z);
+            glRotatef(35, 1, 0, 0);
+            quad(vr.menu[VR_MENU_BOTTOM], w, 0, h * VR_BOTTOM_HEIGHT / VR_MENU_HEIGHT, 0);
             glPopMatrix();
         }
     }
@@ -931,8 +937,9 @@ static void upload_picture(const struct vr_picture *picture)
 {
     for (int k = 0; k < VR_MENU_COUNT; ++k) {
         if (!picture->menu[k] || picture->revision[k] == vr.revision[k]) continue;
-        upload(vr.menu[k], k == VR_MENU ? VR_MENU_WIDTH : VR_SIDE_WIDTH, VR_MENU_HEIGHT,
-               picture->menu[k]);
+        bool side = k == VR_MENU_LEFT || k == VR_MENU_RIGHT;
+        upload(vr.menu[k], side ? VR_SIDE_WIDTH : VR_MENU_WIDTH,
+               k == VR_MENU_BOTTOM ? VR_BOTTOM_HEIGHT : VR_MENU_HEIGHT, picture->menu[k]);
         vr.revision[k] = picture->revision[k];
     }
 }

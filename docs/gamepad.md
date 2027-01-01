@@ -41,7 +41,8 @@ letting go of LB or RB first changes nothing.
   button does with it, with the symbols of the connected gamepad (Xbox,
   PlayStation or Nintendo). "Help while LB or RB is held" under Controls in the
   [menu](menu.md) turns it off (`gamepad-help = 0` in the config file). It is
-  drawn by `src/pad_help.c`, also in the headset.
+  in the lower corners of the window, at its very edge, and in the headset to
+  the left and right of the panel (`src/panels.c`).
 - The left stick is pitch and roll.
 - The right stick keeps what it does until it returns to the centre. Pressing
   RB during a turn does not let go of throttle and rudder.

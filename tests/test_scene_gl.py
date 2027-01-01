@@ -722,13 +722,15 @@ class SceneTests(unittest.TestCase):
                  "--vr-sim", "0,-15,0,700x700", "--screen", "1400x700", "--script", script],
                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
             pictures = [picture(path)[1] for path in paths]
-        # The yellow stripes to the left of the menu, and the rail of our cockpit.
+        # The yellow stripes between the menu and its left panel, and the side of our cockpit.
         for i, get in enumerate(pictures):
             yellow = sum(p[0] > 150 and p[1] > 150 and p[2] < 80
-                         for p in (get(x, y) for x in range(240, 311) for y in range(295, 340)))
+                         for p in (get(x, y) for x in range(356, 376) for y in range(295, 345)))
             self.assertGreater(yellow, 20, i)
-        self.assertNotEqual(pictures[0](80, 500), pictures[1](80, 500))
-        self.assertEqual(pictures[0](80, 500), pictures[2](80, 500))
+        ours, flat, again = (get(80, 600) for get in pictures)
+        self.assertGreater(max(abs(a - b) for a, b in zip(ours, flat)), 10)
+        # The light of the sun may have moved on.
+        self.assertLess(max(abs(a - b) for a, b in zip(ours, again)), 4)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_window_beside_the_headset(self):
@@ -745,13 +747,13 @@ class SceneTests(unittest.TestCase):
                               f"wait 6\nsnapshot {paths[1]}\nwait 1\nquit\n")
             self.assertEqual(subprocess.run(
                 [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "2", "--new-renderer",
-                 "--vr-sim", "0,-15,0,700x700", "--screen", "1400x700", "--script", script],
+                 "--vr-sim", "0,-15,0,700x700", "--screen", "1200x700", "--script", script],
                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
             pictures = [picture(path)[1] for path in paths]
-        # The blue and brown ball, below the menu.
+        # The blue and brown ball, below the menu, which has no panels in so small a window.
         for i, get in enumerate(pictures):
-            self.assertGreater(get(690, 565)[2], 200, i)
-            self.assertLess(get(690, 630)[2], 80, i)
+            self.assertGreater(get(590, 565)[2], 200, i)
+            self.assertLess(get(590, 630)[2], 80, i)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_infrared_screen(self):

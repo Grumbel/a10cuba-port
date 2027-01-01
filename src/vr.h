@@ -12,8 +12,8 @@ enum vr_mirror { VR_MIRROR_2D = 0, VR_MIRROR_LEFT = 1, VR_MIRROR_RIGHT = 2,
                  VR_MIRROR_BOTH = VR_MIRROR_LEFT | VR_MIRROR_RIGHT };
 
 /* The port's menu and the panels beside it (menu.h). */
-enum { VR_MENU, VR_MENU_LEFT, VR_MENU_RIGHT, VR_MENU_COUNT };
-enum { VR_MENU_WIDTH = 1440, VR_MENU_HEIGHT = 1080, VR_SIDE_WIDTH = 720 };
+enum { VR_MENU, VR_MENU_LEFT, VR_MENU_RIGHT, VR_MENU_BOTTOM, VR_MENU_COUNT };
+enum { VR_MENU_WIDTH = 1440, VR_MENU_HEIGHT = 1080, VR_SIDE_WIDTH = 720, VR_BOTTOM_HEIGHT = 390 };
 
 /* What the headset shows. All zero is the flight alone. */
 struct vr_picture {

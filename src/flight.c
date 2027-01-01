@@ -921,7 +921,7 @@ static bool show_frame(void)
     if (run.shoot && app.gl) gl_flight_capture(app.gl, picture_of_state);
     if (app_window_mirrors()) return true;      /* vr_frame shows the window */
     if (run.live) {
-        GlOverlay overlays[3];
+        GlOverlay overlays[APP_OVERLAYS];
         int count = app_overlays(overlays);
         gl_flight_overlay(app.gl, overlays, count);
         if (!SDL_GetRenderLogicalPresentationRect(app.renderer, &dest)) return false;

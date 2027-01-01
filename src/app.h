@@ -81,8 +81,9 @@ void app_pad_help(bool lb, bool rb);
 void app_run_menu(void);
 /* Open it at the next app_run_menu. */
 void app_want_menu(void);
-/* The menu's pictures for the window, or 0 while it is closed. */
-int app_overlays(GlOverlay out[3]);
+/* The pictures over the window: the menu with its panels, or notices and help. */
+enum { APP_OVERLAYS = 4 };
+int app_overlays(GlOverlay out[APP_OVERLAYS]);
 void app_draw_overlays(void);   /* with the SDL renderer */
 /* Save app.snapshot, if any, from the SDL renderer before it is shown. */
 void app_save_snapshot(void);

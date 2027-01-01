@@ -227,7 +227,7 @@ struct GlView {
     char hud_help[256];
     GlOverlay overlays[4];
     int noverlays;
-    unsigned overlay_tex[3], overlay_revision[3];
+    unsigned overlay_tex[4], overlay_revision[4];
     void (*capture)(const uint32_t *pixels, int width, int height);
 };
 

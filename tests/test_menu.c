@@ -4,7 +4,7 @@
 #undef NDEBUG
 #include "menu.h"
 #include "gamepad_map.h"
-#include "pad_help.h"
+#include "panels.h"
 
 #include <assert.h>
 #include <string.h>
@@ -19,33 +19,46 @@ static void keys(enum menu_key key, int count)
     while (count--) assert(menu_key(&menu, key) == MENU_NOTHING);
 }
 
-/* Help while LB or RB is held: on both sides, with the middle left free. */
-static void test_pad_help(void)
+/* Help while LB or RB is held: at the inner edge, which the window puts into
+ * its corners. */
+static void test_held(void)
 {
-    static uint32_t picture[2][MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
-    const size_t wide = MENU_WIDTH * MENU_SCALE, size = sizeof picture[0] / sizeof *picture[0];
-    for (int layer = 1; layer < 4; ++layer) {
-        menu_draw_notice(picture[0], NULL);
-        pad_help_draw(picture[0], layer & 1, layer & 2, &pad_labels_xbox);
-        int left = 0, right = 0;
-        for (size_t i = 0; i < size; ++i) {
-            size_t x = i % wide;
-            if (!picture[0][i]) continue;
-            assert(x < wide / 3 || x >= wide - wide / 3);
-            ++*(x < wide / 2 ? &left : &right);
+    static uint32_t before[sizeof side / sizeof *side];
+    const size_t wide = MENU_SIDE_WIDTH * MENU_SCALE, used = HELD_WIDTH * MENU_SCALE;
+    for (int i = 0; i < 2; ++i) {
+        memset(before, 0, sizeof before);
+        for (int layer = 1; layer < 4; ++layer) {
+            panel_draw_held(i, side, layer & 1, layer & 2, &pad_labels_xbox);
+            for (size_t k = 0; k < sizeof side / sizeof *side; ++k)
+                assert(!side[k] || (i ? k % wide < used : k % wide >= wide - used));
+            /* Down to the last line and out to the edge of the window. */
+            assert(side[sizeof side / sizeof *side - (i ? wide - used + 1 : used)]);
+            assert(memcmp(side, before, sizeof side));
+            memcpy(before, side, sizeof side);
         }
-        assert(left && right);
-        assert(layer == 1 || memcmp(picture[0], picture[1], sizeof picture[0]));
-        memcpy(picture[1], picture[0], sizeof picture[0]);
+        panel_draw_held(i, side, true, true, &pad_labels_sony);
+        assert(memcmp(side, before, sizeof side));
     }
-    menu_draw_notice(picture[0], NULL);
-    pad_help_draw(picture[0], true, true, &pad_labels_sony);
-    assert(memcmp(picture[0], picture[1], sizeof picture[0]));
+}
+
+/* How to play knows the keys as well. */
+static void test_panels(void)
+{
+    static uint32_t other[sizeof side / sizeof *side],
+                    bottom[MENU_WIDTH * PANEL_BOTTOM_HEIGHT * MENU_SCALE * MENU_SCALE];
+    panel_draw(PANEL_LEFT, side, &pad_labels_xbox, true);
+    panel_draw(PANEL_LEFT, other, &pad_labels_xbox, false);
+    assert(memcmp(side, other, sizeof side));
+    assert(!menu_keyboard_line(27));    /* what fits into the panel */
+    panel_draw(PANEL_RIGHT, side, &pad_labels_nintendo, true);
+    panel_draw(PANEL_BOTTOM, bottom, &pad_labels_xbox, true);
+    assert(side[0] && bottom[0]);
 }
 
 int main(void)
 {
-    test_pad_help();
+    test_held();
+    test_panels();
     /* The page about the gamepad knows everything it can do. */
     for (int button = 0; button < GP_BUTTON_COUNT; ++button)
         for (int layer = 0; layer < 4; ++layer)
@@ -151,7 +164,5 @@ int main(void)
     keys(MENU_DOWN, 50);
     menu_draw(&menu);
     keys(MENU_BACK, 3);
-    menu_draw_side(0, side);
-    menu_draw_side(1, side);
     return 0;
 }

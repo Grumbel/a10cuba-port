@@ -1513,6 +1513,11 @@ void gl_flight_draw_overlay(GlView *v)
             tex_params(v);
             v->gl.TexImage2D(GL_TEXTURE_2D, 0, v->internal_rgba, o->width, o->height, 0, GL_RGBA,
                              GL_UNSIGNED_BYTE, o->pixels);
+            /* Hardly ever the size of the window: text needs all its pixels. */
+            if (v->gl.GenerateMipmap) v->gl.GenerateMipmap(GL_TEXTURE_2D);
+            v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                v->gl.GenerateMipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+            v->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             v->overlay_revision[i] = o->revision;
         }
         draw_quad(v, x, y, x + o->dest.w / w * 2, y - o->dest.h / h * 2, 0, 0, 1, 1);

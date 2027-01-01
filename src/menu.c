@@ -16,10 +16,9 @@ enum {
     STATE_LEFT = 6, STATE_ROWS = 10, PICTURE = 160, PICTURE_HIGH = 120
 };
 
-static const float ITEM_SIZE = 13, STATE_SIZE = 11.5f, TEXT_SIZE = 10.5f, SIDE_SIZE = 10;
+static const float ITEM_SIZE = 13, STATE_SIZE = 11.5f, TEXT_SIZE = 10.5f;
 /* Where the columns of a page of text begin. */
-static const int key_columns[] = {0, 90, 0, 0, 0}, pad_columns[] = {0, 62, 144, 226, 306},
-                 side_columns[] = {0, 72, 0, 0, 0}, side_pad_columns[] = {0, 60, 144, 0, 0};
+static const int key_columns[] = {0, 90, 0, 0, 0}, pad_columns[] = {0, 62, 144, 226, 306};
 
 /* 0xAABBGGRR */
 static const uint32_t panel_color = 0xf0202818, title_color = 0xff2c5c34,
@@ -512,32 +511,7 @@ void menu_draw_notice(uint32_t pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * ME
     print(out, (float)x + 12, MENU_HEIGHT - 1.5f * LINE, ITEM_SIZE, FONT_PLAIN, text, white);
 }
 
-void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT * MENU_SCALE *
-                                              MENU_SCALE])
+const char *menu_keyboard_line(int i)
 {
-    struct canvas out = {pixels, MENU_SIDE_WIDTH};
-    char line[LINE_CHARS];
-    int y = 27, step = TEXT_LINE - 1;
-    fill(out, 0, 0, MENU_SIDE_WIDTH, MENU_HEIGHT, panel_color);
-    fill(out, 0, 0, MENU_SIDE_WIDTH, TITLE, title_color);
-    print(out, 8, TITLE / 2.0f, 13, FONT_BOLD, side ? "Gamepad" : "Keyboard and mouse", white);
-    if (!side) {
-        step = (MENU_HEIGHT - y) / (int)(sizeof keyboard / sizeof *keyboard);
-        for (size_t i = 0; i < sizeof keyboard / sizeof *keyboard; ++i, y += step)
-            print_columns(out, 8, y, SIDE_SIZE, side_columns, keyboard[i]);
-        return;
-    }
-    print_columns(out, 8, y, SIDE_SIZE, side_pad_columns, "\talone\twith RB");
-    y += step;
-    for (size_t i = 0; i < sizeof buttons / sizeof *buttons; ++i, y += step) {
-        snprintf(line, sizeof line, "%s\t%s\t%s", buttons[i].name,
-                 menu_action_of(buttons[i].button, 0, 0), menu_action_of(buttons[i].button, 0, 1));
-        print_columns(out, 8, y, SIDE_SIZE, side_pad_columns, line);
-    }
-    y += 6;
-    static const char *const rest[] = {
-        "Left stick\tpitch and roll", "RB, tap LB\tnext view", "Start\tthis menu",
-        "LB has more: see Controls in the menu."};
-    for (size_t i = 0; i < sizeof rest / sizeof *rest; ++i, y += step)
-        print_columns(out, 8, y, SIDE_SIZE, side_columns, rest[i]);
+    return i < (int)(sizeof keyboard / sizeof *keyboard) ? keyboard[i] : NULL;
 }

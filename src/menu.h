@@ -88,8 +88,7 @@ void menu_draw_notice(uint32_t pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * ME
                       const char *text);
 /* What a button of the gamepad does with LB and RB (gamepad_map.h), or "". */
 const char *menu_action_of(int button, int lb, int rb);
-/* The controls beside the menu: 0 keyboard, 1 gamepad. */
-void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT *
-                                                MENU_SCALE * MENU_SCALE]);
+/* The keys, each "key\taction", or null after the last one. */
+const char *menu_keyboard_line(int i);
 
 #endif

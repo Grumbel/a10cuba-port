@@ -3,7 +3,7 @@
 
 #define _GNU_SOURCE
 #include "app.h"
-#include "pad_help.h"
+#include "panels.h"
 #include "app_hooks.h"
 
 #include <fcntl.h>
@@ -15,14 +15,21 @@
 
 struct app app = {.mailbox_fd = -1};
 
-static uint32_t side_pixels[2][MENU_SIDE_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
+static void draw_panels(void);
+
+/* Around the menu. */
+enum { SIDE_PIXELS = MENU_SIDE_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE,
+       BOTTOM_PIXELS = MENU_WIDTH * PANEL_BOTTOM_HEIGHT * MENU_SCALE * MENU_SCALE };
+static uint32_t side_pixels[2][SIDE_PIXELS], bottom_pixels[BOTTOM_PIXELS];
+static unsigned panel_revision[PANEL_COUNT];
+/* Over the flight: a notice, and help for LB and RB on both sides. */
+static uint32_t held_pixels[2][SIDE_PIXELS];
+static unsigned held_revision[2];
 static bool menu_wanted, told;
-/* Over the flight: a notice and the help for LB and RB. */
 static uint32_t notice_pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE];
-static unsigned notice_revision = 1u << 31;    /* apart from those of the menu */
+static unsigned notice_revision;
+static unsigned last_revision = 1u << 31;  /* apart from those of the menu */
 static Uint64 notice_end;
-static char notice_text[96];
-static bool notice_drawn;
 static int help_layer;          /* shown: 1 LB, 2 RB, 3 both, or 0 */
 static char notice[96];         /* first message of the next menu */
 static SDL_Keycode swallowed;   /* the key that closed the menu, until it is up */
@@ -327,8 +334,7 @@ bool app_open(const struct app_options *o)
     app.menu.settings = &app.settings;
     app.menu.has_opengl = app.gl != NULL && !o->no_vr;
     app.menu.has_headset = app.mailbox != NULL;
-    menu_draw_side(0, side_pixels[0]);
-    menu_draw_side(1, side_pixels[1]);
+    draw_panels();
     apply_vsync();
     apply_setting(SET_VOLUME);
     if (o->script) {
@@ -437,18 +443,13 @@ static void draw_over_mirror(void)
     app.snapshot = NULL;
 }
 
-static bool shows_over_flight(void)
-{
-    return help_layer || SDL_GetTicks() < notice_end;
-}
-
 void app_headset_frame(SDL_Renderer *dialog)
 {
     static int worn = -1;
     struct vr_picture picture = {.dialog = dialog, .only_worn = app.menu.headset == HEADSET_AUTO};
     if (!app_headset_on()) return;
     if (!dialog) {
-        GlOverlay overlays[3];
+        GlOverlay overlays[APP_OVERLAYS];
         int count = app_overlays(overlays);
         gl_flight_overlay(app.gl, overlays, count);
         picture.before_swap = draw_over_mirror;
@@ -464,12 +465,20 @@ void app_headset_frame(SDL_Renderer *dialog)
     if (app.menu.depth) {
         picture.menu[VR_MENU] = app.menu.pixels;
         picture.revision[VR_MENU] = app.menu.revision;
-        picture.revision[VR_MENU_LEFT] = picture.revision[VR_MENU_RIGHT] = 1;
-        picture.menu[VR_MENU_LEFT] = side_pixels[0];
-        picture.menu[VR_MENU_RIGHT] = side_pixels[1];
-    } else if (!dialog && shows_over_flight()) {
+        for (int i = 0; i < 2; ++i) {
+            picture.menu[VR_MENU_LEFT + i] = side_pixels[i];
+            picture.revision[VR_MENU_LEFT + i] = panel_revision[PANEL_LEFT + i];
+        }
+        picture.menu[VR_MENU_BOTTOM] = bottom_pixels;
+        picture.revision[VR_MENU_BOTTOM] = panel_revision[PANEL_BOTTOM];
+    } else if (!dialog && (help_layer || SDL_GetTicks() < notice_end)) {
+        /* An empty picture without a notice. */
         picture.menu[VR_MENU] = notice_pixels;
         picture.revision[VR_MENU] = notice_revision;
+        for (int i = 0; help_layer && i < 2; ++i) {
+            picture.menu[VR_MENU_LEFT + i] = held_pixels[i];
+            picture.revision[VR_MENU_LEFT + i] = held_revision[i];
+        }
     }
     if (app.eyes) {
         SDL_Surface *pair = vr_preview(&picture);
@@ -496,12 +505,21 @@ void app_headset_frame(SDL_Renderer *dialog)
 
 /* ---- Menu ------------------------------------------------------------------- */
 
-static SDL_FRect menu_place(void)
+/* The menu with its panels needs this much, and looks small in less. */
+enum { AROUND_GAP = 6, AROUND_WIDTH = MENU_WIDTH + 2 * (MENU_SIDE_WIDTH + AROUND_GAP),
+       AROUND_HEIGHT = MENU_HEIGHT + AROUND_GAP + PANEL_BOTTOM_HEIGHT };
+
+/* Where the menu is, and whether the panels have room. */
+static SDL_FRect menu_place(bool *panels)
 {
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(app.window, &w, &h);
-    float scale = SDL_min((float)w / MENU_WIDTH, (float)h / MENU_HEIGHT);
-    return (SDL_FRect){((float)w - MENU_WIDTH * scale) / 2, ((float)h - MENU_HEIGHT * scale) / 2,
+    float scale = SDL_min((float)w / AROUND_WIDTH, (float)h / AROUND_HEIGHT);
+    float high = MENU_HEIGHT;
+    *panels = scale >= 1.25f;
+    if (*panels) high = AROUND_HEIGHT;
+    else scale = SDL_min((float)w / MENU_WIDTH, (float)h / MENU_HEIGHT);
+    return (SDL_FRect){((float)w - MENU_WIDTH * scale) / 2, ((float)h - high * scale) / 2,
                        MENU_WIDTH * scale, MENU_HEIGHT * scale};
 }
 
@@ -518,19 +536,20 @@ static const struct pad_labels *pad_labels(void)
     }
 }
 
-static void draw_over_flight(void)
+static void draw_panels(void)
 {
-    notice_drawn = SDL_GetTicks() < notice_end;
-    menu_draw_notice(notice_pixels, notice_drawn ? notice_text : NULL);
-    if (help_layer) pad_help_draw(notice_pixels, help_layer & 1, help_layer & 2, pad_labels());
-    ++notice_revision;
+    uint32_t *const pixels[] = {side_pixels[0], side_pixels[1], bottom_pixels};
+    for (int i = 0; i < PANEL_COUNT; ++i) {
+        panel_draw((enum panel)i, pixels[i], pad_labels(), app.menu.gamepad[0]);
+        panel_revision[i] = ++last_revision;
+    }
 }
 
 void app_notice(const char *text)
 {
-    SDL_strlcpy(notice_text, text, sizeof notice_text);
+    menu_draw_notice(notice_pixels, text);
+    notice_revision = ++last_revision;
     notice_end = SDL_GetTicks() + 2000;
-    draw_over_flight();
 }
 
 void app_pad_help(bool lb, bool rb)
@@ -542,34 +561,64 @@ void app_pad_help(bool lb, bool rb)
     if (!layer) since = 0;
     else if (!since) since = now;
     if (layer && now - since < DELAY) layer = 0;
-    if (layer == help_layer && !(layer && notice_drawn && now >= notice_end)) return;
+    if (layer == help_layer) return;
     help_layer = layer;
-    draw_over_flight();
+    for (int i = 0; layer && i < 2; ++i) {
+        panel_draw_held(i, held_pixels[i], layer & 1, layer & 2, pad_labels());
+        held_revision[i] = ++last_revision;
+    }
+    /* The headset shows both on one plane. */
+    if (layer && now >= notice_end) {
+        menu_draw_notice(notice_pixels, NULL);
+        notice_revision = ++last_revision;
+    }
 }
 
-int app_overlays(GlOverlay out[3])
+static GlOverlay side_overlay(const uint32_t *pixels, unsigned revision, SDL_FRect dest)
 {
-    SDL_FRect at = menu_place();
+    return (GlOverlay){pixels, MENU_SIDE_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE, revision, dest};
+}
+
+int app_overlays(GlOverlay out[APP_OVERLAYS])
+{
+    int count = 0;
     if (!app.menu.depth) {
-        out[0] = (GlOverlay){notice_pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,
-                             notice_revision, at};
-        return shows_over_flight();
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(app.window, &w, &h);
+        float scale = SDL_min((float)w / MENU_WIDTH, (float)h / MENU_HEIGHT);
+        float side = MENU_SIDE_WIDTH * scale, top = (float)h - MENU_HEIGHT * scale;
+        SDL_FRect at = {((float)w - MENU_WIDTH * scale) / 2, top, MENU_WIDTH * scale, MENU_HEIGHT * scale};
+        if (SDL_GetTicks() < notice_end)
+            out[count++] = (GlOverlay){notice_pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,
+                                       notice_revision, at};
+        /* In the corners of the window, without the empty part. */
+        for (int i = 0; help_layer && i < 2; ++i) {
+            float x = i ? (float)w - HELD_WIDTH * scale : HELD_WIDTH * scale - side;
+            out[count++] = side_overlay(held_pixels[i], held_revision[i],
+                                        (SDL_FRect){x, top, side, at.h});
+        }
+        return count;
     }
-    float side = at.w * MENU_SIDE_WIDTH / MENU_WIDTH;
-    out[0] = (GlOverlay){app.menu.pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,
-                         app.menu.revision, at};
-    if (at.x < side) return 1;
+    bool panels;
+    SDL_FRect at = menu_place(&panels);
+    out[count++] = (GlOverlay){app.menu.pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,
+                               app.menu.revision, at};
+    if (!panels) return count;
+    float side = at.w * MENU_SIDE_WIDTH / MENU_WIDTH, gap = at.w * AROUND_GAP / MENU_WIDTH;
     for (int i = 0; i < 2; ++i) {
-        SDL_FRect beside = {i ? at.x + at.w : at.x - side, at.y, side, at.h};
-        out[1 + i] = (GlOverlay){side_pixels[i], MENU_SIDE_WIDTH * MENU_SCALE,
-                                 MENU_HEIGHT * MENU_SCALE, 1, beside};
+        float x = i ? at.x + at.w + gap : at.x - side - gap;
+        out[count++] = side_overlay(side_pixels[i], panel_revision[PANEL_LEFT + i],
+                                    (SDL_FRect){x, at.y, side, at.h});
     }
-    return 3;
+    out[count++] = (GlOverlay){bottom_pixels, MENU_WIDTH * MENU_SCALE, PANEL_BOTTOM_HEIGHT * MENU_SCALE,
+                               panel_revision[PANEL_BOTTOM],
+                               {at.x, at.y + at.h + gap, at.w, at.w * PANEL_BOTTOM_HEIGHT / MENU_WIDTH}};
+    return count;
 }
 
 void app_draw_overlays(void)
 {
-    GlOverlay overlays[3];
+    GlOverlay overlays[APP_OVERLAYS];
     SDL_RendererLogicalPresentation mode;
     int w, h, count = app_overlays(overlays);
     if (!count) return;
@@ -613,8 +662,9 @@ static void name_gamepad(void)
         if (!pads[i]) continue;
         const char *name = SDL_GetGamepadName(pads[i]);
         SDL_strlcpy(app.menu.gamepad, name ? name : "gamepad", sizeof app.menu.gamepad);
-        return;
+        break;
     }
+    draw_panels();
 }
 
 static void quick_load(void)
@@ -769,7 +819,8 @@ static void menu_event(const SDL_Event *e)
         float density = SDL_GetWindowPixelDensity(app.window);
         float x = (click ? e->button.x : e->motion.x) * density;
         float y = (click ? e->button.y : e->motion.y) * density;
-        SDL_FRect at = menu_place();
+        bool panels;
+        SDL_FRect at = menu_place(&panels);
         bool hit = menu_point(&app.menu, (int)((x - at.x) * MENU_WIDTH / at.w),
                               (int)((y - at.y) * MENU_HEIGHT / at.h));
         if (click && e->button.button == SDL_BUTTON_RIGHT) act(menu_key(&app.menu, MENU_BACK));

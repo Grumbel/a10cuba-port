@@ -27,6 +27,18 @@ Settings apply at once and are kept in `a10cuba/config` in the XDG config
 directory (`--config-dir`, `--show-paths`). The headset setting is not kept.
 Command line options are for one run and are not written.
 
+## Panels around the menu
+
+To the left of the menu is how to play, after the game's manual (`GAME.HLP`): take
+off, each kind of weapon, missiles, waypoints, landing. To the right is the
+gamepad's layout, from the table in `src/gamepad_map.h`, and below the keys.
+Buttons look like those of the connected gamepad; without one, how to play names
+the keys. `src/panels.c` draws them.
+
+The window shows them from 1215x620 pixels on. In a smaller or narrower one, such as
+4:3 at 1024x768, the menu has the window for itself. In the headset they are
+always there, turned towards the eyes.
+
 ## Pausing
 
 The original has no pause besides its map, which the port does not show. The host sends option 1
