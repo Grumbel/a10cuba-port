@@ -591,6 +591,28 @@ class SceneTests(unittest.TestCase):
         self.assertLess(television[1][0], 90, television)
 
     @unittest.skipUnless(HOST.is_file(), "requires SDL host")
+    def test_small_screen_is_not_on_the_glass(self):
+        """The list of damages shows on its screen only, not on the glass of the HUD."""
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+                       XDG_CONFIG_HOME=directory)
+            paths = [Path(directory, f"{i}.bmp") for i in range(2)]
+            script = Path(directory, "script")
+            script.write_text(f"wait 20\nsnapshot {paths[0]}\nkeydown Keypad -\nwait 2\nkeyup Keypad -\n"
+                              f"wait 6\nsnapshot {paths[1]}\nquit\n")
+            self.assertEqual(subprocess.run(
+                [HOST, "--runner", RUNNER, "--game-dir", GAME, "--mission", "1", "--new-renderer",
+                 "--cockpit-3d", "--screen", "1544x870", "--script", script],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode, 0)
+            pictures = [picture(path)[1] for path in paths]
+        def green(get, columns, rows):
+            return sum(g > max(r, b) + 2 for x in columns for y in rows for r, g, b in [get(x, y)])
+        # Places of the largest art, which begins at column 196. Grey ground is behind the glass.
+        letters = [green(get, range(196 + 930, 196 + 1110), range(640, 840)) for get in pictures]
+        self.assertGreater(letters[1], 1000)
+        self.assertEqual([green(get, range(196 + 420, 196 + 735), range(260, 355)) for get in pictures], [0, 0])
+
+    @unittest.skipUnless(HOST.is_file(), "requires SDL host")
     def test_radar_in_the_window(self):
         """The test of the radar warner has lines on its screen, in both cockpits."""
         def lines(path):

@@ -1636,9 +1636,12 @@ static void build_panel(GlView *v)
     flat(&to, vec(-0.31f, low.y, low.z), vec(0.31f, low.y, low.z), vec(0.31f, low.y - 0.02f, 0.9f),
          vec(-0.31f, low.y - 0.02f, 0.9f), grey(0.18f));
     const int before = to.count;
-    for (int i = 1; c->glass && i < 5; ++i)
-        put(&to, art_vert(&p, GLASS_AT[0][0], GLASS_AT[0][1], 0, 1)), put(&to, art_vert(&p, GLASS_AT[i][0], GLASS_AT[i][1], 0, 1)),
-            put(&to, art_vert(&p, GLASS_AT[i + 1][0], GLASS_AT[i + 1][1], 0, 1));
+    Vert corner[6];             /* black, without a picture */
+    for (int i = 0; i < 6; ++i) {
+        corner[i] = art_vert(&p, GLASS_AT[i][0], GLASS_AT[i][1], 0, 0);
+        corner[i].u = -2;
+    }
+    for (int i = 1; c->glass && i < 5; ++i) put(&to, corner[0]), put(&to, corner[i]), put(&to, corner[i + 1]);
     int all = upload(v, c->panel_vbo, &to);
     c->panel_verts = all ? before : 0;
     c->glass_verts = all ? all - before : 0;
@@ -2932,7 +2935,7 @@ void cockpit_gl_draw(GlView *v, const GlEye *eye, const float seat[9], Vec3 sun,
     draw(v, c->lamp_vbo, 0, c->lamp_verts);
     draw_needles(v);
     if (!glass) return;
-    /* The glass of the HUD, where the picture is black. */
+    /* The glass of the HUD makes what is behind it darker. */
     v->gl.Enable(GL_BLEND);
     v->gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     v->gl.DepthMask(0);
