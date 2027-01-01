@@ -694,9 +694,13 @@ only as far as there is memory (`readable`). Without that it crashed in missions
   calls them glass, so the host never shows them.
 * `src/hud_gl.c` draws the marks with smooth edges at the size of the window.
   The pitch ladder comes in 16ths of a pixel.
-* Pitch ladder, waypoint, flight path, bomb sight and target boxes belong to
-  the world. Between two steps they turn with the camera; those that wait at
-  the edge for something outside stay there. All else is up to a step ahead.
+  The places of its numbers, which the game rounds to pixels, do here, too.
+* Nothing of this turns with the camera between two steps: the pitch ladder
+  (`FUN_10016460`) follows pitch and roll but not the heading, and has a scale
+  of its own (`0xa50c8`). The runner sends these, and the host blends them.
+  Flight path, bomb sight, waypoint and target boxes go straight from where
+  they were a step before. With the turn of the camera instead, all lines shook
+  20 times a second in every curve. All else is up to a step ahead.
 * In the headset the marks are far away, as before, and only seen through the
   glass. The older path also shows a faint copy on the glass itself.
 

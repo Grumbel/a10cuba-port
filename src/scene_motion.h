@@ -97,4 +97,36 @@ static inline void scene_rigid_add(struct scene_rigid *r, const float place[3], 
     for (int i = 0; i < 9; ++i) r->axes[i] += (axes[i] - r->axes[i]) / r->steps;
 }
 
+/* The pitch ladder of the head-up display goes up and down and rolls around a
+ * point, but does not turn with the heading as the world does. */
+struct scene_ladder {
+    float x, y, pitch, roll;    /* radians */
+    float scale;                /* pixels for one of them, 0 without a ladder */
+};
+
+static inline struct scene_ladder scene_ladder_at(const struct scene_ladder *a, const struct scene_ladder *b, float t)
+{
+    struct scene_ladder at = *b;
+    float pitch = b->pitch - a->pitch, roll = remainderf(b->roll - a->roll, 6.2831853f);
+    /* Another view, or straight up, where the heading turns round. */
+    if (a->scale != b->scale || a->x != b->x || a->y != b->y || fabsf(pitch) > 0.3f || fabsf(roll) > 1)
+        return at;
+    at.pitch = a->pitch + t * pitch;
+    at.roll = b->roll + (t - 1) * roll;
+    return at;
+}
+
+/* Where a point of the ladder FROM is on the ladder TO. */
+static inline void scene_ladder_move(const struct scene_ladder *from, const struct scene_ladder *to,
+                                     const float point[2], float out[2])
+{
+    float x = point[0] - from->x, y = point[1] - from->y;
+    float c = cosf(from->roll), s = sinf(from->roll);
+    float along = c * x + s * y, down = c * y - s * x + (to->pitch - from->pitch) * to->scale;
+    c = cosf(to->roll);
+    s = sinf(to->roll);
+    out[0] = to->x + c * along - s * down;
+    out[1] = to->y + s * along + c * down;
+}
+
 #endif

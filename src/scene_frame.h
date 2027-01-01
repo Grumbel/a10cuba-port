@@ -46,9 +46,16 @@
  * Mark: {kind | SCENE_MARK_MOVES, x | y << 16, ...}, from the top left corner of
  * the display in the game's pixels. Lines have both ends in 16ths of a pixel.
  * Glyphs have {bytes | rows << 16} and the bits, padded to whole words, the
- * highest one of each byte at the left. Marks that move belong to something in
- * the world, which the camera sees at x / focal, (top - y) / focal. */
-#define SCENE_FRAME 0xa10f000bu
+ * highest one of each byte at the left. Bits 8 and 12 of their size begin what
+ * to add to x and y, in 16ths of a pixel. Marks that move have the part of the
+ * display they belong to << 16, the same in the next message.
+ *
+ * SCENE_MARK_LADDER is not drawn: {kind | scale << 16, x | y << 16, pitch | roll
+ * << 16}. Marks with SCENE_MARK_ON_LADDER are where they are for these angles
+ * (0x10000 is all round), which turn them around x, y and move them down by
+ * pitch * scale / 0x10000 pixels before that. The game rounds this way down: bits
+ * 8 to 15 of the first word are what is missing, in 256ths of a pixel. */
+#define SCENE_FRAME 0xa10f000du
 
 enum {
     SCENE_CAMERA,                   /* rows of the matrix from world to eye, like an object's axes */
@@ -109,8 +116,8 @@ enum { SCENE_TERRAIN, SCENE_FLAT, SCENE_SHADOW, SCENE_SOLID,
        SCENE_BILLBOARD /* turned to the camera */, SCENE_SHELL,
        SCENE_CANOPY, SCENE_HILL, SCENE_STARS, SCENE_KINDS,
        SCENE_OWN = 0x100, SCENE_OWN_LOAD = 0x200, SCENE_UNSEEN = 0x400 };
-enum { SCENE_MARK_LINE, SCENE_MARK_DASHED /* 2 pixels of 4 */, SCENE_MARK_GLYPH,
-       SCENE_MARK_KINDS, SCENE_MARK_MOVES = 0x100 };
+enum { SCENE_MARK_LINE, SCENE_MARK_DASHED /* 2 pixels of 4 */, SCENE_MARK_GLYPH, SCENE_MARK_LADDER,
+       SCENE_MARK_KINDS, SCENE_MARK_MOVES = 0x100, SCENE_MARK_ON_LADDER = 0x200 };
 enum { SCENE_MARK_WORDS = 3, SCENE_GLYPH_BYTES = 3, SCENE_GLYPH_ROWS = 24, SCENE_HUD_WORDS = 8192 };
 enum { SCENE_BAND_LIMIT = 8, SCENE_LEVEL = 6000 };
 enum { SCENE_OBJECT_WORDS = 10, SCENE_MESH_WORDS = 4 };

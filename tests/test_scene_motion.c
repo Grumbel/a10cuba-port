@@ -45,6 +45,30 @@ static void check_rigid(void)
     assert(rigid.place[1] == -40 && rigid.steps == 1);
 }
 
+static void check_ladder(void)
+{
+    /* A line 100 pixels to the right is below the middle after a roll to the right
+     * (y goes down), and moves down by the pitch. */
+    const struct scene_ladder level = {200, 100, 0, 0, 800}, rolled = {200, 100, 0.05f, 0.5f, 800};
+    const float point[2] = {300, 100};
+    float out[2], back[2];
+    scene_ladder_move(&level, &rolled, point, out);
+    assert(fabsf(out[0] - (200 + 100 * cosf(0.5f) - 40 * sinf(0.5f))) < 1e-3f);
+    assert(fabsf(out[1] - (100 + 100 * sinf(0.5f) + 40 * cosf(0.5f))) < 1e-3f);
+    scene_ladder_move(&rolled, &level, out, back);
+    assert(fabsf(back[0] - 300) < 1e-3f && fabsf(back[1] - 100) < 1e-3f);
+
+    struct scene_ladder half = scene_ladder_at(&level, &rolled, 0.5f);
+    assert(fabsf(half.pitch - 0.025f) < 1e-6f && fabsf(half.roll - 0.25f) < 1e-6f);
+    /* On its back it takes the short way. */
+    const struct scene_ladder left = {200, 100, 0, -3.1f, 800}, right = {200, 100, 0, 3.1f, 800};
+    half = scene_ladder_at(&left, &right, 0.5f);
+    assert(fabsf(fabsf(half.roll) - 3.14159f) < 1e-3f);
+    /* There was none before. */
+    half = scene_ladder_at(&(struct scene_ladder){0}, &rolled, 0.5f);
+    assert(half.roll == rolled.roll && half.pitch == rolled.pitch);
+}
+
 int main(void)
 {
     struct scene_clock clock = {0};
@@ -90,5 +114,6 @@ int main(void)
     assert(mixed[0] == 1 && mixed[4] == 0);
     assert(!scene_turned_far(upright, turned, 0.5f) && scene_turned_far(upright, turned, 0.9f));
     check_rigid();
+    check_ladder();
     return 0;
 }

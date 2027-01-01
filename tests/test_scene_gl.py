@@ -4,6 +4,7 @@
 
 """Check the scene renderer with made-up messages and optional live flights."""
 
+import math
 import os
 from pathlib import Path
 import shutil
@@ -17,10 +18,10 @@ import unittest
 # Somebody may touch a real gamepad while the tests run.
 os.environ["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0001/0x0001"
 
-LIVE, SCENE, BARE, PANEL = 0xa10f0005, 0xa10f000b, 0xa10f000c, 0xa10f0008
+LIVE, SCENE, BARE, PANEL = 0xa10f0005, 0xa10f000d, 0xa10f000c, 0xa10f0008
 TERRAIN, FLAT, SHADOW, SOLID, BILLBOARD, SHELL, CANOPY, HILL, STARS = range(9)
 HEAD, BANDS, MARKS = 46, 21, 33
-LINE, DASHED, GLYPH, MOVES = 0, 1, 2, 0x100
+LINE, DASHED, GLYPH, LADDER, MOVES, ON_LADDER = 0, 1, 2, 3, 0x100, 0x200
 ON_FACE = 0x8000
 LIT, UNLIT, BOTH_SIDES = 0x80, 0x84, 0x81
 UNSEEN = 0x400
@@ -397,6 +398,60 @@ class SceneTests(unittest.TestCase):
         self.messages(420, mission=2, inputs_at=inputs, panels=panels)
         self.assertGreater(len({top for top, _ in panels}), 3, "it never shook")
         self.assertEqual(len({top - shake[1] for top, shake in panels}), 1)
+
+    def test_ladder_of_the_hud(self):
+        """It goes from step to step by pitch and roll alone, also in a curve."""
+        def pairs(word):
+            return struct.unpack("<2h", struct.pack("<I", word))
+
+        def read(words):
+            """The ladder, the lines on it and the heading."""
+            at = HEAD + words[10]
+            for _ in range(words[11]):
+                sizes, indices = words[at + 1:at + 3]
+                vertices, faces = sizes & 0xffff, sizes >> 16
+                at += 4 + (3 * vertices + 1) // 2 + (3 * faces + 1) // 2 + 2 * faces + (indices + 1) // 2
+            at += 10 * words[12]
+            ladder, lines = None, []
+            for _ in range(words[MARKS]):
+                flags, first, second = words[at:at + 3]
+                at += 3
+                if flags & 0xff == GLYPH:
+                    at += ((second & 0xff) * (second >> 16) + 3) // 4
+                elif flags & 0xff == LADDER:
+                    ladder = (*pairs(first), *(a * math.tau / 65536 for a in pairs(second)),
+                              (flags >> 16) / math.tau, (flags >> 8 & 0xff) / 256)
+                elif flags & ON_LADDER:
+                    lines.append([v / 16 for v in pairs(first) + pairs(second)])
+            self.assertEqual(at, len(words))
+            ahead = struct.unpack("<9h", struct.pack("<5I", *words[:5])[:18])[6:]
+            return ladder, lines, math.atan2(ahead[0], ahead[2])
+
+        def move(old, new, x, y):
+            x, y = x - old[0], y - old[1]
+            c, s = math.cos(old[3]), math.sin(old[3])
+            x, y = c * x + s * y, c * y - s * x + (new[2] - old[2]) * new[4] + old[5] - new[5]
+            c, s = math.cos(new[3]), math.sin(new[3])
+            return new[0] + c * x - s * y, new[1] + s * x + c * y
+
+        keys = [(1, 0x30, 1, 0)], [(1, 0x30, 0, 0)]
+        inputs = {10 + 8 * i: keys[i % 2] for i in range(6)}
+        inputs[58], inputs[61] = [(1, 0x41, 1, 0)], [(1, 0x41, 0, 0)]      # no autopilot
+        inputs[70] = [(2, 420, 300, 0)]
+        steps = [read(words) for words in self.messages(160, mission=2, inputs_at=inputs)]
+        off, rolls, turns = [], [], []
+        for (old, before, was), (new, now, heading) in zip(steps, steps[1:]):
+            if not old or not new or old[4] != new[4]: continue
+            rolls.append(abs(math.remainder(new[3] - old[3], math.tau)))
+            turns.append(abs(math.remainder(heading - was, math.tau)))
+            if rolls[-1] < 0.01: continue
+            for line in before:
+                there = move(old, new, *line[:2]) + move(old, new, *line[2:])
+                # Lines at the edge are cut off, and new ones come in.
+                off.append(min((max(abs(a - b) for a, b in zip(there, other)) for other in now), default=99))
+        self.assertGreater(max(rolls), 0.02)
+        self.assertGreater(max(turns), 0.002)
+        self.assertLess(sorted(off)[len(off) // 2], 0.1)
 
     def test_stream(self):
         known, sent = set(), []

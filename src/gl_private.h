@@ -263,9 +263,6 @@ void scene_gl_glass(const GlView *v, enum scene_light light, float to[16]);
 void scene_gl_draw_tv(GlView *v, const GlEye *eye, float points);
 /* The time between the last two messages: 0 the one before, 1 the last one. */
 float scene_gl_part(const GlView *v);
-/* In columns of a 4x4 matrix, from what the camera of the last message sees to
- * what it sees at the time that is shown. */
-void scene_gl_turn(const GlView *v, float turn[16]);
 
 /* The cockpit for the headset (cockpit_gl.c). */
 int cockpit_gl_open(GlView *v);

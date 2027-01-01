@@ -1254,14 +1254,3 @@ int scene_gl_draw_eye(GlView *v, int width, const GlEye *eye)
     v->gl.Disable(GL_DEPTH_TEST);
     return gl_ok(v, "scene for an eye");
 }
-
-void scene_gl_turn(const GlView *v, float turn[16])
-{
-    const struct SceneGl *s = v->scene;
-    for (int row = 0; row < 3; ++row)
-        for (int col = 0; col < 3; ++col) {
-            float sum = 0;
-            for (int k = 0; k < 3; ++k) sum += s->eye_camera[3 * row + k] * s->camera[3 * col + k];
-            turn[4 * col + row] = sum;
-        }
-}
