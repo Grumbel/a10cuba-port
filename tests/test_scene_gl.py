@@ -146,6 +146,10 @@ def send_frames():
                         thing(21, SOLID | UNSEEN, 0, 0, 1500, ROLLED if bad == "rolled" else LEVEL),
                         thing(21, SOLID, 400, -200, 1500, LEVEL),
                         thing(22, SHADOW, -400, -490, 1500, LEVEL)], sun=(0, 1, 0))
+    elif bad in ("cliff", "far", "wall"):
+        # Upright and as large in the picture, but only the first is land close by.
+        size, away = (10000, 14000) if bad == "far" else (1000, 1400)
+        second = scene([mesh(20, LIT, 0, size=size)], [thing(20, SOLID if bad == "wall" else TERRAIN, 0, 0, away)])
     elif bad == "mark":
         second = second[:-12] + struct.pack("<I", 7) + second[-8:]
     with os.fdopen(fd, "wb") as pipe:
@@ -206,6 +210,16 @@ def check(host):
             subprocess.run([*args[:-1], cast, *options], capture_output=True, timeout=15, check=True,
                            env=dict(env, A10_TEST_SCENE="level" if name == "flat" else name))
             shadows[name] = picture(cast)[1]
+        specks = {}
+        for name in "cliff", "far", "wall":
+            land = Path(tmp, f"{name}.bmp")
+            subprocess.run([*args[:-1], land], capture_output=True, timeout=15, check=True,
+                           env=dict(env, A10_TEST_SCENE=name))
+            get = picture(land)[1]
+            greens = [get(x, y)[1] for x in range(230, 410) for y in range(50, 190)]
+            plain = max(set(greens), key=greens.count)
+            specks[name] = [sum(g < plain - 8 for g in greens) / len(greens),
+                            sum(g > plain + 8 for g in greens) / len(greens)]
         broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE="nothing"), capture_output=True, timeout=15)
         assert broken.returncode > 0 and b"without a picture" in broken.stderr, broken
         whole = Path(tmp, "bare.bmp")
@@ -229,6 +243,10 @@ def check(host):
     assert all(abs(a - b) < 40 for a, b in zip(column[208], column[213])), column[205:216]
     assert greens[-1] < 90, greens
 
+    # A few dots on a cliff, darker and brighter. None far away or on a building.
+    assert all(0.0005 < part < 0.03 for part in specks["cliff"]), specks
+    assert specks["far"] == specks["wall"] == [0, 0], specks
+
     def expect(x, y, colour, pixel=pixel):
         actual = pixel(2 * x, 2 * y)
         assert all(abs(a - b) <= 1 for a, b in zip(actual, colour)), (x, y, colour, actual)
@@ -244,7 +262,7 @@ def check(host):
                 expect(x, 173, dark if abs(x + 0.25 - 160) < half else lit, shadows[name])
         expect(160, 163, lit, shadows[name])
         expect(203, 141, lit, shadows[name])        # it is not in its own shadow
-        expect(203, 173, lit if name == "flat" else dark, shadows[name])
+        expect(200, 173, lit if name == "flat" else dark, shadows[name])
         # The game's own shadow, instead of ours.
         expect(117, 172, (125, 75, 45) if name == "flat" else lit, shadows[name])
     expect(50, 200, green)

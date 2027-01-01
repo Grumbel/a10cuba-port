@@ -579,6 +579,21 @@ on the ground below. The new renderer has shadow volumes instead (setting `shado
 On a Radeon RX 6700 at 1920x1080 they took less than 2 ms for a picture in missions 5, 8 and
 12, and 0.3 to 0.6 ms of the processor. The first varies a lot with the clock of the card.
 
+### Specks on the land
+
+Faces of one colour do not show how fast they go by, so terrain, markings and the ground
+have small dots, a little darker or brighter than the face. The game's own scenery is only
+on level ground.
+
+- `speck` in `src/scene_gl.c` reckons them for each pixel: at most one in a square of
+  224 units (7 m), 0.3 to 0.8 m wide, from the place in the world. Nothing is stored, and
+  they stay where they are. Cliffs have the squares on their side.
+- They fade between 400 and 1200 feet from the eye.
+- A dot smaller than a pixel gets fainter instead, so it does not flicker.
+- Each eye of the headset sees them from its own place, also those on the ground,
+  which is otherwise only a band around the eye.
+- Water has them too, where it is part of the land. Buildings have none.
+
 ### The own aircraft
 
 The game hides the own aircraft in a view from the seat (`FUN_100605c0`), until

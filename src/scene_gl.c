@@ -38,7 +38,7 @@ struct SceneGl {
     unsigned prog, colour_tex;
     /* The volumes of all shadows at TIME, from the camera in the axes of the world. */
     unsigned shadow_prog, shadow_vbo;
-    int u_shadow_model, u_shadow_focal, u_shadow_origin, u_shadow_scale, u_shade;
+    int u_shadow_model, u_shadow_focal, u_shadow_origin, u_shadow_scale, u_shade, u_specks, u_spot, u_spot_height;
     struct shadow_volume shadow;
     bool shadow_ready;
     Vec3 lens[3];               /* the uniforms origin, focal and scale */
@@ -87,6 +87,7 @@ static const char *SCENE_VS =
     "flat out int both_sides;\n"
     "out vec3 eye, local;\n"
     "flat out float glow, above;\n"
+    "flat out vec3 facing;\n"       /* in the world */
     "out float side;\n"
     "void main() {\n"
     "  int flags = int(a_face.y);\n"
@@ -94,6 +95,7 @@ static const char *SCENE_VS =
     "  local = a_pos;\n"
     "  eye = (model * vec4(a_pos, 1.0)).xyz;\n"
     "  ray = mat3(world) * eye;\n"
+    "  facing = abs(mat3(world) * normal);\n"
     "  side = dot(normal, eye);\n"
     "  both_sides = (flags & 2) | (flags >> 2 & 3);\n"
     "  above = (flags & 16) != 0 ? 0.998 : 1.0;\n"
@@ -124,11 +126,15 @@ static const char *SCENE_FS =
     "flat in int both_sides;\n"
     "in vec3 eye, local, ray;\n"
     "flat in float glow, above;\n"
+    "flat in vec3 facing;\n"
     "in float side;\n"
     "uniform vec3 air, blue, sky_top, sunshine, day_sun;\n"
     "uniform float bias, haze, place;\n" /* PLACE: height of the eye */
     "uniform float height;\n"         /* over the ground, for its bands */
     "uniform float hull;\n"           /* 1: the own aircraft from its seat */
+    "uniform float specks;\n"         /* 1: this is land */
+    "uniform vec3 spot;\n"           /* of the eye in the pattern of specks */
+    "uniform float spot_height;\n"   /* of that eye over the ground */
     "uniform float mark;\n"           /* taken from the alpha of glowing colours */
     "uniform mat4 through, through_glow, through_lamp;\n"     /* to a colour behind glass */
     /* That is where a way from the eye is inside of all planes: rows. */
@@ -159,12 +165,39 @@ static const char *SCENE_FS =
     "  float grain = fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(0.06711, 0.00584)))) - 0.5;\n"
     "  return around_sun(c, way, 0.6 + 0.4 * low) + grain / 255.0;\n"
     "}\n"
+    /* Dots that lie on the land, at most one in each square of 7 m, a little darker or
+     * brighter than it. WAY leads there from the eye. A slope has them as seen from
+     * above, and a cliff from the side. */
+    "float speck(vec3 way) {\n"
+    "  const float cell = 224.0;\n"
+    "  vec3 dx = dFdx(way), dy = dFdy(way), p = spot + way;\n"
+    "  vec2 at = p.xz, ax = dx.xz, ay = dy.xz;\n"
+    "  if (facing.x > max(facing.y, facing.z)) at = p.zy, ax = dx.zy, ay = dy.zy;\n"
+    "  else if (facing.z > facing.y) at = p.xy, ax = dx.xy, ay = dy.xy;\n"
+    "  float clear = 1.0 - smoothstep(4000.0, 12000.0, length(way));\n"
+    "  if (clear <= 0.0) return 0.0;\n"
+    "  ivec2 n = ivec2(floor(at / cell)) & 1023;\n"
+    "  uint h = uint(n.x | n.y << 10) * 2654435761u;\n"
+    "  h = (h ^ h >> 15) * 2246822519u;\n"
+    "  h = (h ^ h >> 13) * 3266489917u;\n"
+    "  h ^= h >> 16;\n"
+    "  vec4 dice = vec4(h & 255u, h >> 8 & 255u, h >> 16 & 255u, h >> 24) / 255.0;\n"
+    "  vec2 off = (fract(at / cell) - 0.15 - 0.7 * dice.xy) * cell;\n"
+    "  float size = 5.0 + 8.0 * dice.z, far = length(off);\n"
+    /* How much of the pixel it covers, so that it does not flicker far away. */
+    "  vec2 to = off / max(far, 1e-3);\n"
+    "  float pixel = max(length(vec2(dot(to, ax), dot(to, ay))), 1e-3);\n"
+    "  float cover = clamp((size - far) / pixel + 0.5, 0.0, 1.0) * min(2.0 * size / pixel, 1.0);\n"
+    "  return cover * clear * (dice.w < 0.45 ? -0.28 : dice.w < 0.8 ? 0.24 : 0.0);\n"
+    "}\n"
     "void main() {\n"
+    "  float grain = 0.0;\n"
+    "  if (specks > 0.5) grain = speck(height > 0.0 ? ray * (spot_height / max(-ray.y, 1e-6)) : ray);\n"
     "  if (both_sides == 0 && side >= 0.0) discard;\n"
     /* The game's A-10 has the pilot's head above its canopy. Leave out canopy, pilot and
      * the edge around them: the cockpit is there instead. */
     "  if (hull > 0.5 && local.y > 9.0 && abs(local.z - 170.0) < 52.0) discard;\n"
-    "  vec3 way = normalize(ray), c = colour;\n"
+    "  vec3 way = normalize(ray), c = glow > 0.0 ? colour : colour * (1.0 + grain);\n"
     "  if (haze < -1.5) c = sky(way);\n"
     "  else if (haze >= 0.0) c = mix(c, air, haze);\n"
     "  else c = through_air(c, height > 0.0 ? height / max(-way.y, 1e-6) : length(ray), way);\n"
@@ -233,6 +266,9 @@ int scene_gl_open(GlView *v)
     s->u_glass = gl_uniform(v, s->prog, "glass");
     s->u_glass2 = gl_uniform(v, s->prog, "glass2");
     s->u_shade = gl_uniform(v, s->prog, "shade");
+    s->u_specks = gl_uniform(v, s->prog, "specks");
+    s->u_spot = gl_uniform(v, s->prog, "spot");
+    s->u_spot_height = gl_uniform(v, s->prog, "spot_height");
     if (gl_link(v, SHADOW_VS, SHADOW_FS, NULL, 0, &s->shadow_prog) != 0) return -1;
     s->u_shadow_model = gl_uniform(v, s->shadow_prog, "model");
     s->u_shadow_focal = gl_uniform(v, s->shadow_prog, "focal");
@@ -794,6 +830,7 @@ static void draw_kinds(GlView *v, unsigned kinds, float bias)
         if (m[14] + mesh->radius <= 0) continue;    /* behind the eye */
         v->gl.UniformMatrix4fv(s->u_model, 1, 0, m);
         v->gl.Uniform1f(s->u_hull, o->own == SCENE_OWN);
+        v->gl.Uniform1f(s->u_specks, o->kind == SCENE_TERRAIN || o->kind == SCENE_FLAT);
         /* The sun as the model sees it. The game lights billboards as if
          * they had not turned. */
         float light[3];
@@ -836,7 +873,9 @@ static void draw_ground(GlView *v)
 {
     const struct SceneGl *s = v->scene;
     v->gl.Uniform1f(s->u_height, fmaxf(s->place[1] + s->eye_moved[1], 1));
+    v->gl.Uniform1f(s->u_specks, 1);
     draw_sky_part(v, s->sky_verts + s->sun_verts, s->ground_verts);
+    v->gl.Uniform1f(s->u_specks, 0);
     v->gl.Uniform1f(s->u_height, 0);
 }
 
@@ -847,6 +886,7 @@ static void draw_sky(GlView *v)
     v->gl.Disable(GL_DEPTH_TEST);
     v->gl.Uniform1f(s->u_bias, 1);
     v->gl.Uniform1f(s->u_haze, s->smooth_sky ? -2 : 0);
+    v->gl.Uniform1f(s->u_specks, 0);
     draw_sky_part(v, 0, s->sky_verts);
     v->gl.Uniform1f(s->u_haze, 0);
     draw_kinds(v, 1u << SCENE_STARS, 1);
@@ -871,6 +911,17 @@ static void use_air(GlView *v)
     world[15] = 1;
     v->gl.UniformMatrix4fv(s->u_world, 1, 0, world);
     v->gl.Uniform1f(s->u_place, fmaxf(s->place[1] + s->eye_moved[1], 1));
+    /* The specks begin again after 1024 squares. Each eye has its own place. */
+    float spot[3], up = 0;
+    for (int i = 0; i < 3; ++i) {
+        float aside = 0;
+        for (int k = 0; s->eye && k < 3; ++k) aside += s->eye_camera[3 * k + i] * s->eye->offset[k];
+        int32_t around = s->place[i] % (1024 * 224);
+        spot[i] = (float)around + s->eye_moved[i] + aside;
+        if (i == 1) up = aside;
+    }
+    v->gl.Uniform3f(s->u_spot, spot[0], spot[1], spot[2]);
+    v->gl.Uniform1f(s->u_spot_height, fmaxf(s->place[1] + s->eye_moved[1] + up, 1));
     v->gl.Uniform3f(s->u_air, s->air.x, s->air.y, s->air.z);
     v->gl.Uniform3f(s->u_blue, s->blue.x, s->blue.y, s->blue.z);
     v->gl.Uniform3f(s->u_sky_top, s->sky_top.x, s->sky_top.y, s->sky_top.z);
