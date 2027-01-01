@@ -26,6 +26,10 @@ struct start_choice {
 /* Missions of A-10 Cuba! as they are listed, or "". */
 const char *start_menu_title(int mission);
 
+/* The briefing of a mission, to SDL_free, or null if there is none as text.
+ * MISSION counts from 1 within THEATER, which is null for A-10 Cuba!. */
+char *start_menu_briefing(const char *data, const char *ui_dir, const char *theater, int mission);
+
 /* Runs in the window of app.h. CHOICE has the first selection. Returns 1 when
  * a mission was chosen and 0 to quit. */
 int start_menu_run(const struct start_options *options, struct start_choice *choice);

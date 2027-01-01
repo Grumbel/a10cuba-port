@@ -31,6 +31,7 @@ not changed. The four training missions have their own database
 | `Delete` | remove the selected waypoint |
 | Wheel, `+`, `-` / drag the map / `Home` | zoom at the pointer / pan / show everything |
 | `E` / `G` | all units / grid |
+| `B`, "Briefing" | show or hide the briefing; the wheel or the right stick scrolls a long one |
 | `Page Up`, `Page Down` | previous or next mission |
 | `Ctrl+S` / `F` | save / save and fly |
 | `Esc` | leave; asks once if there are unsaved changes |
@@ -76,6 +77,14 @@ are now. The mission stands still at first; `Esc` returns to the flight.
 | `N` | let the aircraft skip to its next waypoint |
 | `A` | its autopilot |
 | `F` | keep the unit in the centre |
+| `B`, "Briefing" | show or hide the briefing |
+
+Above the briefing stand the goals of the mission and how far each one is, for
+example "Ammo dumps destroyed 1 of 3". They follow the simulator's own
+[victory tests](live-map.md#victory-tests), which can differ from the briefing:
+"Blockade" is also won when all four enemy ships are sunk. What loses the
+mission is counted below them. Hiding the briefing leaves the goals. Trucks
+appear during "Smoke 'em", so the number needed grows there.
 
 The picture in the corner shows the selected unit from outside, your own
 aircraft from the cockpit. It moves to the other corner if the unit is under it,

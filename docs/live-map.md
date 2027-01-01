@@ -97,6 +97,40 @@ last one the current waypoint is 0 and the autopilot is off.
   gives it a computer pilot who follows the path; the first call is needed since
   nothing happens if bit 1 is set already.
 
+## Victory tests
+
+Entry 0 in the function table of the scenario object (`0x100be5f8`) decides the
+mission. It goes through a list of marked objects: count at `0x100be620`,
+6 bytes each at `0x100be624` (`{u32 unit, u16 token}`), symbols of `tok1`, ... from
+`0x100be23a`. Bit 16 of `+0xc` marks a destroyed object; `0x10047130` looks for
+scenery in a list of what was destroyed. The number is that of the group
+(`miss3`), not the place in the mission list.
+
+| Number, mission | Table | Won when | Lost when |
+|---|---|---|---|
+| 0, Airstrike | `0x1009aa80` | `tok1` (runway) and 3 `tok2` (ammo dumps) destroyed | |
+| 1, Blockade | `0x100997c0` | a `tok1` (cargo ship) is at the docks, or 4 `tok2` sunk | 3 `tok1` sunk |
+| 2, The Breech | `0x1009cb18` | no `tok1` (tank) has a path any more | one is near the base |
+| 3, Bridge Buster | `0x1009c460` | all `tok1` (tanks) destroyed, or `tok2` (bridge) with no tank beyond x = `0x240a07` | a tank beyond it, while the time at its `+0x194` is not over (probably: it shoots) |
+| 4, No Brainer | `0x1009b650` | some time after `tok1` is destroyed | a `tok2` (church) destroyed |
+| 5, Out'a Business | `0x1009a410` | `tok1` (factory) and 5 `tok2` (oil tanks) destroyed | |
+| 6, Drop Zone | `0x1009dd20` | more than half of `tok1` and 3 `tok2` (An-124) destroyed | an An-124 has no troops left |
+| 7, The Red Eye | `0x1009c8c8` | `tok1` (727) is at the rendezvous | it is destroyed |
+| 8, Smoke 'em | `0x1009bd00` | more than half of `tok1` (trucks) destroyed | |
+| 9, Deep Six | `0x1009ac80` | 10 `tok1` and 4 `tok2` sunk | |
+| 10, Wreckin' Reactor | `0x10099b90` | `tok1` destroyed | |
+| 11, Canyon Run | `0x1009dca8` | `tok1` destroyed | |
+| 18, Takeoff | `0x10099758` | `tok1` is above 2000 ft | |
+| 19, Landing | `0x1009cab0` | `tok1` stands on the ground without damage | |
+| 20, Air-Ground | `0x1009c3a0` | 5 `tok1` destroyed | |
+| 21, Air-Air | `0x1009b458` | 2 of `tok1` and `tok2` destroyed | |
+
+The [Mac missions](mac-attack.md) have tests of the same kind. `src/pe32_goals.c`
+counts the objects for each report, and `src/mission_goals.c` names the goals.
+The map showed them in Cuba's missions, Germany and Red Flag 3. With the four
+ships of "Blockade" marked destroyed in the running game, the goal and the
+mission's result changed together. No mission has been played through with it.
+
 ## Saving a mission
 
 The Mac game cannot do it. The manual describes Save Mission, but

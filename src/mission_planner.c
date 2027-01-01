@@ -39,7 +39,7 @@ typedef enum {
     DO_NONE, DO_MISSION, DO_UNIT, DO_POINT, DO_STEP, DO_TOGGLE, DO_NEW, DO_DELETE,
     DO_SAVE, DO_FLY, DO_ENEMIES, DO_GRID, DO_FOLLOW,
     DO_PAUSE, DO_SPEED, DO_VIEW, DO_COCKPIT, DO_NEXT, DO_AUTOPILOT, DO_TAKE_OVER, DO_PICTURE,
-    DO_RESTART, DO_END
+    DO_RESTART, DO_END, DO_BRIEFING
 } Action;
 
 typedef struct {
@@ -115,6 +115,13 @@ typedef struct {
     double stick[6];            /* left, right, triggers */
     Uint64 stick_time;
 
+    /* Goals and briefing, in the upper left corner of the map. */
+    char *briefing;
+    char *(*find_briefing)(int mission);
+    int briefing_offset, notes_first, notes_rows, notes_lines;
+    float notes_scrolled;
+    SDL_FRect notes_box;                /* empty while it is not shown */
+
     Button buttons[MAX_BUTTONS];
     int nbuttons;
     SDL_FRect chits[512];
@@ -127,6 +134,8 @@ static struct {
     bool set;
     float x, y;
 } inset_place;
+
+static bool briefing_hidden;            /* also kept */
 
 static const char *const target_names[] = {
     "none", "aircraft", "helicopter", "tank", "vehicle", "anti-air", "radar", "ship",
@@ -168,7 +177,8 @@ static bool on_map(const Planner *p, float x, float y)
 {
     SDL_FPoint at = {x, y};
     return x >= 0 && y >= 0 && x < map_width(p) && y < map_height(p) &&
-           !(p->inset_box.w > 0 && SDL_PointInRectFloat(&at, &p->inset_box));
+           !(p->inset_box.w > 0 && SDL_PointInRectFloat(&at, &p->inset_box)) &&
+           !(p->notes_box.w > 0 && SDL_PointInRectFloat(&at, &p->notes_box));
 }
 
 static SDL_FPoint to_screen(const Planner *p, double x, double z)
@@ -357,8 +367,16 @@ static bool can_move(const PlanUnit *u)
 }
 
 /* Frame everything the player knows about. */
+/* Goals and briefing leave this much of the map free. */
+static float notes_width(const Planner *p)
+{
+    return SDL_min(340, map_width(p) * 0.5f);
+}
+
 static void frame_mission(Planner *p)
 {
+    const float beside = p->briefing && !briefing_hidden ? notes_width(p) : 0;
+    const float free_width = map_width(p) - beside;
     double x0 = INFINITY, z0 = INFINITY, x1 = -INFINITY, z1 = -INFINITY;
     for (int i = 0; i < mission(p)->nunits; ++i) {
         const PlanUnit *u = &mission(p)->units[i];
@@ -379,9 +397,10 @@ static void frame_mission(Planner *p)
     }
     p->cx = (x0 + x1) / 2;
     p->cz = (z0 + z1) / 2;
-    p->scale = fmax(5 * MILE, fmax((x1 - x0) / map_width(p), (z1 - z0) / map_height(p)) * 1.25 *
-                              fmin(map_width(p), map_height(p))) /
-               fmin(map_width(p), map_height(p));
+    p->scale = fmax(5 * MILE, fmax((x1 - x0) / free_width, (z1 - z0) / map_height(p)) * 1.25 *
+                              fmin(free_width, map_height(p))) /
+               fmin(free_width, map_height(p));
+    p->cx -= beside / 2 * p->scale;
     p->map_stale = true;
 }
 
@@ -389,6 +408,9 @@ static int select_mission(Planner *p, int index)
 {
     p->mission = index;
     p->unit = p->point = -1;
+    SDL_free(p->briefing);
+    p->briefing = p->find_briefing ? p->find_briefing(index + 1 + p->briefing_offset) : NULL;
+    p->notes_first = 0;
     /* Start with the aircraft that has no computer pilot. */
     for (int i = 0; i < mission(p)->nunits; ++i) {
         const PlanUnit *u = &mission(p)->units[i];
@@ -909,6 +931,101 @@ static void draw_inset(Planner *p)
     }
 }
 
+enum { NOTES_LINE = 17, NOTES_EDGE = 10 };
+
+static void place_notes(Planner *p)
+{
+    const int goals = p->live ? p->now.ngoals : 0;
+    const bool open = p->briefing && !briefing_hidden;
+    const float width = notes_width(p) - 20;
+    p->notes_box = (SDL_FRect){0};
+    if (!open && !goals) return;
+    float top = 2 * NOTES_EDGE + (goals ? (float)(goals + 1) * NOTES_LINE : 0);
+    p->notes_lines = p->notes_rows = 0;
+    if (open) {
+        if (goals) top += NOTES_EDGE;
+        p->notes_lines = text_wrap(p->renderer, p->briefing, 0, 0, width - 2 * NOTES_EDGE, SMALL,
+                                   NOTES_LINE, 0, 0);
+        p->notes_rows = SDL_clamp((int)((map_height(p) - 20 - top) / NOTES_LINE), 1, p->notes_lines);
+    }
+    p->notes_first = SDL_clamp(p->notes_first, 0, p->notes_lines - p->notes_rows);
+    p->notes_box = (SDL_FRect){10, 10, width, top + (float)p->notes_rows * NOTES_LINE};
+}
+
+static void draw_goals(Planner *p, float x, float y, float right)
+{
+    const struct mission_goal *goals = p->now.goals;
+    char s[64];
+    int total, done = mission_goals_done(goals, p->now.ngoals, &total);
+    if (p->now.result > 0) done = total;
+    bool first = true;
+    snprintf(s, sizeof s, "Mission goals: %d of %d accomplished", done, total);
+    if (total && done == total) color(p, 120, 230, 120);
+    else color(p, 255, 255, 255);
+    text_draw(p->renderer, x, y, TEXT, FONT_BOLD, s);
+    for (int i = 0; i < p->now.ngoals; ++i) {
+        const struct mission_goal *g = &goals[i];
+        const bool limit = g->kind == GOAL_LIMIT, met = mission_goal_done(g);
+        y += NOTES_LINE;
+        if (limit && g->done > 0) color(p, 255, met ? 110 : 190, 90);
+        else if (limit) color(p, 170, 175, 180);
+        else if (met) color(p, 120, 230, 120);
+        else color(p, 235, 235, 235);
+        if (!limit) {
+            SDL_FRect box = {x, y - 5, 10, 10};
+            SDL_RenderRect(p->renderer, &box);
+            box = (SDL_FRect){x + 2, y - 3, 6, 6};
+            if (met) SDL_RenderFillRect(p->renderer, &box);
+        }
+        snprintf(s, sizeof s, "%s%s", g->kind == GOAL_EITHER && !first ? "or: " : "", g->name);
+        text_draw(p->renderer, x + 16, y, SMALL, FONT_PLAIN, s);
+        if (!limit) snprintf(s, sizeof s, "%d of %d", g->done, g->needed);
+        else if (g->needed) snprintf(s, sizeof s, "%d, lost at %d", g->done, g->needed);
+        else snprintf(s, sizeof s, "%d", g->done);
+        text_draw(p->renderer, right - text_width(SMALL, FONT_PLAIN, s), y, SMALL, FONT_PLAIN, s);
+        first = false;
+    }
+}
+
+static void draw_notes(Planner *p)
+{
+    const SDL_FRect box = p->notes_box;
+    float x = box.x + NOTES_EDGE, y = box.y + NOTES_EDGE + NOTES_LINE / 2.0f;
+    if (box.w <= 0) return;
+    SDL_SetRenderDrawBlendMode(p->renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(p->renderer, 24, 26, 30, 225);
+    SDL_RenderFillRect(p->renderer, &box);
+    SDL_SetRenderDrawBlendMode(p->renderer, SDL_BLENDMODE_NONE);
+    color(p, 130, 134, 140);
+    SDL_RenderRect(p->renderer, &box);
+    if (p->live && p->now.ngoals) {
+        draw_goals(p, x, y, box.x + box.w - NOTES_EDGE);
+        y += (float)(p->now.ngoals + 1) * NOTES_LINE + NOTES_EDGE;
+    }
+    if (!p->notes_rows) return;
+    color(p, 225, 228, 232);
+    text_wrap(p->renderer, p->briefing, x, y, box.w - 2 * NOTES_EDGE, SMALL, NOTES_LINE,
+              p->notes_first, p->notes_rows);
+    if (p->notes_rows < p->notes_lines) {
+        float high = (float)p->notes_rows * NOTES_LINE, part = high / (float)p->notes_lines;
+        SDL_FRect bar = {box.x + box.w - 6, y - NOTES_LINE / 2.0f + part * (float)p->notes_first, 3,
+                         part * (float)p->notes_rows};
+        color(p, 130, 134, 140);
+        SDL_RenderFillRect(p->renderer, &bar);
+    }
+}
+
+/* Returns false if the pointer is not over a briefing. */
+static bool scroll_notes(Planner *p, float x, float y, float lines)
+{
+    SDL_FPoint at = {x, y};
+    if (p->notes_box.w <= 0 || !SDL_PointInRectFloat(&at, &p->notes_box)) return false;
+    p->notes_scrolled += lines;
+    p->notes_first += (int)p->notes_scrolled;
+    p->notes_scrolled -= (float)(int)p->notes_scrolled;
+    return true;
+}
+
 /* With Shift held: the waypoint that a click would add. */
 static void draw_addition(Planner *p)
 {
@@ -1058,6 +1175,7 @@ static float draw_plan_buttons(Planner *p, float x, float y)
              p->limit - p->first);
     color(p, 255, 255, 255);
     text_draw(p->renderer, x + 76, y + BUTTON / 2.0f, TEXT + 1, FONT_BOLD, title);
+    if (p->briefing) button(p, x + 272, y, 80, "Briefing", DO_BRIEFING, NULL, 0, !briefing_hidden);
     y += BUTTON + 6;
     button(p, x, y, 84, "Save", DO_SAVE, NULL, 0, p->plan.modified);
     button(p, x + 88, y, 84, "Fly", DO_FLY, NULL, 0, false);
@@ -1074,8 +1192,9 @@ static float draw_live_buttons(Planner *p, float x, float y)
     text_draw(p->renderer, x, y + BUTTON / 2.0f, TEXT + 1, FONT_BOLD,
               p->now.result > 0 ? "Mission won" : p->now.result < 0 ? "Mission lost" :
               p->paused ? "Live map, paused" : "Live map");
-    button(p, x + 156, y, 88, "Picture", DO_PICTURE, NULL, 0, p->inset);
-    button(p, x + 248, y, 104, "Cockpit", DO_COCKPIT, NULL, 0, false);
+    if (p->briefing) button(p, x + 132, y, 74, "Briefing", DO_BRIEFING, NULL, 0, !briefing_hidden);
+    button(p, x + 210, y, 68, "Picture", DO_PICTURE, NULL, 0, p->inset);
+    button(p, x + 282, y, 70, "Cockpit", DO_COCKPIT, NULL, 0, false);
     y += BUTTON + 6;
     button(p, x, y, 84, p->paused ? "Go on" : "Pause", DO_PAUSE, NULL, 0, p->paused);
     button(p, x + 88, y, 60, "1\u00d7", DO_SPEED, NULL, 1, !p->paused && p->now.speed != 2);
@@ -1177,9 +1296,9 @@ static const char *help(const Planner *p)
                          "LT RT: zoom   D-pad: next unit, waypoint   B: back";
     }
     return p->live ? "Drag waypoints   Shift+click: add   Delete: remove   Wheel: zoom   "
-                     "Space: pause   V: look at it   P: picture   T: take over   Esc: back"
+                     "Space: pause   V: look at it   P: picture   B: briefing   T: take over   Esc: back"
                    : "Drag waypoints   Shift+click: add   Delete: remove   Wheel: zoom   "
-                     "Drag the map: pan   Tab: next unit   Esc: leave";
+                     "Drag the map: pan   Tab: next unit   B: briefing   Esc: leave";
 }
 
 /* In units, as set_scale chose them. */
@@ -1218,6 +1337,7 @@ static void draw(Planner *p)
     }
     place_chits(p);
     place_inset(p);
+    place_notes(p);
     p->hover = p->pointing && !p->dragging && !p->moved ? target_at(p, p->at_x, p->at_y) :
                (Target){ON_NOTHING, -1};
     color(p, 0, 0, 0);
@@ -1251,6 +1371,7 @@ static void draw(Planner *p)
         draw_path(p, selected, PATH_SELECTED, info ? info->current : 0);
     }
     draw_addition(p);
+    draw_notes(p);
     draw_inset(p);
     draw_hint(p);
     if (p->hover.kind == ON_POINT && !on_map(p, p->at_x, p->at_y) && selected &&
@@ -1401,6 +1522,9 @@ static void press(Planner *p, const Button *b)
     switch (b->action) {
     case DO_MISSION:
         select_mission(p, step_mission(p, p->mission, b->arg));
+        break;
+    case DO_BRIEFING:
+        briefing_hidden = !briefing_hidden;
         break;
     case DO_POINT:
         p->point = b->arg;
@@ -1725,6 +1849,7 @@ static void key_down(Planner *p, SDL_Keycode key, bool ctrl)
     case SDLK_BACKSPACE: b.action = DO_DELETE; break;
     case SDLK_E: b.action = live ? DO_NONE : DO_ENEMIES; break;
     case SDLK_G: b.action = DO_GRID; break;
+    case SDLK_B: b.action = p->briefing ? DO_BRIEFING : DO_NONE; break;
     case SDLK_F: b.action = live ? DO_FOLLOW : DO_FLY; break;
     case SDLK_S: b.action = ctrl && !live ? DO_SAVE : DO_NONE; break;
     case SDLK_SPACE: b.action = live ? DO_PAUSE : DO_NONE; break;
@@ -1832,7 +1957,8 @@ static void handle(Planner *p, const SDL_Event *event)
         if (!p->pad && !p->dragging) p->pointing = false;
         break;
     case SDL_EVENT_MOUSE_WHEEL:
-        if (event->wheel.mouse_x < map_width(p)) {
+        if (!scroll_notes(p, event->wheel.mouse_x, event->wheel.mouse_y, -3 * event->wheel.y) &&
+            event->wheel.mouse_x < map_width(p)) {
             zoom(p, event->wheel.mouse_x, event->wheel.mouse_y, pow(0.8, event->wheel.y));
         }
         break;
@@ -1871,7 +1997,9 @@ static void move_sticks(Planner *p)
         mouse_move(p, p->at_x, p->at_y, dx, dy);
         SDL_HideCursor();
     }
-    if (s[2] != 0 || s[3] != 0) {
+    if (s[3] != 0 && p->pad && scroll_notes(p, p->at_x, p->at_y, (float)(s[3] * 20 * seconds))) {
+        /* It reads instead of moving the map. */
+    } else if (s[2] != 0 || s[3] != 0) {
         p->cx += s[2] * 600 * seconds * p->scale;
         p->cz -= s[3] * 600 * seconds * p->scale;
         p->map_stale = true;
@@ -2101,7 +2229,8 @@ int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
     Planner state = {.unit = -1, .point = -1, .grid = true, .running = true,
                      .renderer = renderer, .enemies = o->all, .first = o->first,
                      .kind = o->kind ? o->kind : "Mission",
-                     .output = o->output ? o->output : "plan.db", .live = o->live, .inset = true};
+                     .output = o->output ? o->output : "plan.db", .live = o->live, .inset = true,
+                     .find_briefing = o->briefing, .briefing_offset = o->briefing_offset};
     Planner *p = &state;
     const char *terrain = o->terrain;
     char guessed[4096];
@@ -2171,6 +2300,7 @@ int planner_run(SDL_Renderer *renderer, const struct planner_options *o)
     }
     if (rc == 0 && p->fly) rc = p->mission + 1;
 done:
+    SDL_free(p->briefing);
     free(p->tris);
     free(p->objects);
     SDL_DestroyTexture(p->map);

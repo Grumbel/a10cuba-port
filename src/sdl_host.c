@@ -117,6 +117,7 @@ static struct {
     bool plan, plan_new;
     char problem[256];          /* why it cannot be flown, or empty */
     char derived[4096], theater_dir[4096], plan_file[4096], ui_dir[4096], replay_file[4096];
+    const char *bitmaps;        /* the directory of A-10 Cuba!'s, or null */
     const char *replay;         /* a file to show instead of a flight, or null */
 } game;
 
@@ -173,6 +174,12 @@ static void mission_title(int mission, char *text, size_t size)
     SDL_free(titles);
 }
 
+static char *mission_briefing(int mission)
+{
+    return start_menu_briefing(game.data, game.bitmaps, game.theater,
+                               game.theater ? mission - TRAINING : mission);
+}
+
 /* The Tactical Map. Returns the directory to fly, or null when left or, with
  * game.problem, failed. */
 static const char *plan_game(const char *base)
@@ -193,6 +200,7 @@ static const char *plan_game(const char *base)
         .file = !game.plan_new && exists(game.plan_file) ? game.plan_file : source,
         .output = game.plan_file, .terrain = terrain, .limit = training ? TRAINING : count_missions(),
         .first = training ? TRAINING_FIRST : 0, .kind = training ? "Training" : NULL,
+        .briefing = mission_briefing, .briefing_offset = offset,
         .mission = game.mission > offset ? mission : NULL};
     game.plan_new = false;
     int chosen = planner_run(app.renderer, &o);
@@ -401,6 +409,7 @@ int main(int argc, char **argv)
 {
     static const char *const mirrors[] = {"2d", "left", "right", "both"};
     struct flight_options flight = {.runner = getenv("A10_PE32_NATIVE_BIN"), .title = mission_title,
+                                    .briefing = mission_briefing,
                                     .eyes = 1, .eye_offset = A10_EYE_OFFSET};
     struct app_options options = {0};
     const char *screen = "auto", *mirror = NULL;
@@ -531,6 +540,7 @@ int main(int argc, char **argv)
         snprintf(game.ui_dir, sizeof game.ui_dir, "%s/ui", game.data);
         flight.ui_dir = game.ui_dir;
     }
+    game.bitmaps = flight.ui_dir;
     options.no_vr = stereo;
     if (stereo) {
         flight.eyes = 2;

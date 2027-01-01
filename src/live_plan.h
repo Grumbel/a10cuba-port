@@ -5,6 +5,7 @@
 #define A10_LIVE_PLAN_H
 
 #include "live_map.h"
+#include "mission_goals.h"
 #include "mission_plan.h"
 
 /* The units of a running mission as a Plan, so that the map can show and edit
@@ -21,6 +22,8 @@ struct live_info {
 struct live_plan {
     uint32_t done, speed, viewed;
     int result;                 /* 1 the mission is won, -1 lost */
+    struct mission_goal goals[GOALS_LIMIT];
+    int ngoals;
     uint32_t labels[LIVE_POINT_LIMIT];
     bool scripts;               /* the simulator can use the database of the plan */
     struct live_info units[LIVE_UNIT_LIMIT];

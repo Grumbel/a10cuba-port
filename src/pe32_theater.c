@@ -102,6 +102,7 @@ static pe32_u8 *dll;
 #define DATABASE PTR(AT(0x100b1ab8u))
 
 static const struct a10_scenario *active;
+static struct a10_tally counted;
 static pe32_u32 vtable[VTABLE_SLOTS];
 static void *(*create_original)(pe32_u32 id);
 
@@ -235,6 +236,7 @@ static void THISCALL check_win(pe32_u8 *scenario)
     if (active->theater == A10_GERMANY && active->number == 7) {
         t.buildings = standing_buildings();
     }
+    counted = t;
     verdict = a10_scenario_verdict(active, &t);
     if (verdict) {
         ((void (THISCALL *)(void *, int))AT(0x1002fb30u))(scenario, verdict > 0);
@@ -276,6 +278,7 @@ static void *__attribute__((regparm(2), used)) create_scenario(
     scenario = ((pe32_u8 *(*)(pe32_u32))AT(0x1008e010u))(SCENARIO_SIZE);
     if (!scenario) return 0;
     place_count = buildings_known = 0;
+    counted = (struct a10_tally){.taxiing = 0};
     ((void (THISCALL *)(void *))AT(0x1002ebb0u))(scenario);
     *(pe32_u32 *)(scenario + 0x37c) = 0;
     base = *(const pe32_u32 **)scenario;
@@ -368,7 +371,19 @@ int pe32_theater_install(pe32_u8 *image, pe32_u32 size)
     return 0;
 }
 
+const struct a10_scenario *pe32_theater_tally(struct a10_tally *tally)
+{
+    *tally = counted;
+    return active;
+}
+
 #else
+
+const struct a10_scenario *pe32_theater_tally(struct a10_tally *tally)
+{
+    *tally = (struct a10_tally){.taxiing = 0};
+    return 0;
+}
 
 int pe32_theater_install(pe32_u8 *image, pe32_u32 size)
 {

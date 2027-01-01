@@ -36,7 +36,7 @@ done, viewed, speed, step, paused, shown = 0, 0, 1, 0, 0, 0
 words, orders, frame = [], [], 0
 def report():
     labels = [V1, V2] + list(range(SIZE + 2, SIZE + 48))
-    body = [done, SIZE + 50, speed, viewed, {result}] + labels
+    body = [done, SIZE + 50, speed, viewed, {result}] + labels + {goals}
     for number, (name, flags, current, path) in units.items():
         x, y, z = places[number]
         body += [number, flags, 3 if number == 7 else 1, x, y, z, 16384, 0, 300, current,
@@ -102,7 +102,7 @@ while True:
 
 @unittest.skipUnless(HOST.is_file(), "requires SDL host")
 class LiveMapTest(unittest.TestCase):
-    def fly(self, script, late=0, result=0, mission=5):
+    def fly(self, script, late=0, result=0, mission=5, goals=(0,) * 12):
         """Returns the orders the simulator got."""
         with tempfile.TemporaryDirectory(prefix="a10 live ") as name:
             tmp = Path(name)
@@ -116,7 +116,7 @@ class LiveMapTest(unittest.TestCase):
             log, runner = tmp / "log", tmp / "runner"
             log.write_text("")
             runner.write_text(f"#!{sys.executable}\n" + SIMULATOR.format(
-                late=late, result=result & 0xffffffff, symbols=symbols, log=str(log)))
+                late=late, result=result & 0xffffffff, goals=list(goals), symbols=symbols, log=str(log)))
             runner.chmod(0o755)
             (tmp / "script").write_text(script)
             done = subprocess.run(
@@ -220,6 +220,18 @@ class LiveMapTest(unittest.TestCase):
                 shot = Path(name) / "shot.bmp"
                 self.fly(f"wait 3\nkey Escape\nwait 20\nkey P\nwait 9\nsnapshot {shot}\nwait 2\n"
                          "quit\nwait 3\nquit\n", result=result)
+                shots.append(shot.read_bytes())
+            self.assertEqual(len(set(shots)), 3)
+
+    def test_goals(self):
+        # Airstrike: the runway, then also the three ammo dumps.
+        with tempfile.TemporaryDirectory() as name:
+            shots = []
+            for dead in ((0, 0), (1, 0), (1, 3)):
+                shot = Path(name) / "shot.bmp"
+                goals = (1, 1 - dead[0], 3 - dead[1], 0, 0, 0, *dead, 0, 0, 0, 0)
+                self.fly(f"wait 3\nkey Escape\nwait 20\nkey P\nwait 9\nsnapshot {shot}\nwait 2\n"
+                         "quit\nwait 3\nquit\n", goals=goals)
                 shots.append(shot.read_bytes())
             self.assertEqual(len(set(shots)), 3)
 

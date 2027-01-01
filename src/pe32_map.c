@@ -4,6 +4,7 @@
 #include "pe32_map.h"
 
 #include "host_input.h"
+#include "pe32_goals.h"
 #include "pe32_replay.h"
 #include "pe32_wnd.h"
 
@@ -391,6 +392,7 @@ const u32 *pe32_map_report(u8 *image, u32 *size)
     head[LIVE_RESULT] = (u32)pe32_wnd_mission_result();
     for (int i = 0; i < LIVE_POINT_LIMIT; ++i)
         head[LIVE_LABELS + i] = ((const u16 *)(sim + LABELS))[i];
+    pe32_goals_report(sim, head);
     report_size = LIVE_HEAD;
     report_units = 0;
     if (open_map) {

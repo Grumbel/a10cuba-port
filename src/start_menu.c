@@ -140,6 +140,22 @@ static char *read_picture(SDL_Surface *surface)
     return copy;
 }
 
+char *start_menu_briefing(const char *data, const char *ui_dir, const char *theater, int mission)
+{
+    char path[4096];
+    if (theater) {
+        if (!data) return NULL;
+        snprintf(path, sizeof path, "%s/theaters/%s/briefing%d.txt", data, theater, mission);
+        return SDL_LoadFile(path, NULL);
+    }
+    if (!ui_dir) return NULL;
+    snprintf(path, sizeof path, "%s/bmp/MISDESC%d.bmp", ui_dir, mission - 1);
+    SDL_Surface *surface = SDL_LoadBMP(path);
+    char *text = surface ? read_picture(surface) : NULL;
+    SDL_DestroySurface(surface);
+    return text;
+}
+
 static const char *const names[GAMES][2] = {
     {"cuba", "A-10 Cuba!"}, {"germany", "Germany"}, {"redflag", "Red Flag"},
     {"quickstart", "Quick Start"}, {"arenas", "Network arenas"}, {"replays", "Replays"}};
@@ -186,10 +202,10 @@ static void show_mission(Menu *m)
         SDL_asprintf(&m->briefing, "%s%s", from_mac(m) && !g->ready ? need_mac : need_cuba,
                      from_mac(m) && !g->ready && !m->games[0].ready ? need_both : "");
     } else if (m->game == 0) {
+        m->briefing = start_menu_briefing(m->data, m->ui_dir, NULL, g->selected + 1);
         snprintf(name, sizeof name, "%s/bmp/MISDESC%d.bmp", m->ui_dir, g->selected);
-        SDL_Surface *surface = SDL_LoadBMP(name);
-        if (surface) m->briefing = read_picture(surface);
-        if (surface && !m->briefing) {
+        SDL_Surface *surface = m->briefing ? NULL : SDL_LoadBMP(name);
+        if (surface) {
             m->picture = SDL_CreateTextureFromSurface(m->renderer, surface);
         }
         SDL_DestroySurface(surface);
@@ -200,9 +216,7 @@ static void show_mission(Menu *m)
     } else if (m->game == ARENAS) {
         m->briefing = SDL_strdup(arena_briefing(ARENA_FIRST + g->selected));
     } else {
-        char file[24];
-        snprintf(file, sizeof file, "briefing%d.txt", g->selected + 1);
-        m->briefing = load_text(m, g->name, file);
+        m->briefing = start_menu_briefing(m->data, m->ui_dir, g->name, g->selected + 1);
         if (!m->briefing) m->briefing = SDL_strdup("This mission has no briefing.");
     }
 }

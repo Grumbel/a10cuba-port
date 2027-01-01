@@ -1189,7 +1189,8 @@ static bool show_map(void)
     /* The position in the file: 18 others come before those for training. */
     snprintf(mission, sizeof mission, "%d", training ? 18 + run.mission : run.mission - 4);
     const struct planner_options o = {.file = file, .terrain = terrain, .mission = mission,
-                                      .live = &live};
+                                      .live = &live, .briefing = run.o->briefing,
+                                      .briefing_offset = training ? -18 : 4};
     app.open_map = false;
     if (!app.menu.can_map) return true;
     release_all();

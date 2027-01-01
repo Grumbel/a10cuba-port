@@ -47,6 +47,10 @@ const struct a10_scenario *a10_scenario_find(const char *name);
 int a10_scenario_verdict(const struct a10_scenario *scenario,
                          const struct a10_tally *tally);
 
+/* The Mac scenario of the running mission and what its victory test counted
+ * last, or null in one of Cuba's. */
+const struct a10_scenario *pe32_theater_tally(struct a10_tally *tally);
+
 /* Let a loaded A10Sim.dll create these scenarios. Returns 0, or -1 without
  * changing anything if the DLL is not the known version. */
 int pe32_theater_install(pe32_u8 *image, pe32_u32 size);

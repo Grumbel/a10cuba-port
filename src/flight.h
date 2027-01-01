@@ -15,6 +15,7 @@ struct flight_options {
     enum { QEMU_IF_NEEDED, QEMU_NEVER, QEMU_ALWAYS } qemu;
     const char *game_dir;       /* A10Cuba.exe and A10Sim.dll */
     void (*title)(int mission, char *text, size_t size);    /* or null */
+    char *(*briefing)(int mission);     /* to SDL_free; or null */
     const char *ui_dir;         /* bitmaps for the in-flight map, or null */
     int mission;                /* list entry from 1 */
     const struct loadout *loadout;  /* or null for the game's own */

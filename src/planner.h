@@ -33,6 +33,8 @@ struct planner_options {
     const char *mission;        /* position in the file, from 1, or a name */
     const char *unit;           /* select this unit */
     bool all;                   /* show undiscovered enemies */
+    char *(*briefing)(int mission);     /* text to SDL_free, or null */
+    int briefing_offset;        /* from the position in the file to that number */
     const char *kind;           /* what the title calls a mission */
     int first;                  /* offer LIMIT missions after this many */
     int limit;                  /* 0: all */
