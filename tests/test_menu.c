@@ -157,6 +157,17 @@ int main(void)
     menu.state_count = 0;
     menu.can_save = menu.can_load = false;
 
+    /* Five levels of the sticks, around and around. */
+    menu_open(&menu);
+    keys(MENU_DOWN, 3);
+    keys(MENU_SELECT, 1);
+    keys(MENU_DOWN, 2);
+    for (int level = 80; level >= 20; level -= 20) {
+        assert(menu_key(&menu, MENU_LEFT) == MENU_CHANGED && menu.setting == SET_PAD_SENSITIVITY);
+        assert(settings.now[SET_PAD_SENSITIVITY] == level);
+    }
+    assert(menu_key(&menu, MENU_LEFT) == MENU_CHANGED && settings.now[SET_PAD_SENSITIVITY] == 100);
+
     /* Text pages scroll and close. */
     menu_open(&menu);
     keys(MENU_DOWN, 3);

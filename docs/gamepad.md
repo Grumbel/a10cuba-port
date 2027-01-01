@@ -46,6 +46,11 @@ letting go of LB or RB first changes nothing.
   in the lower corners of the window, at its very edge, and in the headset to
   the left and right of the panel (`src/panels.c`).
 - The left stick is pitch and roll.
+- **Stick sensitivity:** under Controls in the [menu](menu.md), 100% (the default),
+  80%, 60%, 40% or 20% (`gamepad-sensitivity` in the config file). It is how
+  strongly pitch, roll and rudder react around the centre, for finer aim. A stick
+  pushed all the way still gives full deflection. Throttle and looking around
+  do not depend on it.
 - The right stick keeps what it does until it returns to the centre. Pressing
   RB during a turn does not let go of throttle and rudder.
 - Trim and HUD brightness repeat while held.

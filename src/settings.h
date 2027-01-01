@@ -15,6 +15,7 @@ enum setting {
     SET_SHADOWS,            /* of everything, with the new renderer */
     SET_VOLUME, SET_MUTE,
     SET_PAD_HELP,           /* while LB or RB is held */
+    SET_PAD_SENSITIVITY,    /* percent, of the sticks around their centre */
     SET_VR_MIRROR,          /* enum vr_mirror */
     SET_VR_SCREEN,          /* percent */
     SET_VR_SMOOTH,          /* edges, with the new renderer */

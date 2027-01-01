@@ -48,6 +48,18 @@ static void test_table(void)
     assert(gamepad_axis_value(-32768) == 0);
     assert(gamepad_axis_value(0) == 32767);
     assert(gamepad_axis_value(32767) == 65534);
+    for (int percent = 20; percent <= 100; percent += 20) {
+        assert(gamepad_stick_curve(0, percent) == 0);
+        assert(gamepad_stick_curve(32767, percent) == 32767);
+        assert(gamepad_stick_curve(-32768, percent) == -32767);
+        for (int value = 1; value <= 32767; ++value) {
+            int now = gamepad_stick_curve(value, percent);
+            assert(now >= gamepad_stick_curve(value - 1, percent));
+            assert(now == -gamepad_stick_curve(-value, percent));
+            assert(percent == 100 ? now == value : now <= gamepad_stick_curve(value, percent + 20));
+        }
+    }
+    assert(gamepad_stick_curve(1000, 40) == 400);
     for (layer = 0; layer < 4; layer++) {
         int lb = layer & 1, rb = layer >> 1;
         /* Start opens the menu of the port; LB and RB never do anything alone. */

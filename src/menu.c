@@ -214,6 +214,7 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
         page->title = "Controls";
         add_page(page, "Keyboard and mouse...", PAGE_KEYBOARD);
         add_page(page, "Gamepad...", PAGE_GAMEPAD);
+        add_setting(m, page, "Stick sensitivity", SET_PAD_SENSITIVITY, 20, 20, 100, NULL);
         add_setting(m, page, "Help while LB or RB is held", SET_PAD_HELP, 1, 0, 1, off_on);
         snprintf(add(page, "Connected gamepad")->value, 40, "%.39s",
                  m->gamepad[0] ? m->gamepad : "none");

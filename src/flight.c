@@ -271,13 +271,20 @@ static int pad_button_from_sdl(int button)
     }
 }
 
+/* For the joystick of the game. Throttle and looking around are keys. */
+static void send_stick(int fd, uint32_t axis, int value)
+{
+    value = gamepad_stick_curve(value, app.settings.now[SET_PAD_SENSITIVITY]);
+    send_input(fd, INPUT_JOY_AXIS, axis, gamepad_axis_value(value));
+}
+
 static void pad_axis(struct pad_state *st, int axis, Sint16 value)
 {
     switch (axis) {
     case SDL_GAMEPAD_AXIS_LEFTX:
-        send_input(st->input_fd, INPUT_JOY_AXIS, 0, gamepad_axis_value(value)); break;
+        send_stick(st->input_fd, 0, value); break;
     case SDL_GAMEPAD_AXIS_LEFTY:
-        send_input(st->input_fd, INPUT_JOY_AXIS, 1, gamepad_axis_value(value)); break;
+        send_stick(st->input_fd, 1, value); break;
     case SDL_GAMEPAD_AXIS_RIGHTX:
         pad_keys_stick(&st->keys, value, st->keys.stick_y); break;
     case SDL_GAMEPAD_AXIS_RIGHTY:
@@ -422,7 +429,7 @@ static void pad_key(unsigned vk, bool down)
 
 static void pad_rudder(int value)
 {
-    send_input(run.input_fd, INPUT_JOY_AXIS, 3, gamepad_axis_value(value));
+    send_stick(run.input_fd, 3, value);
 }
 
 static void pad_setup(struct pad_keys *keys, const struct loadout *loadout)

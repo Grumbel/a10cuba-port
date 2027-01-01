@@ -13,7 +13,7 @@ the Tactical Map, or this menu in a network arena, which has no map.
 | Return to the cockpit | while watching another unit |
 | Graphics | full screen (also Alt+Enter), 3D view OpenGL or original, cockpit in 3D or original, shadows true or flat, vsync |
 | Sound | volume, mute |
-| Controls | keys, gamepad layout, [help while LB or RB is held](gamepad.md#mapping), connected gamepad |
+| Controls | keys, gamepad layout, [stick sensitivity](gamepad.md#mapping), [help while LB or RB is held](gamepad.md#mapping), connected gamepad |
 | Headset | [off, on or auto](renderer-vr.md#switching-while-the-game-runs), what the window shows (Ctrl+M), size of flat screens, recenter (Ctrl+R) |
 | Restart the mission | with the same weapons |
 | Edit flight paths (and restart) | the [Tactical Map](tactical-map.md) before the mission |

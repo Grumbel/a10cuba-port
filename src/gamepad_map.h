@@ -12,6 +12,16 @@ static inline unsigned gamepad_axis_value(int value)
     return value < -32767 ? 0u : (unsigned)(value + 32767);
 }
 
+/* A stick (-32768 to 32767) with its sensitivity in percent. This is how
+ * strongly it acts around the centre; from there a cubic curve leads to the same
+ * full deflection, so hard turns remain possible. */
+static inline int gamepad_stick_curve(int value, int percent)
+{
+    const long long full = 32767;
+    long long v = value < -32767 ? -32767 : value;
+    return (int)((v * percent + v * v * v / (full * full) * (100 - percent)) / 100);
+}
+
 /* The default layout of the gamepad, docs/gamepad.md. LB and RB act as shift
  * keys; each layer maps a button to what it does (0 = nothing). Button
  * numbering is independent of SDL so the table can be tested without it. The

@@ -82,9 +82,15 @@ import os, struct, sys
 with open({str(log)!r}, "a") as log:
     print(*sys.argv[1:], sep="\\t", file=log)
 frame = struct.pack("<III", 0xa10f0001, 640, 480) + bytes(1024 + 640 * 480)
-with os.fdopen(3, "wb") as pipe:
+os.set_blocking(4, False)
+with os.fdopen(3, "wb") as pipe, open({str(self.tmp / "input")!r}, "ab", 0) as got:
     for _ in range({frames or 10**9}):
         pipe.write(frame)
+        try:
+            got.write(os.read(4, 1 << 20))
+        except BlockingIOError:
+            pass
+    os.set_blocking(4, True)
     pipe.write(struct.pack("<III", 0xa10f0002, 1, 0))
     pipe.flush()
     os.read(4, 1 << 20)
@@ -324,6 +330,28 @@ with os.fdopen(3, "wb") as pipe:
         self.run_host(fly, "--plan", "--mission", "17", status=2)
         # Asked for on the command line, the headset must work.
         self.run_host(fly, "--mission", "1", "--vr", status=1)
+
+    def test_stick_sensitivity(self):
+        """What the game gets from the sticks, before and after the menu."""
+        self.install()
+        sticks = ("axis leftx 0.5\naxis lefty 1\naxis rightx -0.5\n"
+                  "wait 10\n")
+        menu = ("key Pause\n" + 6 * "key Down\n" + "key Return\n" +
+                2 * "key Down\n" + 3 * "key Left\n" + 2 * "key Escape\n")
+        self.run_host("plug\nkey Right\nkey Return\nwait 20\n" + sticks +
+                      menu + "wait 5\n" + sticks + "quit\n")
+        self.assertIn("gamepad-sensitivity = 40\n",
+                      (self.tmp / "config/config").read_text())
+        data = (self.tmp / "input").read_bytes()
+        moved = {(axis, value - 32767) for kind, axis, value, _ in
+                 struct.iter_unpack("<4I", data[:len(data) // 16 * 16])
+                 if kind == 4}  # INPUT_JOY_AXIS
+        half, soft = 16383, 9009    # 0.4 * 0.5 + 0.6 * 0.5 ** 3
+        for axis, value in ((0, half), (1, 32767), (3, -half), (0, soft),
+                            (3, -soft)):
+            self.assertTrue(any(a == axis and abs(v - value) <= 2
+                                for a, v in moved), (axis, value, moved))
+        self.assertEqual({abs(v) for a, v in moved if a == 1}, {0, 32767})
 
     def test_settings_are_kept(self):
         self.install()
