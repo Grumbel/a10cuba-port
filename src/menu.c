@@ -77,31 +77,40 @@ static const char *const keyboard[] = {
     "Ctrl+R\trecenter the headset",
 };
 
-static const struct { unsigned char vk; const char *text; } actions[] = {
-    {0x0d, "lock/release"}, {0x20, "brakes"}, {'G', "gear"}, {'M', "master arm"},
-    {0x1b, "tactical map (Esc)"}, {0x26, "look up"}, {0x28, "look down"}, {0x25, "look left"},
-    {0x27, "look right"}, {0x09, "next target"}, {0x60, "cannon"}, {'F', "flaps down"},
-    {'D', "flaps up"}, {'C', "gun rate"}, {'A', "autopilot"}, {'J', "jettison"},
-    {'1', "cockpit"}, {'2', "instruments"}, {'3', "chase view"}, {'6', "tower view"},
-    {0xde, "flare"}, {0xba, "chaff"}, {'S', "SAS"}, {'T', "TACAN"}, {'H', "RWR hand-off"},
-    {'B', "altimeter"}, {0x08, "drop the lock"}, {'Z', "L fire ext."}, {'X', "R fire ext."},
-    {0x7b, "no station"}, {'L', "lights"}, {'9', "HUD mode -"}, {'0', "HUD mode +"},
-    {'E', "ECM"}, {0x70, "station 1"}, {0x71, "station 2"}, {0x72, "station 3"},
-    {0x73, "station 4"}, {0x74, "station 5"}, {0x75, "station 6"}, {0x76, "station 7"},
-    {0x77, "station 8"}, {GP_LIVE_MAP, "tactical map"},
+static const struct { unsigned action; const char *text; } actions[] = {
+    {0x0d, "lock/release"}, {0x08, "drop the lock"}, {0x09, "next target"}, {'M', "master arm"},
+    {GP_LIVE_MAP, "tactical map"}, {'0', "HUD mode +"}, {'9', "HUD mode -"}, {'G', "gear"},
+    {'F', "flaps down"}, {'D', "flaps up"}, {0x20, "brakes"}, {0x60, "cannon"},
+    {0xbb, "throttle up"}, {0xbd, "throttle down"},
+    {'A', "autopilot"}, {'S', "SAS"}, {'T', "TACAN"}, {'E', "ECM"}, {GP_ALT | 'I', "panel"},
+    {'L', "lights"}, {GP_ALT | 'C', "HUD color"}, {GP_REPEAT | 0xdb, "trim up"},
+    {GP_REPEAT | 0xdd, "trim down"}, {GP_REPEAT | GP_SHIFT | 0xdb, "trim left"},
+    {GP_REPEAT | GP_SHIFT | 0xdd, "trim right"}, {'Z', "L fire ext."}, {'X', "R fire ext."},
+    {GP_REPEAT | 0x21, "HUD brighter"}, {GP_REPEAT | 0x22, "HUD darker"},
+    {'C', "gun rate"}, {0xba, "chaff"}, {0xde, "flare"}, {GP_NEXT_RELEASE, "release mode"},
+    {0x7b, "no station"}, {'1', "cockpit"}, {GP_REAR_VIEW, "rear view"}, {'H', "RWR hand-off"},
+    {'W', "waypoint"}, {GP_LAST_STATION, "station -"}, {GP_NEXT_STATION, "station +"},
+    {GP_SHIFT | 0x28, "zoom out"}, {GP_SHIFT | 0x26, "zoom in"}, {0x26, "look up"},
+    {0x28, "look down"}, {0x25, "look left"}, {0x27, "look right"},
+    {0x6a, "MFD off"}, {0x6d, "MFD damage"}, {0x6b, "MFD TV"}, {'B', "altimeter"},
+    {GP_ALT | 'H', "HUD frame"}, {GP_ALT | 'J', "jettison all"}, {GP_ALT | 'E', "eject"},
+    {0xdc, "center trim"}, {'N', "+30 minutes"}, {GP_SHIFT | 'N', "-30 minutes"},
 };
 
 static const struct { int button; const char *name; } buttons[] = {
     {GP_A, "A"}, {GP_B, "B"}, {GP_X, "X"}, {GP_Y, "Y"}, {GP_RT, "RT"}, {GP_LT, "LT"},
     {GP_DUP, "Up"}, {GP_DDOWN, "Down"}, {GP_DLEFT, "Left"}, {GP_DRIGHT, "Right"},
+    {GP_SUP, "R stick up"}, {GP_SDOWN, "down"}, {GP_SLEFT, "left"}, {GP_SRIGHT, "right"},
     {GP_LSTICK, "L click"}, {GP_RSTICK, "R click"}, {GP_BACK, "Back"},
 };
 
-static const char *action_of(int button, int lb, int rb)
+const char *menu_action_of(int button, int lb, int rb)
 {
-    unsigned vk = gamepad_vk(button, lb, rb);
-    for (size_t i = 0; vk && i < sizeof actions / sizeof *actions; ++i)
-        if (actions[i].vk == vk) return actions[i].text;
+    unsigned action = gamepad_action(button, lb, rb);
+    if (!lb && !rb && (button == GP_SLEFT || button == GP_SRIGHT)) return "rudder";
+    if (!lb && !rb && button == GP_RSTICK) return "recenter VR";
+    for (size_t i = 0; action && i < sizeof actions / sizeof *actions; ++i)
+        if (actions[i].action == action) return actions[i].text;
     return "";
 }
 
@@ -220,14 +229,13 @@ static void make_page(const struct menu *m, enum menu_page which, struct page *p
         for (size_t i = 0; i < sizeof buttons / sizeof *buttons; ++i) {
             int b = buttons[i].button;
             snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%s", buttons[i].name,
-                     action_of(b, 0, 0), action_of(b, 1, 0), action_of(b, 0, 1),
-                     action_of(b, 1, 1));
+                     menu_action_of(b, 0, 0), menu_action_of(b, 1, 0), menu_action_of(b, 0, 1),
+                     menu_action_of(b, 1, 1));
             add_line(page, line);
         }
         add_line(page, "");
         add_line(page, "Left stick\tpitch and roll");
-        add_line(page, "Right stick\tthrottle and rudder");
-        add_line(page, "R click\trecenter while the headset is on");
+        add_line(page, "LB+RB\thold one and tap the other: next view");
         add_line(page, "Start\tthis menu");
         break;
     case PAGE_HEADSET: {
@@ -521,13 +529,13 @@ void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT * ME
     y += step;
     for (size_t i = 0; i < sizeof buttons / sizeof *buttons; ++i, y += step) {
         snprintf(line, sizeof line, "%s\t%s\t%s", buttons[i].name,
-                 action_of(buttons[i].button, 0, 0), action_of(buttons[i].button, 0, 1));
+                 menu_action_of(buttons[i].button, 0, 0), menu_action_of(buttons[i].button, 0, 1));
         print_columns(out, 8, y, SIDE_SIZE, side_pad_columns, line);
     }
     y += 6;
     static const char *const rest[] = {
-        "Left stick\tpitch and roll", "Right stick\tthrottle, rudder", "R click\trecenter",
-        "Start\tthis menu", "", "LB has more: see Controls in the menu."};
+        "Left stick\tpitch and roll", "RB, tap LB\tnext view", "Start\tthis menu",
+        "LB has more: see Controls in the menu."};
     for (size_t i = 0; i < sizeof rest / sizeof *rest; ++i, y += step)
         print_columns(out, 8, y, SIDE_SIZE, side_columns, rest[i]);
 }

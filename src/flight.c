@@ -11,7 +11,7 @@
 #include "arenas.h"
 #include "app.h"
 #include "app_hooks.h"
-#include "gamepad_map.h"
+#include "pad_keys.h"
 #include "host_input.h"
 #include "live_frame.h"
 #include "panel_frame.h"
@@ -246,9 +246,7 @@ struct pad_state {
     bool off;                            /* a replay has its own input */
     SDL_Gamepad *pad;
     int input_fd;
-    int lb, rb;
-    unsigned held_vk[GP_BUTTON_COUNT];   /* key sent for each held button */
-    unsigned throttle_vk;                /* +/- key held by the right stick */
+    struct pad_keys keys;
 };
 
 static int pad_button_from_sdl(int button)
@@ -272,28 +270,6 @@ static int pad_button_from_sdl(int button)
     }
 }
 
-static void pad_press(struct pad_state *st, int button, int down)
-{
-    if (button == GP_LB) { st->lb = down; return; }
-    if (button == GP_RB) { st->rb = down; return; }
-    if (down) {
-        unsigned vk = gamepad_vk(button, st->lb, st->rb);
-        if (!vk || st->held_vk[button]) return;
-        if (vk == GP_LIVE_MAP || vk == 0x1b) {
-            want_map();
-            return;
-        }
-        st->held_vk[button] = vk;
-        send_input(st->input_fd, INPUT_KEY, vk, 1);
-    } else if (st->held_vk[button]) {
-        send_input(st->input_fd, INPUT_KEY, st->held_vk[button], 0);
-        st->held_vk[button] = 0;
-    }
-    if (button == GP_RT || button == GP_LT) {
-        send_input(st->input_fd, INPUT_JOY_BUTTON, button == GP_RT ? 0 : 1, (uint32_t)down);
-    }
-}
-
 static void pad_axis(struct pad_state *st, int axis, Sint16 value)
 {
     switch (axis) {
@@ -302,20 +278,17 @@ static void pad_axis(struct pad_state *st, int axis, Sint16 value)
     case SDL_GAMEPAD_AXIS_LEFTY:
         send_input(st->input_fd, INPUT_JOY_AXIS, 1, gamepad_axis_value(value)); break;
     case SDL_GAMEPAD_AXIS_RIGHTX:
-        send_input(st->input_fd, INPUT_JOY_AXIS, 3, gamepad_axis_value(value)); break;
-    case SDL_GAMEPAD_AXIS_RIGHTY: {
-        unsigned vk = value < -16000 ? 0xbb : value > 16000 ? 0xbd : 0; /* = and - */
-        if (vk != st->throttle_vk) {
-            if (st->throttle_vk) send_input(st->input_fd, INPUT_KEY, st->throttle_vk, 0);
-            if (vk) send_input(st->input_fd, INPUT_KEY, vk, 1);
-            st->throttle_vk = vk;
-        }
+        pad_keys_stick(&st->keys, value, st->keys.stick_y); break;
+    case SDL_GAMEPAD_AXIS_RIGHTY:
+        pad_keys_stick(&st->keys, st->keys.stick_x, value); break;
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: {
+        int button = axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? GP_LT : GP_RT;
+        bool held = st->keys.held[button] != 0;
+        if (value > 16000 ? !held : held && value < 12000)
+            pad_keys_press(&st->keys, button, !held);
         break;
     }
-    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
-        pad_press(st, GP_LT, value > 16000); break;
-    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
-        pad_press(st, GP_RT, value > 16000); break;
     default: break;
     }
 }
@@ -330,13 +303,10 @@ static void pad_open(struct pad_state *st, SDL_JoystickID id)
 
 static void pad_close(struct pad_state *st, SDL_JoystickID id)
 {
-    int b;
     if (!st->pad || SDL_GetGamepadID(st->pad) != id) return;
-    for (b = 0; b < GP_BUTTON_COUNT; b++) pad_press(st, b, 0);
-    pad_axis(st, SDL_GAMEPAD_AXIS_RIGHTY, 0);
+    pad_keys_release(&st->keys);
     SDL_CloseGamepad(st->pad);
     st->pad = NULL;
-    st->lb = st->rb = 0;
     send_input(st->input_fd, INPUT_JOY_PRESENT, 0, 0);
 }
 
@@ -430,9 +400,27 @@ static void release_all(void)
         send_input(run.input_fd, vk <= 4 ? INPUT_BUTTON : INPUT_KEY, vk, 0);
         run.held[vk] = false;
     }
-    for (int b = 0; b < GP_BUTTON_COUNT; ++b) pad_press(&run.pad, b, 0);
-    pad_axis(&run.pad, SDL_GAMEPAD_AXIS_RIGHTY, 0);
-    run.pad.lb = run.pad.rb = 0;
+    pad_keys_release(&run.pad.keys);
+}
+
+static void pad_key(unsigned vk, bool down)
+{
+    send_input(run.input_fd, INPUT_KEY, vk, down);
+}
+
+static void pad_rudder(int value)
+{
+    send_input(run.input_fd, INPUT_JOY_AXIS, 3, gamepad_axis_value(value));
+}
+
+static void pad_setup(struct pad_keys *keys, const struct loadout *loadout)
+{
+    keys->key = pad_key;
+    keys->rudder = pad_rudder;
+    keys->open_map = want_map;
+    keys->notice = app_notice;
+    keys->now = SDL_GetTicks();
+    for (int i = 0; loadout && i < PAD_STATIONS; ++i) keys->empty[i] = !loadout->stations[i];
 }
 
 /* Tell the runner about the window and the 3D view. Returns whether anything
@@ -1266,7 +1254,7 @@ static void handle_event(const SDL_Event *e)
     case SDL_EVENT_GAMEPAD_BUTTON_UP: {
         int button = pad_button_from_sdl(e->gbutton.button);
         if (button >= 0 && pad && e->gbutton.which == SDL_GetGamepadID(run.pad.pad))
-            pad_press(&run.pad, button, e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+            pad_keys_press(&run.pad.keys, button, e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
         break;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
@@ -1285,6 +1273,7 @@ static void handle_event(const SDL_Event *e)
         }
         unsigned vk = virtual_key(e->key.key);
         if (vk) send_key(vk, e->type == SDL_EVENT_KEY_DOWN);
+        if (vk && e->type == SDL_EVENT_KEY_DOWN) pad_keys_typed(&run.pad.keys, vk);
         break;
     }
     case SDL_EVENT_MOUSE_MOTION:
@@ -1344,6 +1333,7 @@ static bool loop(void)
         if (run.ended) return true;
         if (app.request != APP_GO_ON) continue;
         sync_options();
+        pad_keys_tick(&run.pad.keys, SDL_GetTicks());
         move_audio();
         app_headset_frame(NULL);
         /* Swapping waits for the monitor. Without that, 250 pictures in a
@@ -1394,6 +1384,7 @@ bool flight_run(const struct flight_options *options, int *mission)
     run.o = options;
     run.speed = 1;
     run.pad.off = options->replay != NULL;
+    pad_setup(&run.pad.keys, options->loadout);
     if (options->record) replay_log_free(options->record);
     run.mission = *mission = options->mission;
     run.polygons = run.cockpit = -1;

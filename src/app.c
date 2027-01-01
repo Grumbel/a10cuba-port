@@ -30,6 +30,7 @@ static struct {
     char *text, *next, *path;
     int wait;
     float x, y;                 /* of the pointer */
+    SDL_JoystickID pad;         /* of "plug" */
 } script;
 
 static void push_key(const char *name, bool down)
@@ -69,7 +70,8 @@ static void push_drag(float x, float y, float x2, float y2)
  *   click X Y     in the window
  *   drag X Y X2 Y2
  *   move X Y      the pointer; button down, button up: press there
- *   pad BUTTON    SDL's name, for example a or start
+ *   plug          connect a gamepad that only the script has
+ *   pad BUTTON    SDL's name, for example a or start; paddown, padup
  *   drop PATH     a file on the window
  *   move X Y      the mouse
  *   axis NAME V   a stick or trigger of a gamepad, -1 to 1
@@ -116,12 +118,30 @@ static void run_script(void)
                                         .windowID = SDL_GetWindowID(app.window)}};
             SDL_PushEvent(&e);
         } else if (!strcmp(line, "axis") && sscanf(arg, "%31s %f", name, &x) == 2) {
-            SDL_Event e = {.gaxis = {.type = SDL_EVENT_GAMEPAD_AXIS_MOTION,
+            SDL_Event e = {.gaxis = {.type = SDL_EVENT_GAMEPAD_AXIS_MOTION, .which = script.pad,
                                      .axis = (Uint8)SDL_GetGamepadAxisFromString(name),
                                      .value = (Sint16)(x * 32767)}};
             SDL_PushEvent(&e);
+        } else if (!strcmp(line, "plug")) {
+            SDL_VirtualJoystickDesc pad;
+            SDL_INIT_INTERFACE(&pad);
+            pad.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+            pad.naxes = SDL_GAMEPAD_AXIS_COUNT;
+            pad.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+            pad.name = "Script";
+            script.pad = SDL_AttachVirtualJoystick(&pad);
+            if (!script.pad) fprintf(stderr, "plug: %s\n", SDL_GetError());
+            script.wait = 2;
+        } else if (!strcmp(line, "paddown") || !strcmp(line, "padup")) {
+            bool down = line[3] == 'd';
+            SDL_Event e = {.gbutton = {.type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN
+                                                    : SDL_EVENT_GAMEPAD_BUTTON_UP,
+                                       .which = script.pad, .down = down,
+                                       .button = (Uint8)SDL_GetGamepadButtonFromString(arg)}};
+            SDL_PushEvent(&e);
         } else if (!strcmp(line, "pad")) {
             SDL_Event e = {.gbutton = {.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN, .down = true,
+                                       .which = script.pad,
                                        .button = (Uint8)SDL_GetGamepadButtonFromString(arg)}};
             SDL_PushEvent(&e);
             e.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
@@ -601,7 +621,8 @@ static bool handle_common(const SDL_Event *e)
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         if (e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK && headset_shows() &&
-            !(pads[0] && SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)))
+            !(pads[0] && (SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) ||
+                          SDL_GetGamepadButton(pads[0], SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER))))
             vr_recenter();
         break;
     case SDL_EVENT_GAMEPAD_ADDED:

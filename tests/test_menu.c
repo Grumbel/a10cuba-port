@@ -3,6 +3,7 @@
 
 #undef NDEBUG
 #include "menu.h"
+#include "gamepad_map.h"
 
 #include <assert.h>
 #include <string.h>
@@ -19,6 +20,11 @@ static void keys(enum menu_key key, int count)
 
 int main(void)
 {
+    /* The page about the gamepad knows everything it can do. */
+    for (int button = 0; button < GP_BUTTON_COUNT; ++button)
+        for (int layer = 0; layer < 4; ++layer)
+            assert(!gamepad_action(button, layer & 1, layer >> 1) ||
+                   *menu_action_of(button, layer & 1, layer >> 1));
     settings_load(&settings, NULL);
     /* The new renderer with the cockpit in 3D. */
     assert(settings.now[SET_POLYGONS] == 2 && settings.now[SET_COCKPIT] == 1);

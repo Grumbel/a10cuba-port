@@ -86,6 +86,8 @@ void menu_draw(struct menu *m);
 /* A line of text at the bottom of an empty picture of the menu's size. */
 void menu_draw_notice(uint32_t pixels[MENU_WIDTH * MENU_HEIGHT * MENU_SCALE * MENU_SCALE],
                       const char *text);
+/* What a button of the gamepad does with LB and RB (gamepad_map.h), or "". */
+const char *menu_action_of(int button, int lb, int rb);
 /* The controls beside the menu: 0 keyboard, 1 gamepad. */
 void menu_draw_side(int side, uint32_t pixels[MENU_SIDE_WIDTH * MENU_HEIGHT *
                                                 MENU_SCALE * MENU_SCALE]);

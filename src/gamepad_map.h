@@ -12,35 +12,62 @@ static inline unsigned gamepad_axis_value(int value)
     return value < -32767 ? 0u : (unsigned)(value + 32767);
 }
 
-/* Gamepad-to-keyboard layers. LB and RB act as shift keys; each layer maps
- * a button to a Windows virtual-key code (0 = unmapped). Button numbering is
- * independent of SDL so the table can be tested without it. */
+/* The default layout of the gamepad, docs/gamepad.md. LB and RB act as shift
+ * keys; each layer maps a button to what it does (0 = nothing). Button
+ * numbering is independent of SDL so the table can be tested without it. The
+ * last four are the directions of the right stick. */
 enum gamepad_button {
     GP_A, GP_B, GP_X, GP_Y, GP_BACK, GP_START, GP_LSTICK, GP_RSTICK,
     GP_LB, GP_RB, GP_DUP, GP_DDOWN, GP_DLEFT, GP_DRIGHT, GP_LT, GP_RT,
+    GP_SUP, GP_SDOWN, GP_SLEFT, GP_SRIGHT,
     GP_BUTTON_COUNT
 };
 
-/* A key of its own: the live map. */
-enum { GP_LIVE_MAP = 0xff };
+/* A key of the game: a Windows virtual-key code with these bits, or one of the
+ * actions after them. */
+enum {
+    GP_SHIFT = 0x100,           /* together with this key, as a short press */
+    GP_ALT = 0x200,
+    GP_REPEAT = 0x400,          /* again and again while the button is held */
+    GP_ACTION = 0x1000,
+    GP_LIVE_MAP = GP_ACTION, GP_NEXT_VIEW, GP_REAR_VIEW,
+    GP_LAST_STATION, GP_NEXT_STATION, GP_NEXT_RELEASE
+};
 
 /* Layer 0 = base, 1 = LB held, 2 = RB held, 3 = LB and RB held. */
-static inline unsigned gamepad_vk(int button, int lb, int rb)
+static inline unsigned gamepad_action(int button, int lb, int rb)
 {
-    /* Start opens the port's menu, so it has no key. */
-    static const unsigned char table[4][GP_BUTTON_COUNT] = {
-        /* base: A Return, B Space, X G, Y M, Back Esc, D-pad look, RT cannon, LT Tab */
-        { 0x0d, 0x20, 'G', 'M', 0x1b, 0, 0, 0, 0, 0,
-          0x26, 0x28, 0x25, 0x27, 0x09, 0x60 },
-        /* LB: A F, B D, X C, Y A, D-pad views 1/2/3/6, LT flare, RT chaff, Back J */
-        { 'F', 'D', 'C', 'A', 'J', 0, 0, 0, 0, 0,
-          '1', '2', '3', '6', 0xde, 0xba },
-        /* RB: A S, B T, X H, Y B, Back Backspace, D-pad F12/L/9/0, sticks Z/X, RT ECM */
-        { 'S', 'T', 'H', 'B', 0x08, 0, 'Z', 'X', 0, 0,
-          0x7b, 'L', '9', '0', 0x09, 'E' },
-        /* LB+RB: A-Y F1-F4, D-pad F5-F8, Back live map */
-        { 0x70, 0x71, 0x72, 0x73, GP_LIVE_MAP, 0, 0, 0, 0, 0,
-          0x74, 0x75, 0x76, 0x77, 0, 0 },
+    /* Start opens the port's menu, so it has nothing here. In the base layer
+     * the right stick is also the rudder, and its button recenters the
+     * headset. What cannot be undone needs both LB and RB. */
+    static const unsigned short table[4][GP_BUTTON_COUNT] = {
+        {
+            [GP_A] = 0x0d, [GP_B] = 0x08, [GP_X] = 0x09, [GP_Y] = 'M',
+            [GP_BACK] = GP_LIVE_MAP,
+            [GP_DUP] = '0', [GP_DDOWN] = 'G', [GP_DLEFT] = 'F', [GP_DRIGHT] = 'D',
+            [GP_LT] = 0x20, [GP_RT] = 0x60,
+            [GP_SUP] = 0xbb, [GP_SDOWN] = 0xbd,
+        }, {
+            [GP_A] = 'A', [GP_B] = 'S', [GP_X] = 'T', [GP_Y] = 'E',
+            [GP_BACK] = GP_ALT | 'I', [GP_LSTICK] = 'L', [GP_RSTICK] = GP_ALT | 'C',
+            [GP_DUP] = GP_REPEAT | 0xdb, [GP_DDOWN] = GP_REPEAT | 0xdd,
+            [GP_DLEFT] = GP_REPEAT | GP_SHIFT | 0xdb, [GP_DRIGHT] = GP_REPEAT | GP_SHIFT | 0xdd,
+            [GP_LT] = 'Z', [GP_RT] = 'X',
+            [GP_SUP] = GP_REPEAT | 0x21, [GP_SDOWN] = GP_REPEAT | 0x22,
+            [GP_SLEFT] = '9', [GP_SRIGHT] = '0',
+        }, {
+            [GP_A] = 'C', [GP_B] = 0xba, [GP_X] = 0xde, [GP_Y] = GP_NEXT_RELEASE,
+            [GP_BACK] = 0x7b, [GP_LSTICK] = '1', [GP_RSTICK] = GP_REAR_VIEW,
+            [GP_DUP] = 'H', [GP_DDOWN] = 'W',
+            [GP_DLEFT] = GP_LAST_STATION, [GP_DRIGHT] = GP_NEXT_STATION,
+            [GP_LT] = GP_SHIFT | 0x28, [GP_RT] = GP_SHIFT | 0x26,
+            [GP_SUP] = 0x26, [GP_SDOWN] = 0x28, [GP_SLEFT] = 0x25, [GP_SRIGHT] = 0x27,
+        }, {
+            [GP_A] = 0x6a, [GP_B] = 'B', [GP_X] = GP_ALT | 'H', [GP_Y] = GP_ALT | 'J',
+            [GP_BACK] = GP_ALT | 'E', [GP_LSTICK] = 0xdc,
+            [GP_DUP] = 'N', [GP_DDOWN] = GP_SHIFT | 'N', [GP_DLEFT] = 0x6d, [GP_DRIGHT] = 0x6b,
+            [GP_SUP] = 0x26, [GP_SDOWN] = 0x28, [GP_SLEFT] = 0x25, [GP_SRIGHT] = 0x27,
+        },
     };
     if (button < 0 || button >= GP_BUTTON_COUNT) {
         return 0;

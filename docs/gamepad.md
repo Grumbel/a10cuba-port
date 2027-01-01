@@ -13,37 +13,69 @@ native launcher skips that menu and selects the device automatically.
 
 ## Mapping
 
+LB and RB are shift keys. What a button does is chosen when it goes down, so
+letting go of LB or RB first changes nothing.
+
+| Button | Alone | LB: aircraft and HUD | RB: weapons and views | LB+RB: rare or final |
+| --- | --- | --- | --- | --- |
+| A | lock a target, release a weapon | autopilot | cannon rate | MFD off |
+| B | drop the lock | SAS | chaff | radar/barometric altitude |
+| X | next target in the HUD | TACAN | flare | HUD frame |
+| Y | master arm | ECM | next release mode | **jettison all stores** |
+| RT | cannon | right fire extinguisher | zoom in | - |
+| LT | brakes, while held | left fire extinguisher | zoom out | - |
+| D-pad up | next HUD mode | elevator trim up | RWR hand-off | clock 30 minutes on |
+| D-pad down | landing gear | elevator trim down | next waypoint | clock 30 minutes back |
+| D-pad left | flaps down | rudder trim left | previous station | MFD damage |
+| D-pad right | flaps up | rudder trim right | next station | MFD TV |
+| Right stick up, down | throttle | HUD brighter, darker | look | look |
+| Right stick left, right | rudder | HUD mode | look | look |
+| Left stick click | - | cockpit lights | cockpit view | center the trim |
+| Right stick click | recenter the headset | HUD color | rear view | - |
+| Back | [live map](tactical-map.md#during-a-mission) | panel on or off | no station | **eject** |
+| Start | [menu](menu.md) | menu | menu | menu |
+
+- **Next view:** hold RB and tap LB (or the other way around): cockpit, panel,
+  chase, friendly, enemy, tower, weapon.
+- The left stick is pitch and roll.
+- The right stick keeps what it does until it returns to the centre. Pressing
+  RB during a turn does not let go of throttle and rudder.
+- Trim and HUD brightness repeat while held.
+- "Next station" selects a single station and leaves out empty ones. The
+  game's keys F1 to F11 switch stations on and off one by one.
+- "Next release mode" goes through single, pairs, ripple single and ripple
+  pairs. The jettison mode, which drops weapons unarmed, is only on the
+  keyboard (`R`, `M`, `J`), as are the count and interval of a ripple.
+
+The table is in `src/gamepad_map.h`, the layers and sequences are in
+`src/pad_keys.c`; `tests/test_gamepad_map.c` tests both.
+
+## What the game gets
+
 The SDL host (`src/flight.c`) opens the first SDL gamepad and forwards it to
 the runner over the input pipe:
 
-- **Joystick API** — WinMM joystick 0 maps left stick X to roll, left
-  stick Y to pitch and right stick X to rudder (R). RT and LT are
-  joystick buttons 1 and 2.
+- **Joystick API** — WinMM joystick 0 has left stick X as roll, left stick Y
+  as pitch and right stick X as rudder (R). It has no buttons: the game
+  takes button 1 for the cannon and 2 to 4 for Return, which would act in every
+  layer.
 - **Throttle:** right stick Y holds `=` (up) or `-` (down). The game takes them
-  only while the autopilot is off. Num+ and Num- change the TV screen.
-- **Keys:** buttons are translated to the keyboard shortcuts from
-  `A-10-Cuba-keyboard-shortcuts.md`. LB and RB are shift keys; the layer is
-  chosen when a button goes down, so releasing a shift first still releases
-  the right key. The table lives in `src/gamepad_map.h` and is tested by
-  `tests/test_gamepad_map.c`.
+  only while the autopilot is off.
+- **Keys:** everything else becomes keys of the
+  [keyboard](../A-10-Cuba-keyboard-shortcuts.md).
 
-| Button | Base | LB | RB | LB+RB |
-| --- | --- | --- | --- | --- |
-| A | Return | F | S | F1 |
-| B | Space | D | T | F2 |
-| X | G | C | H | F3 |
-| Y | M | A | B | F4 |
-| D-pad up | Up | 1 | F12 | F5 |
-| D-pad down | Down | 2 | L | F6 |
-| D-pad left | Left | 3 | 9 | F7 |
-| D-pad right | Right | 6 | 0 | F8 |
-| RT | Num0 (cannon) | `;` (chaff) | E (ECM) | - |
-| LT | Tab | `'` (flare) | Tab | - |
-| Back | Esc (live map) | J | Backspace | live map |
-| Start | [menu](menu.md) | menu | menu | menu |
-| Stick clicks | - | - | Z / X | - |
+The game keeps one key event for each step of its simulation, the last one. It
+asks for Shift and Alt when it handles a key, not when the key was pressed. So
+`pad_keys.c` sends its key events at least 50 ms apart. Without that a short
+press is lost, and Alt+E (eject) becomes E (ECM).
 
-While the headset is on, a click of the right stick without RB recenters it.
+These keys need Alt: `E` eject, `J` jettison all (ignored without), `C` HUD
+color, `H` HUD frame, `I` panel. Shift turns `[` `]` into rudder trim, up and
+down into zoom, and `N` back. Found in `A10Sim.dll` at `0x1007d430`,
+`0x100552f0`, `0x1000f976` and `0x10032b74`; the sequences with `R` are
+matched at `0x100334d0`.
+
+## Other screens
 
 In menus and lists the D-pad or left stick chooses, A selects and B goes back.
 On the Tactical Map the left stick moves a pointer, A clicks and drags, Y adds

@@ -119,6 +119,17 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(got[1], f"replay {steps} {steps} 32 {steps} 0 0")
         self.assertEqual(self.files(), [name])
 
+    def test_gamepad(self):
+        """The layers of a gamepad reach the game as keys."""
+        got = self.run_host("plug\nwait 5\npad y\npaddown leftshoulder\npad a\npaddown rightshoulder\n"
+                            "pad back\nwait 60\npadup rightshoulder\npadup leftshoulder\n"
+                            "axis lefttrigger 1\nwait 2\naxis lefttrigger 0\nwait 2\n"
+                            "axis righty -1\nwait 2\naxis righty 0\nwait 5\nquit\n",
+                            "--mission", "6")
+        keys = [tuple(map(int, line.split()[1:])) for line in got if line.startswith("key")]
+        self.assertEqual(keys, [(0x4d, 1), (0x4d, 0), (0x41, 1), (0x41, 0), (0x12, 1), (0x45, 1),
+                                (0x45, 0), (0x12, 0), (0x20, 1), (0x20, 0), (0xbb, 1), (0xbb, 0)])
+
     def test_qemu_if_needed(self):
         """A kernel without 32-bit programs refuses the runner like this file."""
         runner, log = self.tmp / "strange", self.tmp / "log"
