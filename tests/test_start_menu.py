@@ -168,6 +168,7 @@ with os.fdopen(3, "wb") as pipe, open({str(self.tmp / "input")!r}, "ab", 0) as g
             "key Alt+M\nkey Up\nkey Up\nkey Up\nkey Return\nkey Return\n"
             "wait 3\nkey PageDown\nkey F\nwait 10\n"
             "pad start\npad dpup\npad dpup\npad a\npad a\nwait 3\n"
+            "key Return\nwait 3\n"
             "key Left\nkey Return\nwait 10\nquit\n")
         self.assertEqual(flights, [
             ("planned-germany", "5"), ("planned-germany", "5"),

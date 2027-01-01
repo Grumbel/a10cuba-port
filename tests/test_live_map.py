@@ -210,7 +210,7 @@ class LiveMapTest(unittest.TestCase):
         opened, closed = ["map", "1"], ["map", "0"]
         # Asks first; anything else takes that back.
         got = self.fly("wait 3\nkey Escape\nwait 20\nkey Q\nkey G\nkey Q\nkey R\nwait 3\nkey R\n"
-                       "wait 9\nkey Escape\nwait 20\nkey Q\nwait 2\nkey Q\nwait 9\nkey G\nwait 9\n")
+                       "wait 9\nkey Escape\nwait 20\nkey Q\nwait 2\nkey Q\nwait 9\nkey Return\nwait 9\n")
         self.assertEqual(got, 2 * [opened, closed])
 
     def test_result(self):
@@ -238,6 +238,18 @@ class LiveMapTest(unittest.TestCase):
     def test_ending_while_the_map_is_open(self):
         self.fly("wait 3\nkey Alt+T\nwait 20\nkey Pause\nwait 3\nkey Escape\nwait 5\nquit\n"
                  "wait 3\nquit\n")
+
+    def test_debrief_screen(self):
+        with tempfile.TemporaryDirectory() as name:
+            shots = []
+            for result, dead in ((0, (1, 1)), (1, (1, 3)), (-1, (0, 0))):
+                shot = Path(name) / "shot.bmp"
+                goals = (1, 1 - dead[0], 3 - dead[1], 0, 0, 0, *dead, 0, 0, 0, 0)
+                self.fly(f"wait 3\nkey Escape\nwait 20\nkey Q\nwait 2\nkey Q\nwait 9\n"
+                         f"snapshot {shot}\nwait 2\nkey Return\nwait 3\n",
+                         result=result, goals=goals)
+                shots.append(shot.read_bytes())
+            self.assertEqual(len(set(shots)), 3)
 
 
 if __name__ == "__main__":

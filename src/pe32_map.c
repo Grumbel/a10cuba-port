@@ -42,6 +42,7 @@ enum { RECORDS = 2048, SCRIPT_TOKENS = 255 };
 
 static u8 *sim;
 static int open_map, tell;
+static u32 since_report;
 static u32 records[RECORDS][4];
 static unsigned first_record, record_count;
 static u32 order_words[LIVE_ORDER_LIMIT];
@@ -108,6 +109,7 @@ void pe32_map_loaded(void)
 {
     record_count = 0;
     open_map = 0;
+    since_report = 0;
     tell = 1;
 }
 
@@ -382,7 +384,9 @@ static u32 add_path(u32 *u, u32 at)
 const u32 *pe32_map_report(u8 *image, u32 *size)
 {
     static u32 units[LIVE_UNIT_LIMIT][LIVE_UNIT_WORDS];
-    if ((!open_map && !tell) || !ready(image)) return 0;
+    if (!ready(image)) return 0;
+    if (!open_map && !tell && ++since_report < 30) return 0;
+    since_report = 0;
     tell = 0;
     u32 *head = report + 3;
     head[LIVE_DONE] = done;

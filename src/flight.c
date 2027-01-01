@@ -383,7 +383,7 @@ static struct {
     uint32_t *small_rgba;
     uint32_t *report, report_size;
     int report_units;
-    bool report_new;
+    bool report_new, has_report;
     Uint64 next_step;
     int mission;                /* list entry, from 1 */
 
@@ -857,6 +857,7 @@ static enum received receive(void)
         run.report_size = header[1];
         run.report_units = (int)header[2];
         run.report_new = true;
+        run.has_report = true;
         app.menu.viewing = run.report[LIVE_VIEWED] != 0;
         return GOT_NOTHING;
     }
@@ -1468,6 +1469,18 @@ bool flight_run(const struct flight_options *options, int *mission)
     free(run.rgba);
     free(run.small_rgba);
     free(run.words);
+    if (options->summary) {
+        options->summary->ended_by_user =
+            ok && (run.ended || app.request == APP_START ||
+                   (run.screen[0] && app.request == APP_GO_ON));
+        options->summary->has_report = run.has_report;
+        if (run.has_report && run.report) {
+            memcpy(options->summary->report, run.report, sizeof options->summary->report);
+        } else {
+            memset(options->summary->report, 0, sizeof options->summary->report);
+        }
+        options->summary->steps = run.steps;
+    }
     free(run.report);
     free(run.scene);
     free(run.panel);

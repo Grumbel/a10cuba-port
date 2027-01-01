@@ -10,6 +10,13 @@ Above each briefing stand what wins the mission and what loses it ("To win",
 (`mission_goals_describe` in `src/mission_goals.c`), which the live map also
 counts during a flight.
 
+When the player ends a mission from the live map or the menu, a debriefing
+screen (`src/debrief.c`) shows whether the mission was won, lost, or incomplete,
+the flight time, and the state of each goal and loss condition before returning
+to the start screen (or flying the mission again with `R`). The runner sends a
+goal-only `LIVE_REPORT` periodically during flight so these counts are current
+even if the live map was never opened.
+
 "Weapons" (`W`, LB on a gamepad) opens the game's weapons screen for the
 selected mission. Without a choice a mission flies with its own file from
 `LoadOuts`, a mission of a theater with that of the Cuba mission at the same

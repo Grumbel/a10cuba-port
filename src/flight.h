@@ -4,11 +4,21 @@
 #ifndef A10_FLIGHT_H
 #define A10_FLIGHT_H
 
+#include "live_map.h"
 #include "loadout.h"
 #include "replays.h"
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
+/* Outcome and goal counts of the flight that has just ended. */
+struct flight_summary {
+    bool ended_by_user;         /* ended via End Mission / menu, not quit, restart or crash */
+    bool has_report;            /* received at least one LIVE_REPORT */
+    uint32_t report[LIVE_HEAD]; /* header of the last LIVE_REPORT */
+    uint32_t steps;             /* simulator steps flown */
+};
 
 struct flight_options {
     const char *runner;         /* a10-pe32-native */
@@ -21,6 +31,7 @@ struct flight_options {
     const struct loadout *loadout;  /* or null for the game's own */
     struct replay_log *record;  /* to fill in, or null */
     const struct replay_log *replay;    /* to show instead of a flight, or null */
+    struct flight_summary *summary;     /* to fill in when the flight ends, or null */
     int eyes, eye_offset;       /* 2 for --stereo */
     int max_frames;             /* tests: stop after so many, 0: never */
     const char *snapshot;       /* tests: save the last one */

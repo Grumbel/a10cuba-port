@@ -7,9 +7,11 @@
 #include "arenas.h"
 #include "app.h"
 #include "app_hooks.h"
+#include "debrief.h"
 #include "flight.h"
 #include "game_files.h"
 #include "loadout.h"
+#include "mission_goals.h"
 #include "planner.h"
 #include "replays.h"
 #include "screen_tiers.h"
@@ -256,6 +258,7 @@ static bool show_replay(struct flight_options *flight)
         flight->loadout = replay.has_loadout ? &replay.loadout : NULL;
         flight->record = NULL;
         flight->replay = &replay.log;
+        flight->summary = NULL;
         app.request = APP_GO_ON;
         app.menu.can_plan = false;
         ok = flight_run(flight, &flown);
@@ -360,12 +363,14 @@ static bool play(struct flight_options *flight, bool start)
         ok = false;
         if (directory) {
             int flown;
+            struct flight_summary summary = {0};
             flight->game_dir = directory;
             flight->mission = game.mission;
             flight->loadout = loadout_get(game.game_dir, game.theater, game.mission, &loadout)
                                   ? &loadout : NULL;
             /* Tests have no --data; their flights are nobody's. */
             flight->record = game.data && !flight->max_frames ? &recorded.log : NULL;
+            flight->summary = !flight->max_frames ? &summary : NULL;
             app.request = APP_GO_ON;
             app.menu.can_start = has_start;
             app.menu.can_plan = game.data && (game.theater || arena_of(game.mission - 1) < 0);
@@ -375,6 +380,22 @@ static bool play(struct flight_options *flight, bool start)
             game.mission = flown;
             if (flight->record) keep_flight(&recorded, flight->loadout, planned);
             replay_log_free(&recorded.log);
+            if (ok && summary.ended_by_user) {
+                char title[64];
+                mission_title(game.mission, title, sizeof title);
+                uint32_t scenario = mission_goals_scenario(
+                    game.theater, game.theater ? game.mission - TRAINING : game.mission);
+                app.request = APP_GO_ON;
+                enum debrief_action action = debrief_run(app.renderer, title, game.theater,
+                                                         scenario, &summary);
+                if (action == DEBRIEF_QUIT) {
+                    app.request = APP_QUIT;
+                } else if (action == DEBRIEF_RETRY) {
+                    app.request = APP_RESTART;
+                } else if (app.request == APP_GO_ON) {
+                    app.request = has_start ? APP_START : APP_QUIT;
+                }
+            }
         }
         if (!ok) {
             fprintf(stderr, "%s\n", game.problem);
