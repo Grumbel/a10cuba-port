@@ -54,7 +54,7 @@ target_link_libraries(a10-model-viewer PRIVATE a10-model-gl)
 
 add_executable(a10-sdl-host src/sdl_host.c src/app.c src/arenas.c src/app_hooks.c src/flight.c
     src/briefing.c src/game_files.c src/loadout.c src/menu.c src/mission_planner.c src/panels.c
-    src/pad_keys.c src/replays.c src/settings.c src/start_menu.c
+    src/pad_keys.c src/replays.c src/settings.c src/start_menu.c src/status_notice.c
     src/text.c src/ui_layout.c src/ui_screens.c src/user_dirs.c src/vr_wear.c)
 target_compile_features(a10-sdl-host PRIVATE c_std_11)
 target_compile_options(a10-sdl-host PRIVATE -Wall -Wextra)
@@ -168,6 +168,9 @@ if(BUILD_TESTING)
     add_executable(test-gamepad-map tests/test_gamepad_map.c src/pad_keys.c)
     target_include_directories(test-gamepad-map PRIVATE src)
     add_test(NAME gamepad-map COMMAND test-gamepad-map)
+    add_executable(test-status-notice tests/test_status_notice.c src/status_notice.c)
+    target_include_directories(test-status-notice PRIVATE src)
+    add_test(NAME status-notice COMMAND test-status-notice)
     add_executable(test-briefing tests/test_briefing.c src/briefing.c)
     target_include_directories(test-briefing PRIVATE src)
     add_test(NAME briefing COMMAND test-briefing)

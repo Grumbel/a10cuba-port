@@ -38,6 +38,7 @@
 #include "ui_layout.h"
 #include "host_input.h"
 #include "pe32_map.h"
+#include "pe32_status.h"
 #include "pe32_replay.h"
 
 typedef unsigned char u8;
@@ -1082,6 +1083,8 @@ static void __attribute__((stdcall, used)) event_hook(u32 a, u32 relock, u32 bas
         u32 size;
         const u32 *report = pe32_map_report(sim_image, &size);
         if (report) write_all(frame_fd, report, size * sizeof *report);
+        const u32 *status = pe32_status_step(sim_image, &size);
+        if (status) write_all(frame_fd, status, size * sizeof *status);
         const u32 *entries, *message = pe32_replay_step(sim_image, &entries, &size);
         if (message) {
             write_all(frame_fd, message, REPLAY_HEAD * sizeof *message);
@@ -2257,6 +2260,7 @@ static void forget_input(void)
     while (syscall3(SYS_READ, (u32)input_fd, (u32)rest, sizeof rest) > 0) {}
     host_paused = host_step = 0;
     pe32_map_loaded();
+    pe32_status_loaded();
     pe32_replay_loaded();
 }
 

@@ -12,6 +12,7 @@
 #include "app.h"
 #include "app_hooks.h"
 #include "pad_keys.h"
+#include "status_notice.h"
 #include "host_input.h"
 #include "live_frame.h"
 #include "panel_frame.h"
@@ -383,11 +384,20 @@ static struct {
     int speed;                  /* of a replay */
     bool still;                 /* the player has paused it */
     bool ended;                 /* by the player, on the map */
+    struct status_notice status;
     bool differs;
 } run;
 
+/* Say so if a key does nothing. What it does is in the next STATUS_FRAME. */
+static void tell_key(unsigned vk, bool down)
+{
+    char text[64];
+    if (status_notice_key(&run.status, vk, down, text, sizeof text)) app_notice(text);
+}
+
 static void send_key(unsigned vk, bool down)
 {
+    tell_key(vk, down);
     if (vk < 256) run.held[vk] = down;
     send_input(run.input_fd, INPUT_KEY, vk, down);
 }
@@ -406,6 +416,7 @@ static void release_all(void)
 
 static void pad_key(unsigned vk, bool down)
 {
+    tell_key(vk, down);
     send_input(run.input_fd, INPUT_KEY, vk, down);
 }
 
@@ -818,6 +829,16 @@ static enum received receive(void)
         run.scene_new = true;
         return GOT_NOTHING;
     }
+    if (header[0] == STATUS_FRAME) {
+        int32_t words[STATUS_WORDS];
+        char text[96];
+        if (header[1] != STATUS_WORDS || !read_full(run.frames_fd, words, sizeof words))
+            return bad("bad status");
+        if (status_notice_take(&run.status, header[2], words, SDL_GetTicks(), text, sizeof text) &&
+            !run.o->replay)
+            app_notice(text);
+        return GOT_NOTHING;
+    }
     if (header[0] == PANEL_FRAME) {
         if (!read_panel(header[1], header[2])) return bad("bad instruments");
         return GOT_NOTHING;
@@ -1037,6 +1058,7 @@ static bool load_state(void)
     run.child = run.loading = state->process;
     run.mission = state->mission;
     run.loaded = 0;
+    run.status.known = false;
     run.gone = run.paused = false;
     run.screen[0] = 0;
     app.menu.viewing = false;

@@ -1110,6 +1110,15 @@ the look of the game: brown frames, grey panels, white knobs.
   +0x226, chaff +0x22e, flares +0x230, ripple +0x21a and +0x21c, release +0x232.
   The total of the fuel, in tenths, is the third argument of the call at
   0xd698.
+* The messages over the flight come from the aircraft, too
+  (`src/pe32_status.c`). Trim is a signed byte from -32 to 32 at +0x243 (pitch,
+  nose up) and +0x244 (rudder, left). Flags at +0x188: 1 autopilot, 2 TACAN, 8
+  master arm, 0x10 high gun rate; at +0x189: 1 ECM, 2 SAS. Release mode +0x215
+  (jettison, single, pairs, ripple single, ripple pairs), flaps +0x246 (0, 42,
+  85, 127), gear +0x2b6 (positive while it goes down or is down), HUD mode
+  +0x4c4 (off, NAV, CCIP, PAVE), +0x4c5 bit 4 for the barometric altimeter, MFD
+  +0x4ca. The person of the player (0x74cd0 with the number at 0xc32a8) has the
+  aircraft at +6.
 * Lamps, the 15 lit buttons and the labels of the weapon stations are ours
   (`add_lamps`), with letters made of strokes (`LETTERS`). `struct vr_lamps` has
   a bit for each and a number for each label. The runner reads them from the

@@ -55,6 +55,12 @@ letting go of LB or RB first changes nothing.
   pairs. The jettison mode, which drops weapons unarmed, is only on the
   keyboard (`R`, `M`, `J`), as are the count and interval of a ripple.
 
+- **Messages:** the flight briefly shows what has changed: trim, gun rate,
+  chaff and flares left, release mode, count and interval, master arm,
+  autopilot, SAS, TACAN, ECM, gear, flaps, HUD mode, altimeter and MFD. They
+  come from the aircraft (`src/pe32_status.c`, `src/status_notice.c`), so the
+  keyboard and the switches in the cockpit show them, too.
+
 The table is in `src/gamepad_map.h`, the layers and sequences are in
 `src/pad_keys.c`; `tests/test_gamepad_map.c` tests both.
 
