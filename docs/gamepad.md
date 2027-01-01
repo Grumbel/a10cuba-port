@@ -43,8 +43,9 @@ letting go of LB or RB first changes nothing.
   button does with it, with the symbols of the connected gamepad (Xbox,
   PlayStation or Nintendo). "Help while LB or RB is held" under Controls in the
   [menu](menu.md) turns it off (`gamepad-help = 0` in the config file). It is
-  in the lower corners of the window, at its very edge, and in the headset to
-  the left and right of the panel (`src/panels.c`).
+  in the upper corners of the window, clear of the instruments and as large as
+  the panels around the menu, and in the headset to the upper left and right
+  (`src/panels.c`).
 - The left stick is pitch and roll.
 - **Stick sensitivity:** under Controls in the [menu](menu.md), 100% (the default),
   80%, 60%, 40% or 20% (`gamepad-sensitivity` in the config file). It is how

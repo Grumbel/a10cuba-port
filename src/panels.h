@@ -31,7 +31,7 @@ extern const struct pad_labels pad_labels_xbox, pad_labels_sony, pad_labels_nint
 /* GAMEPAD: whether the player has one, or how to play names keys. */
 void panel_draw(enum panel panel, uint32_t *pixels, const struct pad_labels *labels, bool gamepad);
 /* The buttons on the left (0) or right (1) while LB or RB is held, at the
- * bottom of a picture of the size of a side panel. They take HELD_WIDTH at its
+ * top of a picture of the size of a side panel. They take HELD_WIDTH at its
  * inner edge, next to the menu's place. */
 void panel_draw_held(int side, uint32_t *pixels, bool lb, bool rb, const struct pad_labels *labels);
 

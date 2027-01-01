@@ -220,9 +220,9 @@ void panel_draw_held(int side, uint32_t *pixels, bool lb, bool rb, const struct 
     for (const signed char *b = sides[side]; *b >= 0; ++b)
         if (*b == GP_LB || *b == GP_RB || *menu_action_of(*b, lb, rb)) shown[rows++] = *b;
     float left = side ? 0 : MENU_SIDE_WIDTH - HELD_WIDTH, height = (float)(rows * ROW + 6);
-    fill(c, left, MENU_HEIGHT - height, HELD_WIDTH, height, held_color);
+    fill(c, left, 0, HELD_WIDTH, height, held_color);
     for (int i = 0; i < rows; ++i) {
-        float y = MENU_HEIGHT - height + 3 + ((float)i + 0.5f) * ROW;
+        float y = 3 + ((float)i + 0.5f) * ROW;
         bool held = shown[i] == GP_LB ? lb : shown[i] == GP_RB && rb;
         bool shoulder = shown[i] == GP_LB || shown[i] == GP_RB;
         const char *text = !shoulder ? menu_action_of(shown[i], lb, rb)

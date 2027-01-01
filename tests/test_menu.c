@@ -31,8 +31,11 @@ static void test_held(void)
             panel_draw_held(i, side, layer & 1, layer & 2, &pad_labels_xbox);
             for (size_t k = 0; k < sizeof side / sizeof *side; ++k)
                 assert(!side[k] || (i ? k % wide < used : k % wide >= wide - used));
-            /* Down to the last line and out to the edge of the window. */
-            assert(side[sizeof side / sizeof *side - (i ? wide - used + 1 : used)]);
+            /* Up to the first line and out to the edge of the window, and
+             * nothing in the lower half, where the instruments are. */
+            assert(side[i ? used - 1 : wide - used]);
+            for (size_t k = sizeof side / sizeof *side / 2; k < sizeof side / sizeof *side; ++k)
+                assert(!side[k]);
             assert(memcmp(side, before, sizeof side));
             memcpy(before, side, sizeof side);
         }

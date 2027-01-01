@@ -509,16 +509,22 @@ void app_headset_frame(SDL_Renderer *dialog)
 enum { AROUND_GAP = 6, AROUND_WIDTH = MENU_WIDTH + 2 * (MENU_SIDE_WIDTH + AROUND_GAP),
        AROUND_HEIGHT = MENU_HEIGHT + AROUND_GAP + PANEL_BOTTOM_HEIGHT };
 
+static const float PANEL_SCALE = 1.25f;     /* the smallest that is easy to read */
+
+/* Pixels for a unit of the menu, and whether the panels have room. */
+static float menu_scale(int w, int h, bool *panels)
+{
+    float scale = SDL_min((float)w / AROUND_WIDTH, (float)h / AROUND_HEIGHT);
+    *panels = scale >= PANEL_SCALE;
+    return *panels ? scale : SDL_min((float)w / MENU_WIDTH, (float)h / MENU_HEIGHT);
+}
+
 /* Where the menu is, and whether the panels have room. */
 static SDL_FRect menu_place(bool *panels)
 {
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(app.window, &w, &h);
-    float scale = SDL_min((float)w / AROUND_WIDTH, (float)h / AROUND_HEIGHT);
-    float high = MENU_HEIGHT;
-    *panels = scale >= 1.25f;
-    if (*panels) high = AROUND_HEIGHT;
-    else scale = SDL_min((float)w / MENU_WIDTH, (float)h / MENU_HEIGHT);
+    float scale = menu_scale(w, h, panels), high = *panels ? AROUND_HEIGHT : MENU_HEIGHT;
     return (SDL_FRect){((float)w - MENU_WIDTH * scale) / 2, ((float)h - high * scale) / 2,
                        MENU_WIDTH * scale, MENU_HEIGHT * scale};
 }
@@ -586,16 +592,21 @@ int app_overlays(GlOverlay out[APP_OVERLAYS])
         int w = 0, h = 0;
         SDL_GetWindowSizeInPixels(app.window, &w, &h);
         float scale = SDL_min((float)w / MENU_WIDTH, (float)h / MENU_HEIGHT);
-        float side = MENU_SIDE_WIDTH * scale, top = (float)h - MENU_HEIGHT * scale;
+        float top = (float)h - MENU_HEIGHT * scale;
         SDL_FRect at = {((float)w - MENU_WIDTH * scale) / 2, top, MENU_WIDTH * scale, MENU_HEIGHT * scale};
         if (SDL_GetTicks() < notice_end)
             out[count++] = (GlOverlay){notice_pixels, MENU_WIDTH * MENU_SCALE, MENU_HEIGHT * MENU_SCALE,
                                        notice_revision, at};
-        /* In the corners of the window, without the empty part. */
+        /* In the upper corners of the window, clear of the instruments, without
+         * the empty part. As large as the panels around the menu. */
+        bool panels;
+        scale = menu_scale(w, h, &panels);
+        if (!panels) scale = SDL_min(scale, PANEL_SCALE);
+        float side = MENU_SIDE_WIDTH * scale;
         for (int i = 0; help_layer && i < 2; ++i) {
             float x = i ? (float)w - HELD_WIDTH * scale : HELD_WIDTH * scale - side;
             out[count++] = side_overlay(held_pixels[i], held_revision[i],
-                                        (SDL_FRect){x, top, side, at.h});
+                                        (SDL_FRect){x, 0, side, MENU_HEIGHT * scale});
         }
         return count;
     }
