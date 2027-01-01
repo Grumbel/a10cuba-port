@@ -148,7 +148,7 @@ def send_frames():
                         thing(22, SHADOW, -400, -490, 1500, LEVEL)], sun=(0, 1, 0))
     elif bad in ("cliff", "far", "wall"):
         # Upright and as large in the picture, but only the first is land close by.
-        size, away = (10000, 14000) if bad == "far" else (1000, 1400)
+        size, away = (28000, 40000) if bad == "far" else (5000, 7000)
         second = scene([mesh(20, LIT, 0, size=size)], [thing(20, SOLID if bad == "wall" else TERRAIN, 0, 0, away)])
     elif bad == "mark":
         second = second[:-12] + struct.pack("<I", 7) + second[-8:]
@@ -218,8 +218,8 @@ def check(host):
             get = picture(land)[1]
             greens = [get(x, y)[1] for x in range(230, 410) for y in range(50, 190)]
             plain = max(set(greens), key=greens.count)
-            specks[name] = [sum(g < plain - 8 for g in greens) / len(greens),
-                            sum(g > plain + 8 for g in greens) / len(greens)]
+            specks[name] = [sum(g < plain - 4 for g in greens) / len(greens),
+                            sum(g > plain + 4 for g in greens) / len(greens)]
         broken = subprocess.run(args, env=dict(env, A10_TEST_SCENE="nothing"), capture_output=True, timeout=15)
         assert broken.returncode > 0 and b"without a picture" in broken.stderr, broken
         whole = Path(tmp, "bare.bmp")
